@@ -7,7 +7,7 @@ import crypto from "crypto";
 process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:5432/test";
 
 const { zernioProvider } = await import("./zernio");
-const { verifyZernioSignature } = await import("../zernio");
+const { verifyZernioSignature, maskSecret, testConnection } = await import("../zernio");
 const { featureEnabled } = await import("../features");
 
 // The low-level client resolves config from env first; set them so tests never
@@ -225,4 +225,54 @@ test("sendMessage interactive reply buttons → maps to Zernio buttons", async (
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+// ---------------------------------------------------------------------------
+// admin settings helpers (GET/PUT/POST /test under the hood)
+// ---------------------------------------------------------------------------
+
+test("maskSecret masks an API key and webhook secret for the admin GET response", () => {
+  assert.equal(
+    maskSecret("sk_2fa048688f0485271681f5199e0a89cace138c94d11cf34a732c5707d5a9ff6a", "sk_"),
+    "sk_****...ff6a"
+  );
+  assert.equal(
+    maskSecret("uG/LcYqDz07SsYHJ9fwdYjmAQMeebS5aWugf+h+5kRVzmm/z8GA7zL009mmFxiujC35GztqqSg=="),
+    "****...Sg=="
+  );
+  assert.equal(maskSecret("short"), "****");
+  assert.equal(maskSecret(""), "");
+  assert.equal(maskSecret(undefined), "");
+});
+
+test("testConnection calls GET /v1/me and reports ok/error", async () => {
+  const originalFetch = globalThis.fetch;
+  let calledUrl = "";
+
+  // ok case
+  globalThis.fetch = (async (u: any) => {
+    calledUrl = String(u);
+    return jsonResponse({ id: "me" });
+  }) as typeof fetch;
+  try {
+    const ok = await testConnection({ apiKey: "k", baseUrl: "https://zernio.com/api/v1" });
+    assert.equal(ok.ok, true);
+    assert.ok(calledUrl.endsWith("/v1/me"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // error case (401)
+  globalThis.fetch = (async () => jsonResponse({ error: "invalid key" }, 401)) as typeof fetch;
+  try {
+    const bad = await testConnection({ apiKey: "bad", baseUrl: "https://zernio.com/api/v1" });
+    assert.equal(bad.ok, false);
+    assert.ok(bad.error);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  // no api key
+  const none = await testConnection({ apiKey: "", baseUrl: "https://zernio.com/api/v1" });
+  assert.equal(none.ok, false);
 });

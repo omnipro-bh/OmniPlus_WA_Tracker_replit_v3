@@ -63,14 +63,15 @@ export default function Channels() {
     onSuccess: (data) => {
       toast({
         title: "Redirecting to WhatsApp…",
-        description: "Complete the Meta flow on zernio.com to connect your Coexistence number.",
+        description: "You'll be redirected to complete Meta's signup.",
       });
       window.location.href = data.authUrl;
     },
     onError: (error: any) => {
+      console.error("Connect WhatsApp (Coexistence) failed:", error);
       toast({
-        title: "Failed to start connection",
-        description: error.message || "Could not start the Zernio connection",
+        title: "Connection failed",
+        description: "Please try again or contact support.",
         variant: "destructive",
       });
     },
@@ -690,7 +691,7 @@ export default function Channels() {
           <DialogHeader>
             <DialogTitle>Connect WhatsApp (Coexistence)</DialogTitle>
             <DialogDescription>
-              Keep using your existing WhatsApp Business app on the same number, connected via Zernio.
+              Keep using your existing WhatsApp Business app on the same number.
               You'll be redirected to complete Meta's signup.
             </DialogDescription>
           </DialogHeader>

@@ -40,6 +40,7 @@ import Pricing from "@/pages/pricing";
 import Admin from "@/pages/admin";
 import AdminBalances from "@/pages/admin-balances";
 import WHAPISettings from "@/pages/whapi-settings";
+import ZernioSettings from "@/pages/admin-zernio-settings";
 import Settings from "@/pages/settings";
 import SafetyMeter from "@/pages/safety-meter";
 
@@ -220,6 +221,13 @@ function Router() {
         <DashboardLayout>
           <AdminRoute>
             <WHAPISettings />
+          </AdminRoute>
+        </DashboardLayout>
+      </Route>
+      <Route path="/admin/zernio-settings">
+        <DashboardLayout>
+          <AdminRoute>
+            <ZernioSettings />
           </AdminRoute>
         </DashboardLayout>
       </Route>

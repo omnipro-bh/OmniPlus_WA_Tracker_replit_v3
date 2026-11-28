@@ -225,6 +225,11 @@ export function AppSidebar() {
       url: "/admin/whapi-settings",
       icon: Settings,
     },
+    {
+      title: "Zernio Settings",
+      url: "/admin/zernio-settings",
+      icon: Settings,
+    },
   ] : [];
 
   return (

@@ -1432,9 +1432,9 @@ export function registerRoutes(app: Express) {
         return res.status(403).json({ error: "Channel limit reached for your plan" });
       }
 
-      const { apiKey } = await zernio.getZernioConfig();
-      if (!apiKey) {
-        return res.status(500).json({ error: "Zernio is not configured (missing API key)" });
+      const cfg = await zernio.getZernioConfig();
+      if (!cfg.apiKey) {
+        return res.status(500).json({ error: "Connection service is not configured (missing API key)" });
       }
 
       // Create the channel row first so it has a stable id for externalId.
@@ -1452,28 +1452,28 @@ export function registerRoutes(app: Express) {
       const externalId = `ch_${channel.id}`;
       let profileId: string | undefined;
       try {
-        const created = await zernio.createProfile(apiKey, label, externalId);
+        const created = await zernio.createProfile(cfg, label, externalId);
         profileId = created?.profile?._id;
       } catch (err: any) {
         // Profile already exists for this externalId — recover it.
-        const existing = await zernio.getProfileByExternalId(apiKey, externalId).catch(() => null);
+        const existing = await zernio.getProfileByExternalId(cfg, externalId).catch(() => null);
         profileId = existing?.profile?._id;
       }
 
       if (!profileId) {
-        return res.status(502).json({ error: "Failed to create or resolve Zernio profile" });
+        return res.status(502).json({ error: "Failed to create or resolve provider profile" });
       }
 
       await storage.updateChannel(channel.id, { zernioProfileId: profileId });
 
       const appOrigin = process.env.APP_ORIGIN || "https://wt.omniplus-bh.com";
       const redirectUrl = `${appOrigin}/api/channels/connect/zernio/callback?channelId=${channel.id}`;
-      const connect = await zernio.getConnectUrl(apiKey, profileId, redirectUrl);
+      const connect = await zernio.getConnectUrl(cfg, profileId, redirectUrl);
 
       res.json({ authUrl: connect?.authUrl, channelId: channel.id });
     } catch (error: any) {
       console.error("Zernio connect error:", error);
-      res.status(500).json({ error: error.message || "Failed to start Zernio connection" });
+      res.status(500).json({ error: error.message || "Failed to start connection" });
     }
   });
 
@@ -1509,12 +1509,12 @@ export function registerRoutes(app: Express) {
       }
 
       // Confirm the account and pull the Meta ids (not present on the redirect).
-      const { apiKey } = await zernio.getZernioConfig();
+      const cfg = await zernio.getZernioConfig();
       let wabaId: string | undefined;
       let phoneId: string | undefined;
-      if (accountId && apiKey) {
+      if (accountId && cfg.apiKey) {
         try {
-          const account = await zernio.getAccount(apiKey, accountId);
+          const account = await zernio.getAccount(cfg, accountId);
           wabaId = account?.metadata?.wabaId;
           phoneId = account?.metadata?.phoneNumberId;
         } catch (err: any) {
@@ -9897,6 +9897,74 @@ export function registerRoutes(app: Express) {
     } catch (error: any) {
       console.error("Test WHAPI connection error:", error);
       res.status(500).json({ success: false, message: error.message });
+    }
+  });
+
+  // ============================================================================
+  // ZERNIO SETTINGS
+  // ============================================================================
+
+  // Get Zernio settings (masked)
+  app.get("/api/admin/zernio/settings", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const { apiKey, baseUrl, webhookSecret } = await zernio.getZernioConfig();
+      res.json({
+        apiKey: zernio.maskSecret(apiKey, "sk_"),
+        webhookSecret: zernio.maskSecret(webhookSecret),
+        baseUrl,
+        hasApiKey: !!apiKey,
+        hasWebhookSecret: !!webhookSecret,
+      });
+    } catch (error: any) {
+      console.error("Get Zernio settings error:", error);
+      res.status(500).json({ error: "Failed to get Zernio settings" });
+    }
+  });
+
+  // Update Zernio settings (empty values keep the existing one)
+  app.put("/api/admin/zernio/settings", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const settingsSchema = z.object({
+        apiKey: z.string().optional(),
+        webhookSecret: z.string().optional(),
+        baseUrl: z.string().optional(),
+      });
+      const validationResult = settingsSchema.safeParse(req.body);
+      if (!validationResult.success) {
+        return res.status(400).json({
+          error: "Validation failed",
+          details: validationResult.error.flatten(),
+        });
+      }
+
+      const { apiKey, webhookSecret, baseUrl } = validationResult.data;
+
+      if (apiKey) await storage.setSetting("zernio_api_key", apiKey);
+      if (webhookSecret) await storage.setSetting("zernio_webhook_secret", webhookSecret);
+      if (baseUrl) await storage.setSetting("zernio_base_url", baseUrl);
+
+      await storage.createAuditLog({
+        actorUserId: req.userId!,
+        action: "UPDATE_ZERNIO_SETTINGS",
+        meta: { hasApiKey: !!apiKey, hasWebhookSecret: !!webhookSecret, baseUrl: !!baseUrl },
+      });
+
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("Update Zernio settings error:", error);
+      res.status(500).json({ error: "Failed to update Zernio settings" });
+    }
+  });
+
+  // Test Zernio connection
+  app.post("/api/admin/zernio/test", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const cfg = await zernio.getZernioConfig();
+      const result = await zernio.testConnection(cfg);
+      res.json(result);
+    } catch (error: any) {
+      console.error("Test Zernio connection error:", error);
+      res.status(500).json({ ok: false, error: error.message });
     }
   });
 

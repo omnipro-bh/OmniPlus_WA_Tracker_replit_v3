@@ -4,6 +4,7 @@ import {
   createConversation,
   sendConversationMessage,
   listConversations,
+  type ZernioClient,
 } from "../zernio";
 import type {
   MessagingProvider,
@@ -80,9 +81,9 @@ function mapInteractive(msg: InteractiveMessage): Record<string, unknown> {
     };
   }
 
-  // Call button or copy-code button: not supported by Zernio's flat reply shape yet
+  // Call button or copy-code button: not supported by the flat reply shape yet
   if (callButton) {
-    throw new Error("Zernio: call buttons are not supported yet (use a template)");
+    throw new Error("Call buttons are not supported yet (use a template)");
   }
 
   // Fallback: text only
@@ -90,11 +91,11 @@ function mapInteractive(msg: InteractiveMessage): Record<string, unknown> {
 }
 
 async function findConversationId(
-  apiKey: string,
+  cfg: ZernioClient,
   accountId: string,
   to: string
 ): Promise<string | null> {
-  const conversations = await listConversations(apiKey, accountId);
+  const conversations = await listConversations(cfg, accountId);
   const target = normalizePhone(to);
   const match = conversations.find(
     (c) => c?.participantId && normalizePhone(c.participantId) === target
@@ -106,28 +107,28 @@ export const zernioProvider: MessagingProvider = {
   id: "zernio",
 
   async sendMessage(channel: Channel, to: string, message: OutboundMessage) {
-    const { apiKey } = await getZernioConfig();
-    if (!apiKey) throw new Error("Zernio API key is not configured");
+    const cfg = await getZernioConfig();
+    if (!cfg.apiKey) throw new Error("Connection service is not configured");
 
     const accountId = channel.zernioAccountId;
-    if (!accountId) throw new Error("Channel is not connected to Zernio (missing account id)");
+    if (!accountId) throw new Error("Channel is not connected (missing account id)");
 
     const participantId = normalizePhone(to);
 
     switch (message.kind) {
       case "text":
-        return await createConversation(apiKey, {
+        return await createConversation(cfg, {
           accountId,
           participantId,
           message: message.body,
         });
 
       case "media": {
-        const conversationId = await findConversationId(apiKey, accountId, participantId);
+        const conversationId = await findConversationId(cfg, accountId, participantId);
         if (!conversationId) {
-          throw new Error("Zernio: cannot send media to a contact with no open conversation");
+          throw new Error("Cannot send media to a contact with no open conversation");
         }
-        return await sendConversationMessage(apiKey, conversationId, {
+        return await sendConversationMessage(cfg, conversationId, {
           accountId,
           attachmentUrl: message.media,
           attachmentType: (message.mediaType === "Document" ? "file" : "image"),
@@ -136,11 +137,11 @@ export const zernioProvider: MessagingProvider = {
       }
 
       case "location": {
-        const conversationId = await findConversationId(apiKey, accountId, participantId);
+        const conversationId = await findConversationId(cfg, accountId, participantId);
         if (!conversationId) {
-          throw new Error("Zernio: cannot send a location to a contact with no open conversation");
+          throw new Error("Cannot send a location to a contact with no open conversation");
         }
-        return await sendConversationMessage(apiKey, conversationId, {
+        return await sendConversationMessage(cfg, conversationId, {
           accountId,
           location: {
             latitude: message.latitude,
@@ -153,17 +154,17 @@ export const zernioProvider: MessagingProvider = {
 
       case "interactive": {
         const mapped = mapInteractive(message);
-        const conversationId = await findConversationId(apiKey, accountId, participantId);
+        const conversationId = await findConversationId(cfg, accountId, participantId);
         if (conversationId) {
-          return await sendConversationMessage(apiKey, conversationId, { accountId, ...mapped });
+          return await sendConversationMessage(cfg, conversationId, { accountId, ...mapped });
         }
         // No open conversation: fall back to the body text as a session message.
         const bodyText = message.body?.text || "";
-        return await createConversation(apiKey, { accountId, participantId, message: bodyText });
+        return await createConversation(cfg, { accountId, participantId, message: bodyText });
       }
 
       case "carousel":
-        throw new Error("Zernio: carousels require an approved template (sendTemplate)");
+        throw new Error("Carousels require an approved template (sendTemplate)");
 
       case "node":
         return await this.sendMessage(channel, to, nodeToOutbound(message.nodeType, message.config));
@@ -174,17 +175,17 @@ export const zernioProvider: MessagingProvider = {
   },
 
   async sendTemplate(channel: Channel, to: string, template: TemplateMessage) {
-    const { apiKey } = await getZernioConfig();
-    if (!apiKey) throw new Error("Zernio API key is not configured");
+    const cfg = await getZernioConfig();
+    if (!cfg.apiKey) throw new Error("Connection service is not configured");
 
     const accountId = channel.zernioAccountId;
-    if (!accountId) throw new Error("Channel is not connected to Zernio (missing account id)");
+    if (!accountId) throw new Error("Channel is not connected (missing account id)");
 
     const participantId = normalizePhone(to);
 
     // Direct Send utility message (outside the 24h window, no pre-approved template)
     if ((template as any).utilityText) {
-      return await createConversation(apiKey, {
+      return await createConversation(cfg, {
         accountId,
         participantId,
         message: (template as any).utilityText,
@@ -193,7 +194,7 @@ export const zernioProvider: MessagingProvider = {
     }
 
     // Approved template (including carousel via templateCards)
-    return await createConversation(apiKey, {
+    return await createConversation(cfg, {
       accountId,
       participantId,
       templateName: template.name,
@@ -322,5 +323,5 @@ function nodeToOutbound(nodeType: string, config: any): OutboundMessage {
     return { kind: "interactive", ...payload };
   }
 
-  throw new Error(`Unsupported node type for Zernio: ${nodeType}`);
+  throw new Error(`Unsupported node type: ${nodeType}`);
 }
