@@ -47,11 +47,29 @@ ssh -p 2271 instapod@137.74.204.201 \
 `/home/instapod/app/.env` is the source of truth. InstaPods regenerates
 `/etc/instapods/app.env` from it on every save — **never edit that file directly**.
 
-- `UPLOADS_DIR` — absolute path for user media. Point at a mounted persistent volume so
-  uploads live outside the checkout: routine deploys are in-place pulls that keep untracked
-  files, but a rebuilt or migrated container returns only what git tracked — which is how
-  the previous migration lost its media. Unset = `/home/instapod/app/uploads`. A fresh
-  volume is seeded from the committed files at boot.
+Editing `.env` by hand over SSH is only safe if the guard's checksum is refreshed in the same
+step. `instapods-env-guard` runs as `ExecStartPre`: when `.env` is newer than
+`/etc/instapods/app.env` and the sha256 does not match, it **deletes** `app.env` and
+`app.env.sha256`, and the app restarts with no environment at all (no `DATABASE_URL`, no
+secrets). Prefer the dashboard editor. If you must use SSH, patch both files and re-stamp:
+
+```bash
+cd /home/instapod/app
+cp -a .env .env.bak.$(date +%Y%m%d-%H%M%S)
+sudo cp -a /etc/instapods/app.env /etc/instapods/app.env.bak.$(date +%Y%m%d-%H%M%S)
+# ...edit .env, then mirror the same line into app.env (keep its 3 header comment lines)...
+sha256sum .env | cut -d' ' -f1 | sudo tee /etc/instapods/app.env.sha256
+sudo touch /etc/instapods/app.env   # make app.env newer so the guard exits early
+sudo systemctl restart app.service
+```
+
+- `UPLOADS_DIR` — absolute path for user media. **Currently set to
+  `/home/instapod/app-data/uploads`** (moved out of the checkout on 2026-11-28). Keep it
+  outside the checkout: routine deploys are in-place pulls that keep untracked files, but a
+  rebuilt or migrated container returns only what git tracked — which is how the previous
+  migration lost its media. Unset = `/home/instapod/app/uploads`. A fresh directory is seeded
+  from the committed files at boot; seeding copies only files that are missing, so it never
+  overwrites a runtime upload.
 - `UPLOADS_MISSING_MEDIA` — `404` (default) or `placeholder`. `placeholder` returns a
   neutral SVG with status 200 for missing images; non-images always 404.
 - `CLEANUP_OLD_MEDIA` — `false` (default). `true` enables the daily 03:00 job that deletes
@@ -64,7 +82,7 @@ ssh -p 2271 instapod@137.74.204.201 \
 - Status: `systemctl status app.service`
 - Logs: `journalctl -u app.service -n 100 --no-pager` (follow with `-f`)
 - Restart: `sudo systemctl restart app.service`
-- Uploads: `${UPLOADS_DIR:-/home/instapod/app/uploads}`, served under `/uploads/*`
+- Uploads: `/home/instapod/app-data/uploads` (`UPLOADS_DIR`), served under `/uploads/*`
 - App DB: `localhost:5432/instapod`
 
 ## Known pre-existing issues (do NOT chase these)
@@ -83,3 +101,11 @@ Runtime errors that are expected, ignore:
 
 `EISDIR uploads/use-cases` no longer occurs: the media cleanup job only unlinks regular
 files, and it is opt-in via `CLEANUP_OLD_MEDIA=true`.
+
+`media_uploads` holds 21 rows whose files are not on disk (checked 2026-11-28). They predate
+the InstaPods migration and are unrecoverable unless the old Hostinger box is revived; the
+rows are kept so the UI can show the attachment metadata. The 19 `uploads/use-cases/*` images
+that do exist are served correctly from `UPLOADS_DIR`.
+
+`sent_messages` is empty by design — campaigns never wrote to it. Verified against
+`fresh_backup_portable.sql.gz` (0 rows in the dump, 0 live), so it is not a restore gap.
