@@ -90,7 +90,7 @@ export async function testConnection(
 ): Promise<{ ok: boolean; error?: string }> {
   if (!cfg.apiKey) return { ok: false, error: "API key is not configured" };
   try {
-    await request("/v1/me", { apiKey: cfg.apiKey, baseUrl: cfg.baseUrl });
+    await request("/users", { apiKey: cfg.apiKey, baseUrl: cfg.baseUrl });
     return { ok: true };
   } catch (err: any) {
     return { ok: false, error: err?.message || "Connection failed" };
@@ -100,7 +100,7 @@ export async function testConnection(
 // ---- Profiles -------------------------------------------------------------
 
 export async function createProfile(cfg: ZernioClient, name: string, externalId: string) {
-  return request("/v1/profiles", {
+  return request("/profiles", {
     method: "POST",
     apiKey: cfg.apiKey,
     baseUrl: cfg.baseUrl,
@@ -109,7 +109,7 @@ export async function createProfile(cfg: ZernioClient, name: string, externalId:
 }
 
 export async function getProfileByExternalId(cfg: ZernioClient, externalId: string) {
-  return request(`/v1/profiles?externalId=${encodeURIComponent(externalId)}`, {
+  return request(`/profiles?externalId=${encodeURIComponent(externalId)}`, {
     apiKey: cfg.apiKey,
     baseUrl: cfg.baseUrl,
   });
@@ -124,7 +124,7 @@ export async function getConnectUrl(cfg: ZernioClient, profileId: string, redire
     signup: "hosted",
     onboarding: "business_app",
   });
-  return request(`/v1/connect/whatsapp?${q.toString()}`, {
+  return request(`/connect/whatsapp?${q.toString()}`, {
     apiKey: cfg.apiKey,
     baseUrl: cfg.baseUrl,
   });
@@ -133,7 +133,7 @@ export async function getConnectUrl(cfg: ZernioClient, profileId: string, redire
 // ---- Accounts -------------------------------------------------------------
 
 export async function getAccount(cfg: ZernioClient, accountId: string) {
-  return request(`/v1/accounts/${accountId}`, { apiKey: cfg.apiKey, baseUrl: cfg.baseUrl });
+  return request(`/accounts/${accountId}`, { apiKey: cfg.apiKey, baseUrl: cfg.baseUrl });
 }
 
 // ---- Sending --------------------------------------------------------------
@@ -152,7 +152,7 @@ export interface CreateConversationInput {
 }
 
 export function createConversation(cfg: ZernioClient, input: CreateConversationInput) {
-  return request("/v1/inbox/conversations", {
+  return request("/inbox/conversations", {
     method: "POST",
     apiKey: cfg.apiKey,
     baseUrl: cfg.baseUrl,
@@ -181,7 +181,7 @@ export function sendConversationMessage(
   conversationId: string,
   input: SendMessageInput
 ) {
-  return request(`/v1/inbox/conversations/${conversationId}/messages`, {
+  return request(`/inbox/conversations/${conversationId}/messages`, {
     method: "POST",
     apiKey: cfg.apiKey,
     baseUrl: cfg.baseUrl,
@@ -191,7 +191,7 @@ export function sendConversationMessage(
 
 export async function listConversations(cfg: ZernioClient, accountId: string): Promise<any[]> {
   const data = await request(
-    `/v1/inbox/conversations?accountId=${encodeURIComponent(accountId)}&platform=whatsapp`,
+    `/inbox/conversations?accountId=${encodeURIComponent(accountId)}&platform=whatsapp`,
     { apiKey: cfg.apiKey, baseUrl: cfg.baseUrl }
   );
   return data?.data ?? [];
@@ -200,7 +200,7 @@ export async function listConversations(cfg: ZernioClient, accountId: string): P
 // ---- Webhooks -------------------------------------------------------------
 
 export async function registerWebhook(cfg: ZernioClient, url: string, events: string[]) {
-  return request("/v1/webhooks/settings", {
+  return request("/webhooks/settings", {
     method: "POST",
     apiKey: cfg.apiKey,
     baseUrl: cfg.baseUrl,

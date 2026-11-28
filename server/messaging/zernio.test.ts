@@ -139,7 +139,7 @@ function jsonResponse(body: any, status = 200): Response {
 
 const channel = { zernioAccountId: "acct_1", whapiChannelToken: null } as any;
 
-test("sendMessage text → POST /v1/inbox/conversations with normalized participantId", async () => {
+test("sendMessage text → POST /inbox/conversations with normalized participantId", async () => {
   let called: { url: string; body: any } | null = null;
   const originalFetch = globalThis.fetch;
   globalThis.fetch = (async (url: any, opts: any) => {
@@ -150,7 +150,7 @@ test("sendMessage text → POST /v1/inbox/conversations with normalized particip
   try {
     const res = await zernioProvider.sendMessage(channel, "+966 5099 75433", { kind: "text", body: "hi" });
     assert.ok(called);
-    assert.ok(called!.url.endsWith("/v1/inbox/conversations"));
+    assert.ok(called!.url.endsWith("/api/v1/inbox/conversations"));
     assert.equal(called!.body.participantId, "966509975433");
     assert.equal(called!.body.message, "hi");
     assert.equal(res.id, "conv_1");
@@ -165,7 +165,7 @@ test("sendMessage media → finds conversation then POSTs attachment to it", asy
   globalThis.fetch = (async (url: any, opts: any) => {
     const u = String(url);
     calls.push(u);
-    if (u.includes("/v1/inbox/conversations?")) {
+    if (u.includes("/inbox/conversations?")) {
       return jsonResponse({ data: [{ id: "conv_9", participantId: "966509975433" }] });
     }
     if (u.includes("/messages")) {
@@ -182,8 +182,8 @@ test("sendMessage media → finds conversation then POSTs attachment to it", asy
       media: "https://example.com/a.jpg",
       mediaType: "Image",
     });
-    assert.ok(calls.some((u) => u.includes("/v1/inbox/conversations?accountId=acct_1")));
-    assert.ok(calls.some((u) => u.includes("/v1/inbox/conversations/conv_9/messages")));
+    assert.ok(calls.some((u) => u.includes("/inbox/conversations?accountId=acct_1")));
+    assert.ok(calls.some((u) => u.includes("/inbox/conversations/conv_9/messages")));
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -195,7 +195,7 @@ test("sendMessage interactive reply buttons → maps to Zernio buttons", async (
   globalThis.fetch = (async (url: any, opts: any) => {
     const u = String(url);
     calls.push(u);
-    if (u.includes("/v1/inbox/conversations?")) {
+    if (u.includes("/inbox/conversations?")) {
       return jsonResponse({ data: [{ id: "conv_9", participantId: "966509975433" }] });
     }
     if (u.includes("/messages")) {
@@ -221,7 +221,7 @@ test("sendMessage interactive reply buttons → maps to Zernio buttons", async (
         ],
       },
     });
-    assert.ok(calls.some((u) => u.includes("/v1/inbox/conversations/conv_9/messages")));
+    assert.ok(calls.some((u) => u.includes("/inbox/conversations/conv_9/messages")));
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -245,7 +245,7 @@ test("maskSecret masks an API key and webhook secret for the admin GET response"
   assert.equal(maskSecret(undefined), "");
 });
 
-test("testConnection calls GET /v1/me and reports ok/error", async () => {
+test("testConnection calls GET /users and reports ok/error", async () => {
   const originalFetch = globalThis.fetch;
   let calledUrl = "";
 
@@ -257,7 +257,7 @@ test("testConnection calls GET /v1/me and reports ok/error", async () => {
   try {
     const ok = await testConnection({ apiKey: "k", baseUrl: "https://zernio.com/api/v1" });
     assert.equal(ok.ok, true);
-    assert.ok(calledUrl.endsWith("/v1/me"));
+    assert.ok(calledUrl.endsWith("/api/v1/users"));
   } finally {
     globalThis.fetch = originalFetch;
   }
