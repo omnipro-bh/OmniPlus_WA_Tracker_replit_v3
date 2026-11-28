@@ -27,6 +27,7 @@ import {
 import { createPaypalOrder, capturePaypalOrder, loadPaypalDefault, verifyPayPalOrder } from "./paypal";
 import { verifyWebhookSignature } from "./paypal-webhooks";
 import * as whapi from "./whapi";
+import * as messaging from "./messaging";
 import { isSubscriptionExempt } from "./demo-account";
 import { UPLOADS_ROOT, resolveUploadPath } from "./uploads";
 import dayjs from "dayjs";
@@ -104,11 +105,11 @@ function buildWhatsAppBookingEngine(args: {
     effects: {
       canSend: Boolean(token),
       sendText: async (body) => {
-        await whapi.sendTextMessage(token!, { to: args.customerPhone, body });
+        await messaging.sendMessage(args.activeChannel, args.customerPhone, { kind: "text", body });
       },
       sendList: async (message) => {
-        await whapi.sendInteractiveMessage(token!, {
-          to: args.customerPhone,
+        await messaging.sendMessage(args.activeChannel, args.customerPhone, {
+          kind: "interactive",
           type: "list",
           body: { text: message.body },
           action: {
@@ -1994,7 +1995,7 @@ export function registerRoutes(app: Express) {
         if (currentMessageType === "text_buttons") {
           // Text with buttons
           const whapiPayload = {
-            to,
+            kind: "interactive" as const,
             type: "button",
             ...(header && { header: { text: header } }),
             body: { text: body },
@@ -2009,12 +2010,12 @@ export function registerRoutes(app: Express) {
               }))
             }
           };
-          whapiResponse = await whapi.sendInteractiveMessage(channel.whapiChannelToken!, whapiPayload);
+          whapiResponse = await messaging.sendMessage(channel, to, whapiPayload);
           
         } else if (currentMessageType === "image") {
           // Image only (no buttons)
-          whapiResponse = await whapi.sendMediaMessage(channel.whapiChannelToken!, {
-            to,
+          whapiResponse = await messaging.sendMessage(channel, to, {
+            kind: "media",
             media: resolvedMediaUrl || "",
             caption: body,
             mediaType: "Image",
@@ -2023,7 +2024,7 @@ export function registerRoutes(app: Express) {
         } else if (currentMessageType === "image_buttons") {
           // Image with buttons - media at ROOT level per WHAPI docs
           const imageButtonPayload = {
-            to,
+            kind: "interactive" as const,
             type: "button",
             ...(resolvedMediaUrl && { media: resolvedMediaUrl }), // Media at root level!
             body: { text: body },
@@ -2039,12 +2040,12 @@ export function registerRoutes(app: Express) {
             }
           };
           console.log(`[Single Send] image_buttons with media at root level`);
-          whapiResponse = await whapi.sendInteractiveMessage(channel.whapiChannelToken!, imageButtonPayload);
+          whapiResponse = await messaging.sendMessage(channel, to, imageButtonPayload);
           
         } else if (currentMessageType === "video_buttons") {
           // Video with buttons - media at ROOT level per WHAPI docs
           const videoButtonPayload = {
-            to,
+            kind: "interactive" as const,
             type: "button",
             ...(resolvedMediaUrl && { media: resolvedMediaUrl }), // Media at root level!
             body: { text: body },
@@ -2060,12 +2061,12 @@ export function registerRoutes(app: Express) {
             }
           };
           console.log(`[Single Send] video_buttons with media at root level`);
-          whapiResponse = await whapi.sendInteractiveMessage(channel.whapiChannelToken!, videoButtonPayload);
+          whapiResponse = await messaging.sendMessage(channel, to, videoButtonPayload);
           
         } else if (currentMessageType === "document") {
           // Document (no buttons)
-          whapiResponse = await whapi.sendMediaMessage(channel.whapiChannelToken!, {
-            to,
+          whapiResponse = await messaging.sendMessage(channel, to, {
+            kind: "media",
             media: resolvedMediaUrl || "",
             caption: body,
             mediaType: "Document",
@@ -2442,8 +2443,8 @@ export function registerRoutes(app: Express) {
           switch (messageType) {
             case "image":
               // Send image without buttons
-              result = await whapi.sendMediaMessage(channel.whapiChannelToken, {
-                to: message.to,
+              result = await messaging.sendMessage(channel, message.to, {
+                kind: "media",
                 media: resolvedMediaUrl || "",
                 caption: message.body || "",
                 mediaType: "Image",
@@ -2453,7 +2454,7 @@ export function registerRoutes(app: Express) {
             case "image_buttons": {
               // Send image with buttons - media at ROOT level per WHAPI docs
               const imgPayload = {
-                to: message.to,
+                kind: "interactive" as const,
                 type: "button",
                 ...(resolvedMediaUrl && { media: resolvedMediaUrl }), // Media at root level!
                 body: { text: message.body || "No message" },
@@ -2461,14 +2462,14 @@ export function registerRoutes(app: Express) {
                 action: { buttons },
               };
               console.log(`[Bulk Send] image_buttons payload:`, JSON.stringify(imgPayload, null, 2));
-              result = await whapi.sendInteractiveMessage(channel.whapiChannelToken, imgPayload);
+              result = await messaging.sendMessage(channel, message.to, imgPayload);
               break;
             }
               
             case "video_buttons": {
               // Send video with buttons - media at ROOT level per WHAPI docs
               const vidPayload = {
-                to: message.to,
+                kind: "interactive" as const,
                 type: "button",
                 ...(resolvedMediaUrl && { media: resolvedMediaUrl }), // Media at root level!
                 body: { text: message.body || "No message" },
@@ -2476,14 +2477,14 @@ export function registerRoutes(app: Express) {
                 action: { buttons },
               };
               console.log(`[Bulk Send] video_buttons payload:`, JSON.stringify(vidPayload, null, 2));
-              result = await whapi.sendInteractiveMessage(channel.whapiChannelToken, vidPayload);
+              result = await messaging.sendMessage(channel, message.to, vidPayload);
               break;
             }
               
             case "document":
               // Send document file
-              result = await whapi.sendMediaMessage(channel.whapiChannelToken, {
-                to: message.to,
+              result = await messaging.sendMessage(channel, message.to, {
+                kind: "media",
                 media: resolvedMediaUrl || "",
                 caption: message.body || "",
                 mediaType: "Document",
@@ -2496,7 +2497,7 @@ export function registerRoutes(app: Express) {
               if (buttons.length > 0) {
                 // Send interactive message with buttons
                 const txtButtonPayload = {
-                  to: message.to,
+                  kind: "interactive" as const,
                   type: "button",
                   header: message.header ? { text: message.header } : undefined,
                   body: { text: message.body || "No message" },
@@ -2506,11 +2507,11 @@ export function registerRoutes(app: Express) {
                 console.log(`[Bulk Send] text_buttons payload for ${message.to}:`, JSON.stringify(txtButtonPayload, null, 2));
                 console.log(`[Bulk Send] Buttons array type:`, Array.isArray(buttons), `length: ${buttons.length}`);
                 console.log(`[Bulk Send] First button:`, buttons[0] ? JSON.stringify(buttons[0]) : "NO BUTTONS");
-                result = await whapi.sendInteractiveMessage(channel.whapiChannelToken, txtButtonPayload);
+                result = await messaging.sendMessage(channel, message.to, txtButtonPayload);
               } else {
                 // Send simple text message
-                result = await whapi.sendTextMessage(channel.whapiChannelToken, {
-                  to: message.to,
+                result = await messaging.sendMessage(channel, message.to, {
+                  kind: "text",
                   body: message.body || "No message",
                 });
               }
@@ -5311,8 +5312,8 @@ export function registerRoutes(app: Express) {
               oldDate: booking.slotDate,
               oldTime: booking.startTime,
             });
-            await whapi.sendTextMessage(activeChannel.whapiChannelToken, {
-              to: booking.customerPhone,
+            await messaging.sendMessage(activeChannel, booking.customerPhone, {
+              kind: "text",
               body: message,
             });
           }
@@ -5372,8 +5373,8 @@ export function registerRoutes(app: Express) {
               staff: staff?.name,
             });
             
-            await whapi.sendTextMessage(activeChannel.whapiChannelToken, {
-              to: booking.customerPhone,
+            await messaging.sendMessage(activeChannel, booking.customerPhone, {
+              kind: "text",
               body: message,
             });
           }
@@ -5433,8 +5434,8 @@ export function registerRoutes(app: Express) {
               staff: staff?.name,
             });
             
-            await whapi.sendTextMessage(activeChannel.whapiChannelToken, {
-              to: booking.customerPhone,
+            await messaging.sendMessage(activeChannel, booking.customerPhone, {
+              kind: "text",
               body: message,
             });
           }
@@ -5570,8 +5571,8 @@ export function registerRoutes(app: Express) {
               oldTime,
             });
             
-            await whapi.sendTextMessage(activeChannel.whapiChannelToken, {
-              to: booking.customerPhone,
+            await messaging.sendMessage(activeChannel, booking.customerPhone, {
+              kind: "text",
               body: message,
             });
           }
@@ -7489,7 +7490,7 @@ export function registerRoutes(app: Express) {
       }
 
       // Build and send WHAPI interactive message based on node type
-      const result = await whapi.buildAndSendNodeMessage(channel, phone, nodeType, config);
+      const result = await messaging.sendMessage(channel, phone, { kind: "node", nodeType, config });
 
       res.json({ success: true, messageId: result.messageId });
     } catch (error: any) {
@@ -10526,8 +10527,8 @@ export function registerRoutes(app: Express) {
                 const userChannelsForInput = await storage.getChannelsForUser(activeWorkflow.userId);
                 const activeChannelForInput = userChannelsForInput.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
                 if (activeChannelForInput?.whapiChannelToken) {
-                  await whapi.sendTextMessage(activeChannelForInput.whapiChannelToken, {
-                    to: phone,
+                  await messaging.sendMessage(activeChannelForInput, phone, {
+                    kind: "text",
                     body: invalidMessage,
                   });
                 }
@@ -11633,7 +11634,7 @@ export function registerRoutes(app: Express) {
             console.log(`[Bulk Webhook] Sending ${nodeType} message to ${phone}`);
             
             // Send the message using WHAPI
-            const result = await whapi.buildAndSendNodeMessage(channel, phone, nodeType, config);
+            const result = await messaging.sendMessage(channel, phone, { kind: "node", nodeType, config });
             
             if (result.success) {
               console.log(`[Bulk Webhook] Successfully sent ${nodeType} to ${phone}`);
@@ -12093,7 +12094,7 @@ export function registerRoutes(app: Express) {
       },
     };
 
-    const response = await whapi.sendInteractiveMessage(activeChannel.whapiChannelToken, payload);
+    const response = await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
     await trackSentMessage(workflowId, response?.id, phone, "ai_buttons");
     return response;
   }
@@ -12137,7 +12138,7 @@ export function registerRoutes(app: Express) {
       },
     };
 
-    const response = await whapi.sendInteractiveMessage(activeChannel.whapiChannelToken, payload);
+    const response = await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
     await trackSentMessage(workflowId, response?.id, phone, "ai_list");
     return response;
   }
@@ -12173,15 +12174,10 @@ export function registerRoutes(app: Express) {
       throw new Error("No active authorized channel found for user");
     }
 
-    const channelToken = activeChannel.whapiChannelToken;
-
-    // Build and send message based on node type
-    const { sendInteractiveMessage, sendCarouselMessage, sendTextMessage, sendMediaMessage, sendLocationMessage } = await import("./whapi");
-
     // Simple Text Message
     if (nodeType === 'message.text') {
-      return await sendTextMessage(channelToken, {
-        to: phone,
+      return await messaging.sendMessage(activeChannel, phone, {
+        kind: "text",
         body: config.text || 'No message',
       });
     }
@@ -12189,16 +12185,16 @@ export function registerRoutes(app: Express) {
     // Text Input prompt (Phase 4A-1). Sends the static prompt; the reply is
     // captured by the text webhook branch when currentNodeId points at this node.
     else if (nodeType === 'input.text') {
-      return await sendTextMessage(channelToken, {
-        to: phone,
+      return await messaging.sendMessage(activeChannel, phone, {
+        kind: "text",
         body: config.prompt || 'Please type your response.',
       });
     }
 
     // Media Message (image/video/audio/document)
     else if (nodeType === 'message.media') {
-      return await sendMediaMessage(channelToken, {
-        to: phone,
+      return await messaging.sendMessage(activeChannel, phone, {
+        kind: "media",
         media: config.mediaUrl || '',
         caption: config.caption,
         mediaType: config.mediaType || 'Document',
@@ -12207,8 +12203,8 @@ export function registerRoutes(app: Express) {
 
     // Location Message
     else if (nodeType === 'message.location') {
-      return await sendLocationMessage(channelToken, {
-        to: phone,
+      return await messaging.sendMessage(activeChannel, phone, {
+        kind: "location",
         latitude: parseFloat(config.latitude) || 0,
         longitude: parseFloat(config.longitude) || 0,
         name: config.name,
@@ -12235,7 +12231,7 @@ export function registerRoutes(app: Express) {
         }));
       
       payload.action = { buttons };
-      const response = await sendInteractiveMessage(channelToken, payload);
+      const response = await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
       await trackSentMessage(workflowId, response?.id, phone, 'quickReply');
       return response;
     }
@@ -12259,7 +12255,7 @@ export function registerRoutes(app: Express) {
         }));
       
       payload.action = { buttons };
-      const response = await sendInteractiveMessage(channelToken, payload);
+      const response = await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
       await trackSentMessage(workflowId, response?.id, phone, 'quickReplyImage');
       return response;
     }
@@ -12284,7 +12280,7 @@ export function registerRoutes(app: Express) {
         }));
       
       payload.action = { buttons };
-      const response = await sendInteractiveMessage(channelToken, payload);
+      const response = await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
       await trackSentMessage(workflowId, response?.id, phone, 'quickReplyVideo');
       return response;
     }
@@ -12316,7 +12312,7 @@ export function registerRoutes(app: Express) {
           label: config.buttonLabel || 'Choose option',
         },
       };
-      const response = await sendInteractiveMessage(channelToken, payload);
+      const response = await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
       await trackSentMessage(workflowId, response?.id, phone, 'listMessage');
       return response;
     }
@@ -12362,7 +12358,7 @@ export function registerRoutes(app: Express) {
         });
       
       payload.action = { buttons };
-      return await sendInteractiveMessage(channelToken, payload);
+      return await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
     }
 
     // Call Button
@@ -12383,7 +12379,7 @@ export function registerRoutes(app: Express) {
           phone_number: config.phoneNumber,
         }],
       };
-      return await sendInteractiveMessage(channelToken, payload);
+      return await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
     }
 
     // URL Button
@@ -12404,7 +12400,7 @@ export function registerRoutes(app: Express) {
           url: config.url,
         }],
       };
-      return await sendInteractiveMessage(channelToken, payload);
+      return await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
     }
 
     // Copy/OTP Button
@@ -12425,15 +12421,15 @@ export function registerRoutes(app: Express) {
           copy_code: config.copyCode,
         }],
       };
-      return await sendInteractiveMessage(channelToken, payload);
+      return await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
     }
 
     // Carousel
     else if (nodeType === 'carousel') {
       console.log(`[CAROUSEL DEBUG] Sending carousel to ${phone} for workflow ${workflowId}`);
       
-      const response = await sendCarouselMessage(channelToken, {
-        to: phone,
+      const response = await messaging.sendMessage(activeChannel, phone, {
+        kind: "carousel",
         body: { text: config.bodyText || 'Check out our offerings!' },
         cards: (config.cards || []).map((card: any) => ({
           id: card.id,

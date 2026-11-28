@@ -1,6 +1,7 @@
 import cron from "node-cron";
 import { storage } from "./storage";
-import { logoutChannel, extendWhapiChannel, sendTextMessage, getChannelHealth } from "./whapi";
+import { logoutChannel, extendWhapiChannel, getChannelHealth } from "./whapi";
+import * as messaging from "./messaging";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { purgeWebChat } from "./workflows/chat-tick";
 import { isSubscriptionExempt } from "./demo-account";
@@ -583,8 +584,8 @@ export class BackgroundWorker {
             });
             
             // Send the reminder via WHAPI
-            await sendTextMessage(activeChannel.whapiChannelToken!, {
-              to: booking.customerPhone,
+            await messaging.sendMessage(activeChannel, booking.customerPhone, {
+              kind: "text",
               body: reminderMessage,
             });
             

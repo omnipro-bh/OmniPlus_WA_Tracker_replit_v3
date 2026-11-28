@@ -9,6 +9,7 @@ export const userRoleEnum = pgEnum("user_role", ["user", "admin"]);
 export const userStatusEnum = pgEnum("user_status", ["active", "suspended", "expired", "banned"]);
 export const channelStatusEnum = pgEnum("channel_status", ["PENDING", "ACTIVE", "PAUSED"]);
 export const authStatusEnum = pgEnum("auth_status", ["PENDING", "AUTHORIZED"]);
+export const providerEnum = pgEnum("provider", ["whapi", "zernio"]);
 export const subscriptionStatusEnum = pgEnum("subscription_status", ["PENDING", "ACTIVE", "EXPIRED", "CANCELLED", "PENDING_OFFLINE", "REJECTED_OFFLINE"]);
 export const durationTypeEnum = pgEnum("duration_type", ["MONTHLY", "QUARTERLY", "SEMI_ANNUAL", "ANNUAL"]);
 export const billingPeriodEnum = pgEnum("billing_period", ["MONTHLY", "QUARTERLY", "SEMI_ANNUAL", "ANNUAL"]);
@@ -362,6 +363,7 @@ export const channels = pgTable("channels", {
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   label: text("label").notNull(),
   phone: text("phone").notNull(),
+  provider: providerEnum("provider").notNull().default("whapi"),
   status: channelStatusEnum("status").notNull().default("PENDING"), // Channel activation status (pending = not extended yet)
   authStatus: authStatusEnum("auth_status").notNull().default("PENDING"), // WhatsApp QR authorization status
   whapiChannelId: text("whapi_channel_id"), // WHAPI channel ID (from WHAPI response.id)
