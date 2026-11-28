@@ -1980,6 +1980,7 @@ export default function Admin() {
     labelManagementAllowed: true,
     contactExportAllowed: true,
     safetyMeterAllowed: false,
+    zernioCoexistence: "inherit" as "inherit" | "on" | "off",
   });
 
   // Proof viewer dialog state
@@ -2809,6 +2810,12 @@ export default function Admin() {
       labelManagementAllowed: user.labelManagementAllowed !== false,
       contactExportAllowed: user.contactExportAllowed !== false,
       safetyMeterAllowed: user.safetyMeterAllowed === true,
+      zernioCoexistence:
+        (user as any).features?.zernio_coexistence === true
+          ? "on"
+          : (user as any).features?.zernio_coexistence === false
+            ? "off"
+            : "inherit",
     });
     setIsUserDrawerOpen(true);
   };
@@ -2833,6 +2840,10 @@ export default function Admin() {
       labelManagementAllowed: userOverrides.labelManagementAllowed,
       contactExportAllowed: userOverrides.contactExportAllowed,
       safetyMeterAllowed: userOverrides.safetyMeterAllowed,
+      features:
+        userOverrides.zernioCoexistence === "inherit"
+          ? null
+          : { zernio_coexistence: userOverrides.zernioCoexistence === "on" },
     };
 
     updateOverridesMutation.mutate({ userId: selectedUserForDrawer.id, overrides });
@@ -4252,6 +4263,22 @@ export default function Admin() {
                 When enabled, workflows can automatically label WhatsApp chats as "Chatbot" or "Inquiries" based on the last message sender.
               </p>
 
+              {/* Zernio Coexistence Toggle */}
+              <div className="space-y-2 flex items-center gap-3">
+                <Switch
+                  id="plan-zernio-coexistence"
+                  checked={planForm.features.includes("zernio_coexistence")}
+                  onCheckedChange={(checked) => {
+                    const features = checked
+                      ? [...planForm.features.filter((f) => f !== "zernio_coexistence"), "zernio_coexistence"]
+                      : planForm.features.filter((f) => f !== "zernio_coexistence");
+                    setPlanForm({ ...planForm, features });
+                  }}
+                  data-testid="switch-plan-zernio-coexistence"
+                />
+                <Label htmlFor="plan-zernio-coexistence">Enable Zernio Coexistence (WhatsApp)</Label>
+              </div>
+
               {/* Contact Export Toggle */}
               <div className="space-y-2 flex items-center gap-3">
                 <Switch
@@ -5256,6 +5283,34 @@ export default function Admin() {
                   <p className="text-xs text-muted-foreground ml-6">
                     When enabled, this overrides the plan setting and allows the user to access Safety Meter regardless of plan configuration.
                   </p>
+                </div>
+              </div>
+
+              {/* Zernio Coexistence Override */}
+              <div>
+                <h3 className="text-sm font-semibold mb-2">Zernio Coexistence (WhatsApp)</h3>
+                <p className="text-xs text-muted-foreground mb-2">
+                  Override access to Zernio Coexistence for this user.
+                </p>
+                <div className="p-3 bg-card border rounded-md">
+                  <Select
+                    value={userOverrides.zernioCoexistence}
+                    onValueChange={(v) =>
+                      setUserOverrides({
+                        ...userOverrides,
+                        zernioCoexistence: v as "inherit" | "on" | "off",
+                      })
+                    }
+                  >
+                    <SelectTrigger className="w-full">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="inherit">Inherit plan</SelectItem>
+                      <SelectItem value="on">Enabled</SelectItem>
+                      <SelectItem value="off">Disabled</SelectItem>
+                    </SelectContent>
+                  </Select>
                 </div>
               </div>
 

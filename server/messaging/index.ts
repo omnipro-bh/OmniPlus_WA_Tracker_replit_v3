@@ -1,15 +1,16 @@
 import type { Channel } from "@shared/schema";
 import type { MessagingProvider, OutboundMessage, TemplateMessage } from "./types";
 import { whapiProvider } from "./whapi";
+import { zernioProvider } from "./zernio";
 
 /**
  * Provider registry + dispatch helpers. Call sites use these instead of
- * importing `./whapi` directly, so a second provider (Zernio, Phase 1) can be
- * selected by `channels.provider` with no change to business logic.
+ * importing `./whapi` directly, so a second provider (Zernio) can be selected
+ * by `channels.provider` with no change to business logic.
  */
 const providers: Record<string, MessagingProvider> = {
   whapi: whapiProvider,
-  // zernio: zernioProvider, // Phase 1
+  zernio: zernioProvider,
 };
 
 export function getProvider(channel: Channel): MessagingProvider {

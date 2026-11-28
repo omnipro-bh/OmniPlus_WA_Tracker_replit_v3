@@ -98,6 +98,10 @@ export interface TemplateMessage {
   name: string;
   language: string;
   params?: string[];
+  /** Carousel per-card body variables (Zernio templateCards). */
+  cards?: Array<{ cardIndex: number; params?: string[] }>;
+  /** Direct Send utility message (outside 24h window, no approved template). */
+  utilityText?: string;
 }
 
 /**

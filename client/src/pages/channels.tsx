@@ -9,7 +9,7 @@ import { Label } from "@/components/ui/label";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
-import { Plus, QrCode, Trash2, Radio, Calendar, CheckCircle2, Copy, Check, RefreshCw, LogOut } from "lucide-react";
+import { Plus, QrCode, Trash2, Radio, Calendar, CheckCircle2, Copy, Check, RefreshCw, LogOut, Smartphone } from "lucide-react";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import type { Channel } from "@shared/schema";
@@ -20,6 +20,8 @@ export default function Channels() {
   const { toast } = useToast();
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [newChannel, setNewChannel] = useState({ label: "", phone: "" });
+  const [isZernioDialogOpen, setIsZernioDialogOpen] = useState(false);
+  const [zernioChannel, setZernioChannel] = useState({ label: "", phone: "" });
   const [qrDialogChannel, setQrDialogChannel] = useState<Channel | null>(null);
   const [qrCodeData, setQrCodeData] = useState<{ httpStatus?: number; base64?: string; expire?: number; alreadyAuthenticated?: boolean; error?: boolean; message?: string } | null>(null);
   const [copiedToken, setCopiedToken] = useState<number | null>(null);
@@ -48,6 +50,27 @@ export default function Channels() {
       toast({
         title: "Failed to add channel",
         description: error.message || "Could not create channel",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const connectZernioMutation = useMutation({
+    mutationFn: async (data: { label: string; phone: string }): Promise<{ authUrl: string; channelId: number }> => {
+      const res = await apiRequest("POST", "/api/channels/connect/zernio", data);
+      return await res.json();
+    },
+    onSuccess: (data) => {
+      toast({
+        title: "Redirecting to WhatsApp…",
+        description: "Complete the Meta flow on zernio.com to connect your Coexistence number.",
+      });
+      window.location.href = data.authUrl;
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to start connection",
+        description: error.message || "Could not start the Zernio connection",
         variant: "destructive",
       });
     },
@@ -248,6 +271,28 @@ export default function Channels() {
     fetchQrCodeMutation.mutate(channel.id);
   };
 
+  // Handle the Zernio hosted-signup redirect back to /channels?zernio=...
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const status = params.get("zernio");
+    if (status === "connected") {
+      queryClient.invalidateQueries({ queryKey: ["/api/channels"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/me"] });
+      toast({
+        title: "WhatsApp connected",
+        description: "Your Coexistence channel is now active.",
+      });
+      window.history.replaceState({}, "", "/channels");
+    } else if (status === "error") {
+      toast({
+        title: "Connection failed",
+        description: params.get("reason") || "Could not connect the WhatsApp number",
+        variant: "destructive",
+      });
+      window.history.replaceState({}, "", "/channels");
+    }
+  }, []);
+
   const handleCopyToken = async (channelId: number, token: string) => {
     try {
       await navigator.clipboard.writeText(token);
@@ -268,6 +313,7 @@ export default function Channels() {
 
   const hasActivePlan = user?.currentSubscription?.status === "ACTIVE";
   const canAddChannel = hasActivePlan && (user?.channelsUsed || 0) < (user?.channelsLimit || 0);
+  const zernioCoexistenceEnabled = (user as any)?.features?.zernio_coexistence === true;
 
   return (
     <div className="space-y-6">
@@ -286,14 +332,27 @@ export default function Channels() {
                 </div>
               </div>
             </div>
-            <Button
-              onClick={() => setIsAddDialogOpen(true)}
-              disabled={!canAddChannel}
-              data-testid="button-add-channel"
-            >
-              <Plus className="h-4 w-4 mr-2" />
-              Add Channel
-            </Button>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <Button
+                onClick={() => setIsAddDialogOpen(true)}
+                disabled={!canAddChannel}
+                data-testid="button-add-channel"
+              >
+                <Plus className="h-4 w-4 mr-2" />
+                Add Channel
+              </Button>
+              {zernioCoexistenceEnabled && (
+                <Button
+                  variant="outline"
+                  onClick={() => setIsZernioDialogOpen(true)}
+                  disabled={!canAddChannel}
+                  data-testid="button-connect-zernio"
+                >
+                  <Smartphone className="h-4 w-4 mr-2" />
+                  Connect WhatsApp (Coexistence)
+                </Button>
+              )}
+            </div>
           </div>
 
           {!hasActivePlan && (
@@ -620,6 +679,51 @@ export default function Channels() {
               data-testid="button-create-channel"
             >
               Create Channel
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Connect WhatsApp (Coexistence) Dialog */}
+      <Dialog open={isZernioDialogOpen} onOpenChange={setIsZernioDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Connect WhatsApp (Coexistence)</DialogTitle>
+            <DialogDescription>
+              Keep using your existing WhatsApp Business app on the same number, connected via Zernio.
+              You'll be redirected to complete Meta's signup.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-4">
+            <div className="space-y-2">
+              <Label htmlFor="zernio-label">Channel Label</Label>
+              <Input
+                id="zernio-label"
+                placeholder="e.g., Customer Support"
+                value={zernioChannel.label}
+                onChange={(e) => setZernioChannel({ ...zernioChannel, label: e.target.value })}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="zernio-phone">Phone Number</Label>
+              <Input
+                id="zernio-phone"
+                placeholder="e.g., +1234567890"
+                value={zernioChannel.phone}
+                onChange={(e) => setZernioChannel({ ...zernioChannel, phone: e.target.value })}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setIsZernioDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={() => connectZernioMutation.mutate(zernioChannel)}
+              disabled={!zernioChannel.label || !zernioChannel.phone || connectZernioMutation.isPending}
+              data-testid="button-confirm-zernio"
+            >
+              {connectZernioMutation.isPending ? "Starting…" : "Connect"}
             </Button>
           </DialogFooter>
         </DialogContent>

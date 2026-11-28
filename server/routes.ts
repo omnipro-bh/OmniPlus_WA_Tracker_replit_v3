@@ -28,6 +28,8 @@ import { createPaypalOrder, capturePaypalOrder, loadPaypalDefault, verifyPayPalO
 import { verifyWebhookSignature } from "./paypal-webhooks";
 import * as whapi from "./whapi";
 import * as messaging from "./messaging";
+import * as zernio from "./zernio";
+import { requireFeature, featureEnabled } from "./features";
 import { isSubscriptionExempt } from "./demo-account";
 import { UPLOADS_ROOT, resolveUploadPath } from "./uploads";
 import dayjs from "dayjs";
@@ -91,7 +93,10 @@ function buildWhatsAppBookingEngine(args: {
   activeChannel: any;
   onLog?: (entry: Record<string, any>) => void;
 }): BookingEngine {
-  const token = args.activeChannel?.whapiChannelToken as string | undefined;
+  const canSend = Boolean(
+    args.activeChannel &&
+      (args.activeChannel.whapiChannelToken || args.activeChannel.zernioAccountId)
+  );
 
   return {
     userId: args.userId,
@@ -103,7 +108,7 @@ function buildWhatsAppBookingEngine(args: {
     // sets it in ./workflows/chat-booking.ts.
     bookingWorkflowId: null,
     effects: {
-      canSend: Boolean(token),
+      canSend,
       sendText: async (body) => {
         await messaging.sendMessage(args.activeChannel, args.customerPhone, { kind: "text", body });
       },
@@ -805,6 +810,9 @@ export function registerRoutes(app: Express) {
         channelsUsed,
         channelsLimit,
         messagesSentToday,
+        features: {
+          zernio_coexistence: featureEnabled(user, currentPlan, "zernio_coexistence"),
+        },
       };
 
       // Add impersonation metadata when impersonating
@@ -1397,6 +1405,138 @@ export function registerRoutes(app: Express) {
     } catch (error: any) {
       console.error("Create channel error:", error);
       res.status(500).json({ error: "Failed to create channel" });
+    }
+  });
+
+  // ============================================================================
+  // ZERNIO (Coexistence WhatsApp) CONNECT
+  // ============================================================================
+  // Step 1 — create the channel + Zernio profile, return the hosted signup URL.
+  app.post("/api/channels/connect/zernio", requireAuth, requireFeature("zernio_coexistence"), async (req: AuthRequest, res: Response) => {
+    try {
+      const { label, phone } = (req.body || {}) as { label?: string; phone?: string };
+      if (!label || !phone) {
+        return res.status(400).json({ error: "label and phone are required" });
+      }
+
+      const effectiveUserId = getEffectiveUserId(req);
+
+      // Enforce the plan's channel limit, same as POST /api/channels.
+      const subscription = await storage.getActiveSubscriptionForUser(effectiveUserId);
+      if (!subscription) {
+        return res.status(400).json({ error: "No active subscription. Please subscribe to a plan." });
+      }
+      const plan = await storage.getPlan(subscription.planId);
+      const existingChannels = await storage.getChannelsForUser(effectiveUserId);
+      if (plan && existingChannels.length >= plan.channelsLimit) {
+        return res.status(403).json({ error: "Channel limit reached for your plan" });
+      }
+
+      const { apiKey } = await zernio.getZernioConfig();
+      if (!apiKey) {
+        return res.status(500).json({ error: "Zernio is not configured (missing API key)" });
+      }
+
+      // Create the channel row first so it has a stable id for externalId.
+      const channel = await storage.createChannel({
+        userId: effectiveUserId,
+        label,
+        phone,
+        provider: "zernio",
+        status: "PENDING",
+        authStatus: "PENDING",
+        zernioStatus: "CONNECTING",
+      });
+
+      // One Zernio profile per channel (externalId is unique; idempotent retry).
+      const externalId = `ch_${channel.id}`;
+      let profileId: string | undefined;
+      try {
+        const created = await zernio.createProfile(apiKey, label, externalId);
+        profileId = created?.profile?._id;
+      } catch (err: any) {
+        // Profile already exists for this externalId — recover it.
+        const existing = await zernio.getProfileByExternalId(apiKey, externalId).catch(() => null);
+        profileId = existing?.profile?._id;
+      }
+
+      if (!profileId) {
+        return res.status(502).json({ error: "Failed to create or resolve Zernio profile" });
+      }
+
+      await storage.updateChannel(channel.id, { zernioProfileId: profileId });
+
+      const appOrigin = process.env.APP_ORIGIN || "https://wt.omniplus-bh.com";
+      const redirectUrl = `${appOrigin}/api/channels/connect/zernio/callback?channelId=${channel.id}`;
+      const connect = await zernio.getConnectUrl(apiKey, profileId, redirectUrl);
+
+      res.json({ authUrl: connect?.authUrl, channelId: channel.id });
+    } catch (error: any) {
+      console.error("Zernio connect error:", error);
+      res.status(500).json({ error: error.message || "Failed to start Zernio connection" });
+    }
+  });
+
+  // Step 2 — Zernio redirects the client's browser back here after the hosted flow.
+  app.get("/api/channels/connect/zernio/callback", requireAuth, async (req: AuthRequest, res: Response) => {
+    const redirect = (target: string) => res.redirect(`${process.env.APP_ORIGIN || ""}${target}`);
+
+    try {
+      const { connected, profileId, accountId, username, error } = req.query as Record<string, string>;
+      const effectiveUserId = getEffectiveUserId(req);
+
+      // Resolve the channel: by channelId in our redirect_url, else by profileId.
+      let channel: any = null;
+      if (req.query.channelId) {
+        channel = await storage.getChannel(parseInt(String(req.query.channelId)));
+      }
+      if (!channel && profileId) {
+        const [byProfile] = await db
+          .select()
+          .from(schema.channels)
+          .where(eq(schema.channels.zernioProfileId, profileId))
+          .limit(1);
+        channel = byProfile;
+      }
+
+      if (!channel || channel.userId !== effectiveUserId) {
+        return redirect("/channels?zernio=error&reason=channel_not_found");
+      }
+
+      if (error || connected !== "whatsapp") {
+        await storage.updateChannel(channel.id, { zernioStatus: "DISCONNECTED" });
+        return redirect(`/channels?zernio=error&reason=${encodeURIComponent(error || "cancelled")}`);
+      }
+
+      // Confirm the account and pull the Meta ids (not present on the redirect).
+      const { apiKey } = await zernio.getZernioConfig();
+      let wabaId: string | undefined;
+      let phoneId: string | undefined;
+      if (accountId && apiKey) {
+        try {
+          const account = await zernio.getAccount(apiKey, accountId);
+          wabaId = account?.metadata?.wabaId;
+          phoneId = account?.metadata?.phoneNumberId;
+        } catch (err: any) {
+          console.error("Zernio account fetch failed:", err.message);
+        }
+      }
+
+      await storage.updateChannel(channel.id, {
+        zernioAccountId: accountId || null,
+        zernioWabaId: wabaId ?? null,
+        zernioPhoneId: phoneId ?? null,
+        zernioStatus: "CONNECTED",
+        zernioConnectedAt: new Date(),
+        phone: username || channel.phone,
+        authStatus: "AUTHORIZED",
+        status: "ACTIVE",
+      });
+
+      return redirect("/channels?zernio=connected");
+    } catch (error: any) {
+      console.error("Zernio callback error:", error);
+      return redirect("/channels?zernio=error&reason=server_error");
     }
   });
 
@@ -5295,7 +5435,7 @@ export function registerRoutes(app: Express) {
         try {
           const channels = await storage.getChannelsForUser(effectiveUserId);
           const activeChannel = channels.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
-          if (activeChannel?.whapiChannelToken) {
+          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.zernioAccountId)) {
             const staff = await storage.getBookingStaff(newStaffId);
             const dept = await storage.getBookingDepartment(updateData.departmentId ?? booking.departmentId);
             const userSettings = await storage.getUserBookingSettings(effectiveUserId);
@@ -5353,7 +5493,7 @@ export function registerRoutes(app: Express) {
           const channels = await storage.getChannelsForUser(effectiveUserId);
           const activeChannel = channels.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
           
-          if (activeChannel?.whapiChannelToken) {
+          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.zernioAccountId)) {
             const staff = await storage.getBookingStaff(booking.staffId);
             const dept = await storage.getBookingDepartment(booking.departmentId);
             
@@ -5414,7 +5554,7 @@ export function registerRoutes(app: Express) {
           const channels = await storage.getChannelsForUser(effectiveUserId);
           const activeChannel = channels.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
           
-          if (activeChannel?.whapiChannelToken) {
+          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.zernioAccountId)) {
             const staff = await storage.getBookingStaff(booking.staffId);
             const dept = await storage.getBookingDepartment(booking.departmentId);
             
@@ -5549,7 +5689,7 @@ export function registerRoutes(app: Express) {
           const channels = await storage.getChannelsForUser(effectiveUserId);
           const activeChannel = channels.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
           
-          if (activeChannel?.whapiChannelToken) {
+          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.zernioAccountId)) {
             const staff = await storage.getBookingStaff(staffIdToUse);
             const dept = await storage.getBookingDepartment(departmentIdToUse);
             
@@ -9135,7 +9275,7 @@ export function registerRoutes(app: Express) {
         dailyMessagesLimit, bulkMessagesLimit, channelsLimit, chatbotsLimit, 
         phonebookLimit, captureSequenceLimit, pageAccess,
         autoExtendEnabled, skipFriday, skipSaturday,
-        labelManagementAllowed, contactExportAllowed, safetyMeterAllowed, customFieldsLimit
+        labelManagementAllowed, contactExportAllowed, safetyMeterAllowed, customFieldsLimit, features
       } = req.body;
 
       const user = await storage.getUser(userId);
@@ -9148,7 +9288,7 @@ export function registerRoutes(app: Express) {
       // customFieldsLimit, labelManagementAllowed), but subscription-based limits
       // require an active subscription to write into.
       const hasSubscriptionOverrides = [dailyMessagesLimit, bulkMessagesLimit, channelsLimit, chatbotsLimit, phonebookLimit, captureSequenceLimit, pageAccess, autoExtendEnabled, skipFriday, skipSaturday].some((v) => v !== undefined);
-      const hasUserOverrides = [customFieldsLimit, labelManagementAllowed, contactExportAllowed, safetyMeterAllowed].some((v) => v !== undefined);
+      const hasUserOverrides = [customFieldsLimit, labelManagementAllowed, contactExportAllowed, safetyMeterAllowed, features].some((v) => v !== undefined);
 
       // Get active subscription (only required when subscription-backed overrides are present)
       const subscription = hasSubscriptionOverrides ? await storage.getActiveSubscriptionForUser(userId) : null;
@@ -9198,6 +9338,9 @@ export function registerRoutes(app: Express) {
       }
       if (safetyMeterAllowed !== undefined) {
         userUpdates.safetyMeterAllowed = safetyMeterAllowed;
+      }
+      if (features !== undefined) {
+        userUpdates.features = features; // null = inherit plan, or { zernio_coexistence: bool }
       }
       if (Object.keys(userUpdates).length > 0) {
         await storage.updateUser(userId, userUpdates);
@@ -10164,6 +10307,99 @@ export function registerRoutes(app: Express) {
     }
   }
 
+  // Zernio incoming webhook (workspace-level; routed by profiles[].externalId)
+  app.post("/webhooks/zernio", async (req: Request, res: Response) => {
+    try {
+      const payload = req.body as any;
+      const eventId = payload?.id || req.header("X-Zernio-Event-Id");
+      const signature = req.header("X-Zernio-Signature");
+
+      const { webhookSecret } = await zernio.getZernioConfig();
+      if (!webhookSecret) {
+        console.error("[Zernio Webhook] No webhook secret configured (ZERNIO_WEBHOOK_SECRET)");
+        return res.status(503).json({ error: "Webhook secret not configured" });
+      }
+      const raw = req.rawBody as Buffer | undefined;
+      if (!raw || !zernio.verifyZernioSignature(raw, signature, webhookSecret)) {
+        return res.status(401).json({ error: "Invalid signature" });
+      }
+
+      // Dedupe by event id (also the X-Zernio-Event-Id header).
+      if (eventId) {
+        const existing = await storage.getWebhookEvent("zernio", eventId);
+        if (existing) {
+          return res.json({ success: true, duplicate: true });
+        }
+        await storage.createWebhookEvent({
+          provider: "zernio",
+          eventId,
+          eventType: payload?.event || "unknown",
+          payload,
+        });
+      }
+
+      const event = payload?.event;
+      const profiles = Array.isArray(payload?.profiles) ? payload.profiles : [];
+      const externalId: string | null = profiles[0]?.externalId ?? null;
+      const account = payload?.account ?? null;
+      const message = payload?.message ?? null;
+
+      // Resolve the channel: externalId "ch_<id>" or account.accountId.
+      let channel: any = null;
+      if (externalId && externalId.startsWith("ch_")) {
+        const id = parseInt(externalId.slice(3), 10);
+        if (!isNaN(id)) channel = await storage.getChannel(id);
+      }
+      if (!channel && account?.accountId) {
+        const [byAccount] = await db
+          .select()
+          .from(schema.channels)
+          .where(eq(schema.channels.zernioAccountId, account.accountId))
+          .limit(1);
+        channel = byAccount;
+      }
+
+      if (!channel) {
+        // Unknown channel — acknowledge so Zernio stops retrying.
+        return res.json({ success: true, ignored: "no_channel" });
+      }
+
+      if (event === "account.connected") {
+        await storage.updateChannel(channel.id, {
+          zernioAccountId: account.accountId,
+          zernioStatus: "CONNECTED",
+          zernioConnectedAt: new Date(),
+          authStatus: "AUTHORIZED",
+          status: "ACTIVE",
+        });
+      } else if (event === "account.disconnected") {
+        await storage.updateChannel(channel.id, {
+          zernioStatus: "DISCONNECTED",
+          authStatus: "PENDING",
+        });
+      } else if (event === "message.received") {
+        const standby = message?.metadata?.standby === true;
+        if (message?.direction === "incoming" && !standby) {
+          const from = message?.sender?.phoneNumber || message?.sender?.id || "unknown";
+          console.log(
+            `[Zernio] message.received from ${from}: ${String(message?.text ?? "").slice(0, 200)}`
+          );
+          // NOTE: full workflow routing (button replies → nodes) is the next
+          // increment; Phase 1 stores the raw event and logs the inbound.
+        }
+      } else if (event === "message.sent") {
+        console.log(
+          `[Zernio] message.sent (source=${message?.source}, via=${message?.sentVia}) id=${message?.platformMessageId}`
+        );
+      }
+
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("[Zernio Webhook] error:", error);
+      res.status(500).json({ error: "Webhook processing failed" });
+    }
+  });
+
   // WHAPI incoming message webhook (user-specific)
   app.post("/webhooks/whapi/:userId/:webhookToken", async (req: Request, res: Response) => {
     try {
@@ -10526,7 +10762,7 @@ export function registerRoutes(app: Express) {
               try {
                 const userChannelsForInput = await storage.getChannelsForUser(activeWorkflow.userId);
                 const activeChannelForInput = userChannelsForInput.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
-                if (activeChannelForInput?.whapiChannelToken) {
+                if (activeChannelForInput && (activeChannelForInput.whapiChannelToken || activeChannelForInput.zernioAccountId)) {
                   await messaging.sendMessage(activeChannelForInput, phone, {
                     kind: "text",
                     body: invalidMessage,
@@ -12075,9 +12311,9 @@ export function registerRoutes(app: Express) {
   ): Promise<any> {
     const userChannels = await storage.getChannelsForUser(workflowUserId);
     const activeChannel = userChannels.find(
-      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && ch.whapiChannelToken
+      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.zernioAccountId)
     );
-    if (!activeChannel || !activeChannel.whapiChannelToken) {
+    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.zernioAccountId)) {
       throw new Error("No active authorized channel found for user");
     }
 
@@ -12111,9 +12347,9 @@ export function registerRoutes(app: Express) {
   ): Promise<any> {
     const userChannels = await storage.getChannelsForUser(workflowUserId);
     const activeChannel = userChannels.find(
-      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && ch.whapiChannelToken
+      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.zernioAccountId)
     );
-    if (!activeChannel || !activeChannel.whapiChannelToken) {
+    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.zernioAccountId)) {
       throw new Error("No active authorized channel found for user");
     }
 
@@ -12167,10 +12403,10 @@ export function registerRoutes(app: Express) {
     // Get user's first active and authorized channel
     const userChannels = await storage.getChannelsForUser(workflowUserId);
     const activeChannel = userChannels.find(
-      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && ch.whapiChannelToken
+      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.zernioAccountId)
     );
 
-    if (!activeChannel || !activeChannel.whapiChannelToken) {
+    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.zernioAccountId)) {
       throw new Error("No active authorized channel found for user");
     }
 

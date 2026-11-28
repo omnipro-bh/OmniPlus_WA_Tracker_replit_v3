@@ -59,6 +59,7 @@ export const users = pgTable("users", {
   labelManagementAllowed: boolean("label_management_allowed").notNull().default(true), // Admin can disable for specific users
   contactExportAllowed: boolean("contact_export_allowed").notNull().default(true), // Admin can disable contact export for specific users
   safetyMeterAllowed: boolean("safety_meter_allowed").notNull().default(false), // Admin override to enable Safety Meter for specific users
+  features: jsonb("features"), // Per-user feature override map, e.g. { "zernio_coexistence": true/false } (null = inherit plan)
   chatbotLabelId: text("chatbot_label_id"), // WHAPI label ID for "Chatbot" label
   chatbotLabelName: text("chatbot_label_name").notNull().default("Chatbot"),
   inquiryLabelId: text("inquiry_label_id"), // WHAPI label ID for "Inquiries" label
@@ -376,6 +377,12 @@ export const channels = pgTable("channels", {
   expiresAt: timestamp("expires_at"), // When channel expires (activeFrom + days * 24h)
   daysRemaining: integer("days_remaining").notNull().default(0), // Calculated from ledger entries
   lastExtendedAt: timestamp("last_extended_at"), // Last time days were added
+  zernioProfileId: text("zernio_profile_id"), // Zernio profile._id for this channel (one profile per channel)
+  zernioAccountId: text("zernio_account_id"), // Zernio accountId (the connected phone number)
+  zernioWabaId: text("zernio_waba_id"), // Meta WABA id (from GET /v1/accounts/{id}.metadata.wabaId)
+  zernioPhoneId: text("zernio_phone_id"), // Meta phone_number_id (from .metadata.phoneNumberId)
+  zernioStatus: text("zernio_status"), // CONNECTING | CONNECTED | DISCONNECTED
+  zernioConnectedAt: timestamp("zernio_connected_at"), // When the account.connected event arrived
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

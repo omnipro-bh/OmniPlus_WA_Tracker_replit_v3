@@ -557,7 +557,7 @@ export class BackgroundWorker {
           if (nowInTz.isAfter(reminderTime) && nowInTz.isBefore(reminderTime.add(fifteenMinutes, 'minute'))) {
             // Time to send reminder - get user's active channel
             const channels = await storage.getChannelsForUser(booking.userId);
-            const activeChannel = channels.find(ch => ch.status === "ACTIVE" && ch.whapiChannelToken);
+            const activeChannel = channels.find(ch => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.zernioAccountId));
             
             if (!activeChannel) {
               console.log(`[Reminder] No active channel for user ${booking.userId}, skipping booking ${booking.id}`);
