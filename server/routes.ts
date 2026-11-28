@@ -10019,6 +10019,7 @@ export function registerRoutes(app: Express) {
         maxDocumentSizeMB: original.maxDocumentSizeMB,
         pageAccess: original.pageAccess as any,
         features: original.features as any,
+        featureFlags: (original as any).featureFlags as any,
         quarterlyDiscountPercent: original.quarterlyDiscountPercent,
         semiAnnualDiscountPercent: original.semiAnnualDiscountPercent,
         annualDiscountPercent: original.annualDiscountPercent,

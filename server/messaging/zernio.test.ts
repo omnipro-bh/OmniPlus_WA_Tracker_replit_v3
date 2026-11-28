@@ -118,11 +118,12 @@ test("verifyZernioSignature accepts a correct HMAC and rejects a bad one", () =>
 // feature flag resolution
 // ---------------------------------------------------------------------------
 
-test("featureEnabled: user override wins, then plan list, then false", () => {
-  assert.equal(featureEnabled({ features: { zernio_coexistence: true } }, { features: [] }, "zernio_coexistence"), true);
-  assert.equal(featureEnabled({ features: { zernio_coexistence: false } }, { features: ["zernio_coexistence"] }, "zernio_coexistence"), false);
-  assert.equal(featureEnabled(null, { features: ["zernio_coexistence"] }, "zernio_coexistence"), true);
-  assert.equal(featureEnabled(null, { features: [] }, "zernio_coexistence"), false);
+test("featureEnabled: user override wins, then plan flags, then false", () => {
+  assert.equal(featureEnabled({ features: { zernio_coexistence: true } }, { featureFlags: { zernio_coexistence: false } }, "zernio_coexistence"), true);
+  assert.equal(featureEnabled({ features: { zernio_coexistence: false } }, { featureFlags: { zernio_coexistence: true } }, "zernio_coexistence"), false);
+  assert.equal(featureEnabled(null, { featureFlags: { zernio_coexistence: true } }, "zernio_coexistence"), true);
+  assert.equal(featureEnabled(null, { featureFlags: {} }, "zernio_coexistence"), false);
+  assert.equal(featureEnabled(null, null, "zernio_coexistence"), false);
 });
 
 // ---------------------------------------------------------------------------

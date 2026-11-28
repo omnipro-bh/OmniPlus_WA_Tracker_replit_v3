@@ -130,7 +130,12 @@ export const plans = pgTable("plans", {
   }),
   labelManagementEnabled: boolean("label_management_enabled").notNull().default(false), // Enable auto-labeling feature for this plan
   contactExportEnabled: boolean("contact_export_enabled").notNull().default(false), // Enable contact export from WHAPI for this plan
-  features: jsonb("features").notNull().default([]), // Array of feature strings
+  features: jsonb("features").notNull().default([]), // Array of feature strings (marketing bullets)
+  featureFlags: jsonb("feature_flags").notNull().default({
+    zernio_coexistence: false,
+    r2_storage: false,
+    unified_inbox: false,
+  }), // Machine-readable feature flags (gating), separate from the marketing `features` list
   // Pricing Controls
   quarterlyDiscountPercent: integer("quarterly_discount_percent").notNull().default(0), // 0-100
   semiAnnualDiscountPercent: integer("semi_annual_discount_percent").notNull().default(5), // 0-100

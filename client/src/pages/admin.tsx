@@ -2049,6 +2049,11 @@ export default function Admin() {
       settings: false,
     },
     features: [] as string[],
+    featureFlags: {
+      zernio_coexistence: false,
+      r2_storage: false,
+      unified_inbox: false,
+    } as Record<string, boolean>,
   });
   const [newFeature, setNewFeature] = useState("");
 
@@ -2494,6 +2499,11 @@ export default function Admin() {
         settings: false,
       },
       features: [],
+      featureFlags: {
+        zernio_coexistence: false,
+        r2_storage: false,
+        unified_inbox: false,
+      },
     });
     setNewFeature("");
   };
@@ -2583,6 +2593,11 @@ export default function Admin() {
       maxDocumentSizeMB: String((plan as any).maxDocumentSizeMB ?? 10),
       pageAccess: pageAccessWithDefaults as any,
       features: Array.isArray(plan.features) ? plan.features : [],
+      featureFlags: {
+        zernio_coexistence: (plan as any)?.featureFlags?.zernio_coexistence === true,
+        r2_storage: (plan as any)?.featureFlags?.r2_storage === true,
+        unified_inbox: (plan as any)?.featureFlags?.unified_inbox === true,
+      },
     });
     setNewFeature("");
     setIsPlanDialogOpen(true);
@@ -2751,6 +2766,7 @@ export default function Admin() {
       maxDocumentSizeMB,
       pageAccess: planForm.pageAccess,
       features: planForm.features.filter(f => f.trim()).map(f => f.trim()),
+      featureFlags: planForm.featureFlags,
     };
     
     console.log("[PlanSave] Plan data being sent to API:", {
@@ -4263,20 +4279,23 @@ export default function Admin() {
                 When enabled, workflows can automatically label WhatsApp chats as "Chatbot" or "Inquiries" based on the last message sender.
               </p>
 
-              {/* Zernio Coexistence Toggle */}
-              <div className="space-y-2 flex items-center gap-3">
-                <Switch
-                  id="plan-zernio-coexistence"
-                  checked={planForm.features.includes("zernio_coexistence")}
-                  onCheckedChange={(checked) => {
-                    const features = checked
-                      ? [...planForm.features.filter((f) => f !== "zernio_coexistence"), "zernio_coexistence"]
-                      : planForm.features.filter((f) => f !== "zernio_coexistence");
-                    setPlanForm({ ...planForm, features });
-                  }}
-                  data-testid="switch-plan-zernio-coexistence"
-                />
-                <Label htmlFor="plan-zernio-coexistence">Enable Zernio Coexistence (WhatsApp)</Label>
+              {/* Feature Flags */}
+              <div className="pt-2">
+                <h4 className="text-sm font-semibold mb-2">Feature Flags</h4>
+                <div className="space-y-2 flex items-center gap-3">
+                  <Switch
+                    id="plan-zernio-coexistence"
+                    checked={planForm.featureFlags.zernio_coexistence}
+                    onCheckedChange={(checked) =>
+                      setPlanForm({
+                        ...planForm,
+                        featureFlags: { ...planForm.featureFlags, zernio_coexistence: !!checked },
+                      })
+                    }
+                    data-testid="switch-plan-zernio-coexistence"
+                  />
+                  <Label htmlFor="plan-zernio-coexistence">Zernio Coexistence (WhatsApp)</Label>
+                </div>
               </div>
 
               {/* Contact Export Toggle */}
