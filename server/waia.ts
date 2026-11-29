@@ -193,6 +193,54 @@ export function sendMessage(cfg: WaiaClient, input: WaiaSendInput) {
   });
 }
 
+// ---- Templates ------------------------------------------------------------
+
+export interface WaiaTemplateButton {
+  type: "QUICK_REPLY" | "URL" | "PHONE_NUMBER" | "COPY_CODE";
+  text?: string;
+  url?: string;
+  example?: string;
+  phoneNumber?: string;
+}
+
+export interface WaiaTemplateInput {
+  connectionId: string;
+  name: string;
+  language: string;
+  category: "UTILITY" | "MARKETING";
+  header?: { format: "TEXT"; text: string; example?: string } | null;
+  body: { text: string; examples?: string[] };
+  footer?: { text: string } | null;
+  buttons?: WaiaTemplateButton[];
+}
+
+/** Submit a template to Meta (pre-checked first). Returns { template, warnings }. */
+export function createTemplate(cfg: WaiaClient, input: WaiaTemplateInput) {
+  return request("/templates", {
+    method: "POST",
+    apiKey: cfg.apiKey,
+    baseUrl: cfg.baseUrl,
+    body: input,
+  });
+}
+
+/** List templates for a connection (per-WABA). */
+export function listTemplates(cfg: WaiaClient, connectionId?: string) {
+  const qs = connectionId ? `?connectionId=${encodeURIComponent(connectionId)}` : "";
+  return request(`/templates${qs}`, {
+    apiKey: cfg.apiKey,
+    baseUrl: cfg.baseUrl,
+  });
+}
+
+/** Get one template by its WAIA id (tpl_…). */
+export function getTemplate(cfg: WaiaClient, waiaTemplateId: string) {
+  return request(`/templates/${encodeURIComponent(waiaTemplateId)}`, {
+    apiKey: cfg.apiKey,
+    baseUrl: cfg.baseUrl,
+  });
+}
+
 // ---- Webhooks -------------------------------------------------------------
 
 export const WAIA_WEBHOOK_EVENTS = [

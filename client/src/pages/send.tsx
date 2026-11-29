@@ -13,7 +13,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Send as SendIcon, Loader2, Smile, Info } from "lucide-react";
-import type { Channel, Template } from "@shared/schema";
+import type { Channel, Template, WaiaTemplate } from "@shared/schema";
 import { Link } from "wouter";
 import { WhatsAppPreview } from "@/components/whatsapp-preview";
 import data from "@emoji-mart/data";
@@ -97,6 +97,10 @@ export default function Send() {
 
   const sendMutation = useMutation({
     mutationFn: async (data: any) => {
+      if (isWaia && sendMode === "bulk") {
+        throw new Error("Bulk sending is not supported for Coexistence channels yet. Switch to Single send.");
+      }
+
       // Build buttons array from enhanced button configuration
       const buttons = [];
       for (let i = 1; i <= 3; i++) {
@@ -137,6 +141,19 @@ export default function Send() {
       }
 
       // Handle single mode
+      if (isWaia) {
+        // Coexistence (Meta) channels require an approved template.
+        const params = waiaTemplateParams
+          .split("\n")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        return await apiRequest("POST", "/api/messages/send", {
+          channelId: parseInt(data.channelId),
+          to: data.to,
+          templateId: parseInt(waiaTemplateId),
+          templateParams: params,
+        });
+      }
       return await apiRequest("POST", "/api/messages/send", {
         ...data,
         buttons,
@@ -209,6 +226,20 @@ export default function Send() {
     return new Date(c.expiresAt) > new Date();
   });
   const canSend = hasNonExpiredChannels && authorizedChannels.length > 0;
+
+  // Coexistence (WAIA) channel detection + approved templates for the selected channel.
+  const selectedChannel = channels.find((c) => c.id === parseInt(formData.channelId || "0"));
+  const isWaia = selectedChannel?.provider === "waia";
+  const [waiaTemplateId, setWaiaTemplateId] = useState("");
+  const [waiaTemplateParams, setWaiaTemplateParams] = useState("");
+  const { data: waiaTemplatesData } = useQuery<{ templates: WaiaTemplate[] }>({
+    queryKey: ["/api/waia/templates"],
+    enabled: !!user,
+  });
+  const waiaTemplates = (waiaTemplatesData?.templates ?? []).filter(
+    (t) => t.status === "APPROVED" && t.channelId === parseInt(formData.channelId || "0")
+  );
+  const selectedWaiaTemplate = waiaTemplates.find((t) => t.id === parseInt(waiaTemplateId || "0"));
 
   const handleTemplateSelect = (templateId: string) => {
     const template = templates.find((t) => t.id === parseInt(templateId));
@@ -460,6 +491,7 @@ export default function Send() {
               </Select>
             </div>
 
+            {!isWaia && (
             <div className="space-y-2">
               <Label htmlFor="template">Select Template (Optional)</Label>
               <Select value={formData.templateId} onValueChange={handleTemplateSelect}>
@@ -475,6 +507,7 @@ export default function Send() {
                 </SelectContent>
               </Select>
             </div>
+            )}
 
             {/* Recipient fields (Single Mode Only) */}
             {sendMode === "single" && (
@@ -514,7 +547,51 @@ export default function Send() {
             )}
 
             {/* Message fields - Hidden when using phonebook fields in bulk mode */}
-            {!(sendMode === "bulk" && bulkStrategy === "phonebook_fields") && (
+            {!(sendMode === "bulk" && bulkStrategy === "phonebook_fields") && isWaia && (
+              <div className="space-y-4">
+                <div className="p-3 rounded-md bg-muted/50 text-sm text-muted-foreground">
+                  Coexistence (WhatsApp API) channels send through approved Meta templates. Create and manage them in{" "}
+                  <Link href="/meta-templates">
+                    <a className="text-primary hover:underline">Meta Templates</a>
+                  </Link>.
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="waia-template">Approved Meta Template *</Label>
+                  <Select
+                    value={waiaTemplateId}
+                    onValueChange={(v) => { setWaiaTemplateId(v); setWaiaTemplateParams(""); }}
+                  >
+                    <SelectTrigger data-testid="select-waia-template">
+                      <SelectValue placeholder="Choose an approved template" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {waiaTemplates.map((t) => (
+                        <SelectItem key={t.id} value={String(t.id)}>{t.name}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                  {waiaTemplates.length === 0 && (
+                    <p className="text-xs text-warning">
+                      No approved templates for this channel yet. Submit one in Meta Templates and wait for approval.
+                    </p>
+                  )}
+                </div>
+                {selectedWaiaTemplate && (selectedWaiaTemplate.body.match(/\{\{\d+\}\}/g) || []).length > 0 && (
+                  <div className="space-y-2">
+                    <Label htmlFor="waia-params">Variable values (one per line, in order)</Label>
+                    <Textarea
+                      id="waia-params"
+                      placeholder={"Value for {{1}}\nValue for {{2}}"}
+                      value={waiaTemplateParams}
+                      onChange={(e) => setWaiaTemplateParams(e.target.value)}
+                      data-testid="input-waia-params"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
+            {!(sendMode === "bulk" && bulkStrategy === "phonebook_fields") && !isWaia && (
               <>
             {/* Message Type Selector */}
             <div className="space-y-2">
@@ -789,6 +866,7 @@ export default function Send() {
                 (sendMode === "single" && !formData.to) || 
                 (sendMode === "bulk" && !phonebookId) ||
                 (sendMode === "bulk" && bulkStrategy === "single_message" && !formData.body) ||
+                (isWaia && !waiaTemplateId) ||
                 sendMutation.isPending
               }
               data-testid="button-send-message"
@@ -838,6 +916,14 @@ export default function Send() {
             <CardDescription>How your message will look on WhatsApp</CardDescription>
           </CardHeader>
           <CardContent>
+            {isWaia ? (
+              <div className="space-y-2 text-sm">
+                <p className="font-medium">Meta template: {selectedWaiaTemplate?.name || "—"}</p>
+                <p className="text-muted-foreground whitespace-pre-wrap">
+                  {selectedWaiaTemplate?.body || "Select an approved template to preview it here."}
+                </p>
+              </div>
+            ) : (
             <WhatsAppPreview
               header={formData.header}
               body={formData.body}
@@ -863,6 +949,7 @@ export default function Send() {
               ].filter(Boolean) as Array<{text: string; type: string; value?: string}>}
               uploadingFile={uploadingFile}
             />
+            )}
           </CardContent>
         </Card>
       </div>

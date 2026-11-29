@@ -1558,6 +1558,174 @@ export function registerRoutes(app: Express) {
     }
   });
 
+  // ============================================================================
+  // WAIA (Meta) TEMPLATES
+  // ============================================================================
+
+  // Submit a template to WAIA for approval.
+  app.post("/api/waia/templates", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const effectiveUserId = getEffectiveUserId(req);
+      const {
+        channelId,
+        name,
+        language,
+        category,
+        headerText,
+        body,
+        bodyExamples,
+        footerText,
+        buttons,
+      } = (req.body || {}) as {
+        channelId?: number;
+        name?: string;
+        language?: string;
+        category?: string;
+        headerText?: string;
+        body?: string;
+        bodyExamples?: string[];
+        footerText?: string;
+        buttons?: Array<{ type?: string; text?: string; url?: string; phoneNumber?: string; example?: string }>;
+      };
+
+      if (!channelId || !name || !body) {
+        return res.status(400).json({ error: "channelId, name and body are required" });
+      }
+
+      const channel = await storage.getChannel(channelId);
+      if (!channel || channel.userId !== effectiveUserId) {
+        return res.status(404).json({ error: "Channel not found" });
+      }
+      if (channel.provider !== "waia") {
+        return res.status(400).json({ error: "Meta templates require a Coexistence (WAIA) channel" });
+      }
+      if (!channel.waiaConnectionId) {
+        return res.status(400).json({ error: "Channel is not connected yet" });
+      }
+
+      const cfg = await waia.getWaiaConfig();
+      if (!cfg.apiKey) {
+        return res.status(500).json({ error: "Connection service is not configured" });
+      }
+
+      const lang = language || "en";
+      const cat = category === "MARKETING" ? "MARKETING" : "UTILITY";
+
+      const waiaInput: waia.WaiaTemplateInput = {
+        connectionId: channel.waiaConnectionId,
+        name,
+        language: lang,
+        category: cat,
+        header: headerText ? { format: "TEXT", text: headerText } : null,
+        body: { text: body, examples: bodyExamples?.length ? bodyExamples : undefined },
+        footer: footerText ? { text: footerText } : null,
+        buttons: (buttons || []).map((b) => ({
+          type: (b.type === "URL" ? "URL" : b.type === "PHONE_NUMBER" ? "PHONE_NUMBER" : "QUICK_REPLY") as any,
+          ...(b.text ? { text: b.text } : {}),
+          ...(b.url ? { url: b.url } : {}),
+          ...(b.phoneNumber ? { phoneNumber: b.phoneNumber } : {}),
+        })),
+      };
+
+      let created: any;
+      try {
+        created = await waia.createTemplate(cfg, waiaInput);
+      } catch (err: any) {
+        console.error("WAIA create template error:", err.message, err.data);
+        return res.status(400).json({
+          error: err.message || "Template was rejected by the provider",
+          code: err.code,
+          details: err.data,
+        });
+      }
+
+      const tpl = created?.template ?? created;
+      const record = await storage.createWaiaTemplate({
+        userId: effectiveUserId,
+        channelId,
+        connectionId: channel.waiaConnectionId,
+        name,
+        language: lang,
+        category: cat,
+        header: headerText ? { format: "TEXT", text: headerText } : null,
+        body,
+        bodyExamples: bodyExamples || [],
+        footer: footerText || null,
+        buttons: buttons || [],
+        waiaTemplateId: tpl?.id ?? null,
+        status: tpl?.status ?? "PENDING",
+        rejectionReason: tpl?.rejection?.text ?? null,
+      });
+
+      res.status(201).json({ template: record });
+    } catch (error: any) {
+      console.error("Create WAIA template error:", error);
+      res.status(500).json({ error: "Failed to create template" });
+    }
+  });
+
+  // List the user's WAIA templates (optionally filtered by channel).
+  app.get("/api/waia/templates", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const effectiveUserId = getEffectiveUserId(req);
+      const channelId = req.query.channelId ? parseInt(String(req.query.channelId)) : undefined;
+      const templates = await storage.getWaiaTemplatesForUser(effectiveUserId, channelId);
+      res.json({ templates });
+    } catch (error: any) {
+      console.error("List WAIA templates error:", error);
+      res.status(500).json({ error: "Failed to list templates" });
+    }
+  });
+
+  // Pull the latest approval status for one template from WAIA.
+  app.post("/api/waia/templates/:id/sync", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const effectiveUserId = getEffectiveUserId(req);
+      const id = parseInt(req.params.id);
+      const template = await storage.getWaiaTemplate(id);
+      if (!template || template.userId !== effectiveUserId) {
+        return res.status(404).json({ error: "Template not found" });
+      }
+      if (!template.waiaTemplateId) {
+        return res.status(400).json({ error: "Template has not been submitted yet" });
+      }
+
+      const cfg = await waia.getWaiaConfig();
+      if (!cfg.apiKey) {
+        return res.status(500).json({ error: "Connection service is not configured" });
+      }
+
+      const fetched = await waia.getTemplate(cfg, template.waiaTemplateId);
+      const t = fetched?.template ?? fetched;
+      await storage.updateWaiaTemplate(id, {
+        status: t?.status ?? template.status,
+        rejectionReason: t?.rejection?.text ?? null,
+      });
+
+      res.json({ template: await storage.getWaiaTemplate(id) });
+    } catch (error: any) {
+      console.error("Sync WAIA template error:", error);
+      res.status(500).json({ error: "Failed to sync template status" });
+    }
+  });
+
+  // Delete a WAIA template record.
+  app.delete("/api/waia/templates/:id", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const effectiveUserId = getEffectiveUserId(req);
+      const id = parseInt(req.params.id);
+      const template = await storage.getWaiaTemplate(id);
+      if (!template || template.userId !== effectiveUserId) {
+        return res.status(404).json({ error: "Template not found" });
+      }
+      await storage.deleteWaiaTemplate(id);
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("Delete WAIA template error:", error);
+      res.status(500).json({ error: "Failed to delete template" });
+    }
+  });
+
   // Get QR code for channel authentication
   app.get("/api/channels/:id/qr", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
@@ -2095,6 +2263,105 @@ export function registerRoutes(app: Express) {
           error: "Channel has expired. Please extend the channel before sending messages." 
         });
       }
+
+      // --- Coexistence (WAIA) template send ---
+      if (channel.provider === "waia") {
+        const { templateId, templateParams } = req.body as { templateId?: number; templateParams?: string[] };
+        if (!templateId) {
+          return res.status(400).json({ error: "Select an approved Meta template to send from this Coexistence channel." });
+        }
+        if (!channel.waiaConnectionId) {
+          return res.status(400).json({ error: "Channel is not connected yet. Try refreshing its status from the Channels page." });
+        }
+
+        const template = await storage.getWaiaTemplate(templateId);
+        if (!template || template.userId !== effectiveUserId || template.channelId !== channelId) {
+          return res.status(404).json({ error: "Template not found" });
+        }
+        if (template.status !== "APPROVED") {
+          return res.status(400).json({ error: "This template is not approved yet. Check its status on the Meta Templates page." });
+        }
+
+        // Subscription + plan limit (same as the WHAPI path).
+        const waiaSubscription = await storage.getActiveSubscriptionForUser(req.userId!);
+        if (!waiaSubscription) {
+          return res.status(400).json({ error: "No active subscription. Please subscribe to a plan." });
+        }
+        const waiaPlan = await storage.getPlan(waiaSubscription.planId);
+        if (!waiaPlan) {
+          return res.status(500).json({ error: "Plan not found" });
+        }
+        if (waiaPlan.dailyMessagesLimit !== -1) {
+          const today = new Date();
+          today.setHours(0, 0, 0, 0);
+          const todaysJobs = await storage.getJobsForUser(req.userId!);
+          const todaysSingleMessages = todaysJobs
+            .filter((job) => new Date(job.createdAt) >= today && job.type === "SINGLE")
+            .reduce((sum, job) => sum + job.total, 0);
+          if (todaysSingleMessages >= waiaPlan.dailyMessagesLimit) {
+            return res.status(400).json({
+              error: `Daily single message limit reached (${waiaPlan.dailyMessagesLimit}). Upgrade plan to send more.`,
+              limitReached: true,
+            });
+          }
+        }
+
+        const waiaJob = await storage.createJob({
+          userId: req.userId!,
+          channelId,
+          type: "SINGLE",
+          status: "PENDING",
+          total: 1,
+          queued: 0,
+          pending: 1,
+          sent: 0,
+          delivered: 0,
+          read: 0,
+          failed: 0,
+          replied: 0,
+        });
+        const waiaMessage = await storage.createMessage({
+          jobId: waiaJob.id,
+          to,
+          body: template.name,
+          buttons: [],
+          status: "PENDING",
+          messageType: "template",
+          mediaUrl: null,
+        });
+
+        try {
+          const cfg = await waia.getWaiaConfig();
+          const params = Array.isArray(templateParams) ? templateParams.map(String) : [];
+          const components: any[] = [];
+          if (params.length) {
+            components.push({ type: "body", parameters: params.map((text) => ({ type: "text", text })) });
+          }
+          const result = await waia.sendMessage(cfg, {
+            connectionId: channel.waiaConnectionId,
+            to,
+            type: "template",
+            template: { name: template.name, language: template.language, components },
+          });
+
+          const providerMessageId = result?.id || result?.message?.id || result?.messages?.[0]?.id || null;
+          await storage.updateMessage(waiaMessage.id, { providerMessageId, status: "SENT" });
+          await storage.updateJob(waiaJob.id, { status: "COMPLETED", pending: 0, sent: 1 });
+          await storage.createAuditLog({
+            actorUserId: req.userId!,
+            action: "SEND_MESSAGE",
+            meta: { entity: "job", entityId: waiaJob.id, messageId: waiaMessage.id, to, provider: "waia", template: template.name },
+          });
+          return res.json({ job: waiaJob, message: waiaMessage, success: true });
+        } catch (err: any) {
+          const msg = err?.message ? String(err.message) : "Failed to send template";
+          console.error("WAIA template send error:", err);
+          await storage.updateMessage(waiaMessage.id, { status: "FAILED", error: msg });
+          await storage.updateJob(waiaJob.id, { status: "FAILED", pending: 0, failed: 1 });
+          return res.status(500).json({ error: "Failed to send template", details: msg });
+        }
+      }
+      // --- end Coexistence (WAIA) branch ---
 
       // Check if channel has a valid token
       if (!channel.whapiChannelToken) {

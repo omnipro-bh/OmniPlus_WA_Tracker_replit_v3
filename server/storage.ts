@@ -12,6 +12,8 @@ import type {
   InsertChannel,
   Template,
   InsertTemplate,
+  WaiaTemplate,
+  InsertWaiaTemplate,
   Job,
   InsertJob,
   Message,
@@ -181,6 +183,13 @@ export interface IStorage {
   createTemplate(template: InsertTemplate): Promise<Template>;
   updateTemplate(id: number, data: Partial<Template>): Promise<Template | undefined>;
   deleteTemplate(id: number): Promise<void>;
+
+  // WAIA (Meta) templates
+  getWaiaTemplatesForUser(userId: number, channelId?: number): Promise<WaiaTemplate[]>;
+  getWaiaTemplate(id: number): Promise<WaiaTemplate | undefined>;
+  createWaiaTemplate(template: InsertWaiaTemplate): Promise<WaiaTemplate>;
+  updateWaiaTemplate(id: number, data: Partial<WaiaTemplate>): Promise<WaiaTemplate | undefined>;
+  deleteWaiaTemplate(id: number): Promise<void>;
 
   // Jobs
   getJobsForUser(userId: number): Promise<Job[]>;
@@ -734,6 +743,43 @@ export class DatabaseStorage implements IStorage {
 
   async deleteTemplate(id: number): Promise<void> {
     await db.delete(schema.templates).where(eq(schema.templates.id, id));
+  }
+
+  // WAIA (Meta) templates
+  async getWaiaTemplatesForUser(userId: number, channelId?: number): Promise<WaiaTemplate[]> {
+    return await db
+      .select()
+      .from(schema.waiaTemplates)
+      .where(
+        and(
+          eq(schema.waiaTemplates.userId, userId),
+          channelId ? eq(schema.waiaTemplates.channelId, channelId) : undefined
+        )
+      )
+      .orderBy(desc(schema.waiaTemplates.createdAt));
+  }
+
+  async getWaiaTemplate(id: number): Promise<WaiaTemplate | undefined> {
+    const [template] = await db.select().from(schema.waiaTemplates).where(eq(schema.waiaTemplates.id, id));
+    return template || undefined;
+  }
+
+  async createWaiaTemplate(insertWaiaTemplate: InsertWaiaTemplate): Promise<WaiaTemplate> {
+    const [template] = await db.insert(schema.waiaTemplates).values(insertWaiaTemplate).returning();
+    return template;
+  }
+
+  async updateWaiaTemplate(id: number, data: Partial<WaiaTemplate>): Promise<WaiaTemplate | undefined> {
+    const [template] = await db
+      .update(schema.waiaTemplates)
+      .set({ ...data, updatedAt: new Date() })
+      .where(eq(schema.waiaTemplates.id, id))
+      .returning();
+    return template || undefined;
+  }
+
+  async deleteWaiaTemplate(id: number): Promise<void> {
+    await db.delete(schema.waiaTemplates).where(eq(schema.waiaTemplates.id, id));
   }
 
   // Jobs

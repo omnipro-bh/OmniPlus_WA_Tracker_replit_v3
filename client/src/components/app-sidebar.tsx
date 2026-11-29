@@ -110,6 +110,12 @@ export function AppSidebar() {
       pageKey: "templates",
     },
     {
+      title: "Meta Templates",
+      url: "/meta-templates",
+      icon: FileText,
+      pageKey: "templates",
+    },
+    {
       title: "Workflows",
       url: "/workflows",
       icon: GitBranch,

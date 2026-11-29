@@ -427,6 +427,32 @@ export const templatesRelations = relations(templates, ({ one }) => ({
   }),
 }));
 
+// WAIA (Meta) message templates — per-WABA, submitted for approval to WAIA.
+export const waiaTemplates = pgTable("waia_templates", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  channelId: integer("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+  connectionId: text("connection_id"), // WAIA conn_… this template belongs to
+  name: text("name").notNull(), // Meta template name (slug)
+  language: text("language").notNull().default("en"),
+  category: text("category").notNull().default("UTILITY"), // UTILITY | MARKETING
+  header: jsonb("header"), // { format: "TEXT", text, example? } (text header only for MVP)
+  body: text("body").notNull(), // contains {{1}}, {{2}} placeholders
+  bodyExamples: jsonb("body_examples").notNull().default([]), // sample values for body variables
+  footer: text("footer"),
+  buttons: jsonb("buttons").notNull().default([]), // [{ type, text, url?, example?, phoneNumber? }]
+  waiaTemplateId: text("waia_template_id"), // tpl_… from WAIA
+  status: text("status").notNull().default("PENDING"), // PENDING | APPROVED | REJECTED | PAUSED | DISABLED | DELETED
+  rejectionReason: text("rejection_reason"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+});
+
+export const waiaTemplatesRelations = relations(waiaTemplates, ({ one }) => ({
+  user: one(users, { fields: [waiaTemplates.userId], references: [users.id] }),
+  channel: one(channels, { fields: [waiaTemplates.channelId], references: [channels.id] }),
+}));
+
 // Jobs table
 export const jobs = pgTable("jobs", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
@@ -1507,6 +1533,15 @@ export const insertTemplateSchema = createInsertSchema(templates, {
   messageType: z.enum(["text", "text_buttons", "image_buttons", "video_buttons", "document"]).optional(),
 });
 
+export const insertWaiaTemplateSchema = createInsertSchema(waiaTemplates, {
+  name: z.string().min(1),
+  body: z.string().min(1),
+  category: z.enum(["UTILITY", "MARKETING"]).optional(),
+  header: z.any().optional().nullable(),
+  buttons: z.array(z.any()).default([]),
+  bodyExamples: z.array(z.string()).default([]),
+});
+
 export const insertJobSchema = createInsertSchema(jobs);
 
 export const insertMessageSchema = createInsertSchema(messages, {
@@ -1708,6 +1743,8 @@ export type Channel = typeof channels.$inferSelect;
 export type InsertChannel = z.infer<typeof insertChannelSchema>;
 export type Template = typeof templates.$inferSelect;
 export type InsertTemplate = z.infer<typeof insertTemplateSchema>;
+export type WaiaTemplate = typeof waiaTemplates.$inferSelect;
+export type InsertWaiaTemplate = z.infer<typeof insertWaiaTemplateSchema>;
 export type Job = typeof jobs.$inferSelect;
 export type InsertJob = z.infer<typeof insertJobSchema>;
 export type Message = typeof messages.$inferSelect;

@@ -24,6 +24,7 @@ import Dashboard from "@/pages/dashboard";
 import Channels from "@/pages/channels";
 import Send from "@/pages/send";
 import Templates from "@/pages/templates";
+import MetaTemplates from "@/pages/meta-templates";
 import Workflows from "@/pages/workflows";
 import AIStudio from "@/pages/ai-studio";
 import CaptureList from "@/pages/capture-list";
@@ -92,6 +93,13 @@ function Router() {
         <DashboardLayout>
           <ProtectedRoute requiredKey="templates">
             <Templates />
+          </ProtectedRoute>
+        </DashboardLayout>
+      </Route>
+      <Route path="/meta-templates">
+        <DashboardLayout>
+          <ProtectedRoute requiredKey="templates">
+            <MetaTemplates />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>
