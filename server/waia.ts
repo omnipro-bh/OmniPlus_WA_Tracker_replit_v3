@@ -148,6 +148,8 @@ export interface OnboardingLinkInput {
   historyDelivery?: boolean;
   /** Answer to «was this number on another WhatsApp API provider?» — omit and the hosted page asks. */
   previousProvider?: PreviousProvider;
+  /** Signup-failure help screen: `brand` (our logo), `neutral` (no brand) or `off`. */
+  signupHelp?: "off" | "brand" | "neutral";
   returnOrigin?: string;
   expiresIn?: number;
   lang?: string;

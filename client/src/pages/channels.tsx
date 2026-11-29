@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
@@ -26,6 +26,10 @@ export default function Channels() {
   const [qrCodeData, setQrCodeData] = useState<{ httpStatus?: number; base64?: string; expire?: number; alreadyAuthenticated?: boolean; error?: boolean; message?: string } | null>(null);
   const [copiedToken, setCopiedToken] = useState<number | null>(null);
   const [countdown, setCountdown] = useState(0);
+  // Popup opened synchronously on the user's click so it isn't blocked; the
+  // WAIA authUrl is only known after the async connect call resolves, so we
+  // navigate this window to it once we have it.
+  const waiaPopupRef = useRef<Window | null>(null);
 
   const { data: channels = [], isLoading } = useQuery<Channel[]>({
     queryKey: ["/api/channels"],
@@ -62,13 +66,24 @@ export default function Channels() {
     },
     onSuccess: (data) => {
       toast({
-        title: "Redirecting to WhatsApp…",
-        description: "You'll be redirected to complete Meta's signup.",
+        title: "WhatsApp signup opened",
+        description: "Complete Meta's signup in the new window.",
       });
-      window.location.href = data.authUrl;
+      const popup = waiaPopupRef.current;
+      if (popup && !popup.closed) {
+        popup.location.href = data.authUrl;
+      } else {
+        // Popup was blocked or closed — open a new one as a last resort.
+        window.open(data.authUrl, "_blank", "width=500,height=720");
+      }
+      waiaPopupRef.current = null;
     },
     onError: (error: any) => {
       console.error("Connect WhatsApp (Coexistence) failed:", error);
+      if (waiaPopupRef.current && !waiaPopupRef.current.closed) {
+        waiaPopupRef.current.close();
+      }
+      waiaPopupRef.current = null;
       toast({
         title: "Connection failed",
         description: "Please try again or contact support.",
@@ -699,7 +714,7 @@ export default function Channels() {
             <DialogTitle>Connect WhatsApp (Coexistence)</DialogTitle>
             <DialogDescription>
               Keep using your existing WhatsApp Business app on the same number.
-              You'll be redirected to complete Meta's signup.
+              A new window will open to complete Meta's signup.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">
@@ -727,7 +742,11 @@ export default function Channels() {
               Cancel
             </Button>
             <Button
-              onClick={() => connectCoexistenceMutation.mutate(coexistenceChannel)}
+              onClick={() => {
+                // Open the popup inside the click gesture to avoid blockers.
+                waiaPopupRef.current = window.open("", "_blank", "width=500,height=720");
+                connectCoexistenceMutation.mutate(coexistenceChannel);
+              }}
               disabled={!coexistenceChannel.label || !coexistenceChannel.phone || connectCoexistenceMutation.isPending}
               data-testid="button-confirm-coexistence"
             >
