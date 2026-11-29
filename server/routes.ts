@@ -1464,8 +1464,8 @@ export function registerRoutes(app: Express) {
           // We don't know whether the number was on another API provider, so
           // answer "unknown" to skip that question (no migration checklist).
           previousProvider: "unknown",
-          // Failure help screen without our or WAIA's branding.
-          signupHelp: "neutral",
+          // Failure help screen disabled — no "step-by-step guide" link on the page.
+          signupHelp: "off",
           returnOrigin: appOrigin,
           expiresIn: 3600,
         });

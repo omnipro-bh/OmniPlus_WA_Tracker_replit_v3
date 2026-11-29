@@ -349,15 +349,20 @@ export default function Channels() {
                 Add Channel
               </Button>
               {coexistenceEnabled && (
-                <Button
-                  variant="outline"
-                  onClick={() => setIsCoexistenceDialogOpen(true)}
-                  disabled={!canAddChannel}
-                  data-testid="button-connect-coexistence"
-                >
-                  <Smartphone className="h-4 w-4 mr-2" />
-                  Connect WhatsApp (Coexistence)
-                </Button>
+                <div className="flex flex-col gap-1">
+                  <Button
+                    variant="outline"
+                    onClick={() => setIsCoexistenceDialogOpen(true)}
+                    disabled={!canAddChannel}
+                    data-testid="button-connect-coexistence"
+                  >
+                    <Smartphone className="h-4 w-4 mr-2" />
+                    Connect WhatsApp (Coexistence)
+                  </Button>
+                  <p className="text-xs text-muted-foreground" data-testid="coexistence-popup-hint">
+                    A secure window will open. Please allow popups for this site if prompted.
+                  </p>
+                </div>
               )}
             </div>
           </div>
@@ -736,6 +741,9 @@ export default function Channels() {
                 onChange={(e) => setCoexistenceChannel({ ...coexistenceChannel, phone: e.target.value })}
               />
             </div>
+            <p className="text-xs text-muted-foreground">
+              A secure window will open. Please allow popups for this site if prompted.
+            </p>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsCoexistenceDialogOpen(false)}>

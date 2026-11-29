@@ -281,7 +281,7 @@ test("createOnboardingLink sends intro=minimal and historyDelivery=true", async 
         intro: "minimal",
         historyDelivery: true,
         previousProvider: "unknown",
-        signupHelp: "neutral",
+        signupHelp: "off",
         returnOrigin: "https://wt.omniplus-bh.com",
       }
     );
@@ -290,7 +290,7 @@ test("createOnboardingLink sends intro=minimal and historyDelivery=true", async 
     assert.equal(body.intro, "minimal");
     assert.equal(body.historyDelivery, true);
     assert.equal(body.previousProvider, "unknown");
-    assert.equal(body.signupHelp, "neutral");
+    assert.equal(body.signupHelp, "off");
     assert.equal(link.publicId, "onb_1");
   } finally {
     globalThis.fetch = originalFetch;
