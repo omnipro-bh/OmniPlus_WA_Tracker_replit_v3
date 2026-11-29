@@ -15,6 +15,7 @@ const {
   disconnectConnection,
   friendlyError,
   extractFieldErrors,
+  templateRejectionReason,
 } = await import("../waia");
 const { featureEnabled } = await import("../features");
 
@@ -351,6 +352,21 @@ test("extractFieldErrors pulls details.errors messages from a pre-check failure"
   const err2 = { data: { details: { issues: ["Button text is required", { field: "buttons.0.text" }] } } };
   assert.deepEqual(extractFieldErrors(err2), ["Button text is required", "buttons.0.text"]);
   assert.deepEqual(extractFieldErrors({ data: {} }), []);
+});
+
+test("templateRejectionReason only returns a reason for genuine rejections", () => {
+  // PENDING ("in review") with WAIA's placeholder rejection object → no reason.
+  const pending = { status: "PENDING", rejection: { code: "NONE", text: "No specific reason was given by Meta.", raw: "NONE" } };
+  assert.equal(templateRejectionReason(pending), null);
+  // APPROVED → no reason.
+  const approved = { status: "APPROVED", rejection: null };
+  assert.equal(templateRejectionReason(approved), null);
+  // REJECTED → reason returned.
+  const rejected = { status: "REJECTED", rejection: { code: "INVALID_FORMAT", text: "Format is wrong" } };
+  assert.equal(templateRejectionReason(rejected), "Format is wrong");
+  // A non-"NONE" code even without a REJECTED status → still a rejection.
+  const rejectedByCode = { status: "PENDING", rejection: { code: "INVALID_FORMAT", text: "Format is wrong" } };
+  assert.equal(templateRejectionReason(rejectedByCode), "Format is wrong");
 });
 
 test("maskSecret masks an API key and webhook secret for the admin GET response", () => {  assert.equal(maskSecret("wc_live_abcdefghijklmnopqrstuvwxyz1234", "wc_"), "wc_****...1234");

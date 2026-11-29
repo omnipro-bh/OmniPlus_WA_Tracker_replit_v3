@@ -91,6 +91,20 @@ export function extractFieldErrors(err: any): string[] {
     .filter((s: string) => s && s.trim());
 }
 
+/**
+ * Return a human rejection reason only when WAIA actually rejected the
+ * template. WAIA includes a `rejection` object (code "NONE") even for
+ * PENDING / APPROVED templates — that must NOT be surfaced as a rejection.
+ */
+export function templateRejectionReason(t: any): string | null {
+  const code = t?.rejection?.code;
+  const rejected =
+    t?.status === "REJECTED" ||
+    (typeof code === "string" && code !== "" && code !== "NONE");
+  if (!rejected) return null;
+  return t?.rejection?.text ?? t?.rejection?.raw ?? null;
+}
+
 async function request(
   path: string,
   {

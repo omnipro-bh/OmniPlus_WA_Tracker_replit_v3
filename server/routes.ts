@@ -1658,7 +1658,7 @@ export function registerRoutes(app: Express) {
         buttons: buttons || [],
         waiaTemplateId: tpl?.id ?? null,
         status: tpl?.status ?? "PENDING",
-        rejectionReason: tpl?.rejection?.text ?? null,
+        rejectionReason: waia.templateRejectionReason(tpl),
       });
 
       res.status(201).json({ template: record });
@@ -1703,7 +1703,7 @@ export function registerRoutes(app: Express) {
       const t = fetched?.template ?? fetched;
       await storage.updateWaiaTemplate(id, {
         status: t?.status ?? template.status,
-        rejectionReason: t?.rejection?.text ?? null,
+        rejectionReason: waia.templateRejectionReason(t),
       });
 
       res.json({ template: await storage.getWaiaTemplate(id) });

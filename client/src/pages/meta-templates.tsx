@@ -34,6 +34,7 @@ function statusClass(status: string): string {
     case "APPROVED":
       return "bg-success/10 text-success border-success/20";
     case "PENDING":
+    case "IN_REVIEW":
       return "bg-warning/10 text-warning border-warning/20";
     case "REJECTED":
       return "bg-error/10 text-error border-error/20";
@@ -230,7 +231,7 @@ export default function MetaTemplates() {
                     ))}
                   </div>
                 )}
-                {t.rejectionReason && (
+                {t.status === "REJECTED" && t.rejectionReason && (
                   <p className="text-xs text-error" data-testid={`meta-template-rejection-${t.id}`}>
                     Rejected: {t.rejectionReason}
                   </p>
