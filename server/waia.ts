@@ -157,6 +157,9 @@ export interface OnboardingLinkInput {
 }
 
 export async function createOnboardingLink(cfg: WaiaClient, input: OnboardingLinkInput) {
+  // Log the exact raw request so the per-link fields can be verified in the
+  // server logs (intro / historyDelivery / previousProvider / signupHelp).
+  console.log("[WAIA] POST /v1/onboarding-links payload:", JSON.stringify(input));
   return request("/onboarding-links", {
     method: "POST",
     apiKey: cfg.apiKey,
