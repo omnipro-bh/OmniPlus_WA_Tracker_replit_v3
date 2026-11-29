@@ -13,6 +13,7 @@ const {
   testConnection,
   createOnboardingLink,
   disconnectConnection,
+  friendlyError,
 } = await import("../waia");
 const { featureEnabled } = await import("../features");
 
@@ -316,6 +317,16 @@ test("disconnectConnection calls DELETE /connections/{id}", async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("friendlyError maps connection-not-ready errors to an actionable hint", () => {
+  const hint = "The connection is not fully ready, please refresh the connection status on the Channels page or reconnect.";
+  assert.equal(friendlyError({ code: "CONNECTION_NOT_READY", message: "x" }), hint);
+  assert.equal(friendlyError({ message: "This connection has no usable access token yet" }), hint);
+  assert.equal(friendlyError({ message: "the number is not connected" }), hint);
+  // Unrelated errors pass through the provider message unchanged.
+  assert.equal(friendlyError({ message: "TEMPLATE_META_REJECTED" }), "TEMPLATE_META_REJECTED");
+  assert.equal(friendlyError({}), "The connection service rejected the request.");
 });
 
 test("maskSecret masks an API key and webhook secret for the admin GET response", () => {  assert.equal(maskSecret("wc_live_abcdefghijklmnopqrstuvwxyz1234", "wc_"), "wc_****...1234");

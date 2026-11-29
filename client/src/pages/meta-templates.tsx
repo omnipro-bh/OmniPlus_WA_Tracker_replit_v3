@@ -45,6 +45,7 @@ function statusClass(status: string): string {
 export default function MetaTemplates() {
   const { toast } = useToast();
   const [isDialogOpen, setIsDialogOpen] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     channelId: 0,
     name: "",
@@ -102,12 +103,16 @@ export default function MetaTemplates() {
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/waia/templates"] });
       setIsDialogOpen(false);
+      setSubmitError(null);
       toast({
         title: "Template submitted",
         description: `"${data.template.name}" was submitted to Meta for approval. It will appear as Pending until approved.`,
       });
     },
     onError: (error: any) => {
+      // Surface the provider's reason inline (below the form) for debugging.
+      const raw = error?.data?.providerMessage || error?.data?.code || "";
+      setSubmitError(raw ? `${error.message || "Submission failed"} — ${raw}` : (error.message || "Could not submit the template."));
       toast({
         title: "Submission failed",
         description: error.message || "Could not submit the template.",
@@ -167,7 +172,7 @@ export default function MetaTemplates() {
         </Card>
       ) : (
         <div className="flex justify-end">
-          <Button onClick={() => setIsDialogOpen(true)} data-testid="button-add-meta-template">
+          <Button onClick={() => { setSubmitError(null); setIsDialogOpen(true); }} data-testid="button-add-meta-template">
             <Plus className="h-4 w-4 mr-2" />
             New Template
           </Button>
@@ -383,6 +388,12 @@ export default function MetaTemplates() {
                 );
               })}
             </div>
+
+            {submitError && (
+              <div className="rounded-md border border-error/30 bg-error/10 p-3 text-sm text-error" data-testid="meta-template-submit-error">
+                {submitError}
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setIsDialogOpen(false)}>Cancel</Button>

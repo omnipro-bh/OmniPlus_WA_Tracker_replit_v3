@@ -45,6 +45,31 @@ export function maskSecret(value: string | null | undefined, prefix = ""): strin
   return `${head}****...${value.slice(-4)}`;
 }
 
+/**
+ * Map a WAIA API error to a user-friendly message. Connection-not-ready 4xx
+ * errors (token unavailable / number not yet connected) get an actionable
+ * hint; everything else passes through the provider's message unchanged.
+ */
+export function friendlyError(err: any): string {
+  const code = err?.code;
+  const status = err?.status;
+  const msg = typeof err?.message === "string" ? err.message : "";
+  const lower = msg.toLowerCase();
+
+  if (
+    code === "CONNECTION_NOT_READY" ||
+    code === "CONNECTION_TOKEN_REVOKED" ||
+    lower.includes("access token") ||
+    lower.includes("not connected") ||
+    lower.includes("connection not ready") ||
+    lower.includes("no usable access token")
+  ) {
+    return "The connection is not fully ready, please refresh the connection status on the Channels page or reconnect.";
+  }
+
+  return msg || "The connection service rejected the request.";
+}
+
 async function request(
   path: string,
   {

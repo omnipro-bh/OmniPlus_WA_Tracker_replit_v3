@@ -1633,8 +1633,9 @@ export function registerRoutes(app: Express) {
       } catch (err: any) {
         console.error("WAIA create template error:", err.message, err.data);
         return res.status(400).json({
-          error: err.message || "Template was rejected by the provider",
+          error: waia.friendlyError(err),
           code: err.code,
+          providerMessage: err.message || null,
           details: err.data,
         });
       }
