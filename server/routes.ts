@@ -1461,6 +1461,9 @@ export function registerRoutes(app: Express) {
           intro: "minimal",
           // Product decision: ask the customer to share up to 6 months of chats.
           historyDelivery: true,
+          // We don't know whether the number was on another API provider, so
+          // answer "unknown" to skip that question (no migration checklist).
+          previousProvider: "unknown",
           returnOrigin: appOrigin,
           expiresIn: 3600,
         });

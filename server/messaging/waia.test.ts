@@ -280,6 +280,7 @@ test("createOnboardingLink sends intro=minimal and historyDelivery=true", async 
         externalId: "ch_42",
         intro: "minimal",
         historyDelivery: true,
+        previousProvider: "unknown",
         returnOrigin: "https://wt.omniplus-bh.com",
       }
     );
@@ -287,6 +288,7 @@ test("createOnboardingLink sends intro=minimal and historyDelivery=true", async 
     assert.equal(body.externalId, "ch_42");
     assert.equal(body.intro, "minimal");
     assert.equal(body.historyDelivery, true);
+    assert.equal(body.previousProvider, "unknown");
     assert.equal(link.publicId, "onb_1");
   } finally {
     globalThis.fetch = originalFetch;

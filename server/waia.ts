@@ -139,11 +139,15 @@ export async function disconnectConnection(cfg: WaiaClient, idOrExternalId: stri
 
 // ---- Hosted onboarding ----------------------------------------------------
 
+export type PreviousProvider = "360dialog" | "twilio" | "gupshup" | "wati" | "other" | "none" | "unknown";
+
 export interface OnboardingLinkInput {
   externalId: string;
   label?: string;
   intro?: "full" | "minimal";
   historyDelivery?: boolean;
+  /** Answer to «was this number on another WhatsApp API provider?» — omit and the hosted page asks. */
+  previousProvider?: PreviousProvider;
   returnOrigin?: string;
   expiresIn?: number;
   lang?: string;
