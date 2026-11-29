@@ -1632,10 +1632,13 @@ export function registerRoutes(app: Express) {
         created = await waia.createTemplate(cfg, waiaInput);
       } catch (err: any) {
         console.error("WAIA create template error:", err.message, err.data);
+        const fieldErrors = waia.extractFieldErrors(err);
+        const message = fieldErrors.length ? fieldErrors.join(" · ") : waia.friendlyError(err);
         return res.status(400).json({
-          error: waia.friendlyError(err),
+          error: message,
           code: err.code,
           providerMessage: err.message || null,
+          fieldErrors,
           details: err.data,
         });
       }

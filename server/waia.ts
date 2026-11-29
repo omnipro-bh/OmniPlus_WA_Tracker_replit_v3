@@ -70,6 +70,27 @@ export function friendlyError(err: any): string {
   return msg || "The connection service rejected the request.";
 }
 
+/**
+ * Extract the individual field errors WAIA returns on template pre-check /
+ * validation failures (`details.errors[]`, each `{ field, code, message }`, or
+ * the older `details.issues[]`). Returns human-readable strings.
+ */
+export function extractFieldErrors(err: any): string[] {
+  const details =
+    err?.data?.error?.details ?? err?.data?.details ?? err?.details ?? null;
+  const list = details?.errors ?? details?.issues ?? [];
+  if (!Array.isArray(list)) return [];
+  return list
+    .map((e: any) => {
+      if (typeof e === "string") return e;
+      const msg = e?.message || e?.error;
+      if (msg) return msg;
+      if (e?.field) return `${e.field}${e?.code ? ` (${e.code})` : ""}`;
+      return "";
+    })
+    .filter((s: string) => s && s.trim());
+}
+
 async function request(
   path: string,
   {

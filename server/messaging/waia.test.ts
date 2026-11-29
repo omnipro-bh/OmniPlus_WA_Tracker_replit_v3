@@ -14,6 +14,7 @@ const {
   createOnboardingLink,
   disconnectConnection,
   friendlyError,
+  extractFieldErrors,
 } = await import("../waia");
 const { featureEnabled } = await import("../features");
 
@@ -327,6 +328,29 @@ test("friendlyError maps connection-not-ready errors to an actionable hint", () 
   // Unrelated errors pass through the provider message unchanged.
   assert.equal(friendlyError({ message: "TEMPLATE_META_REJECTED" }), "TEMPLATE_META_REJECTED");
   assert.equal(friendlyError({}), "The connection service rejected the request.");
+});
+
+test("extractFieldErrors pulls details.errors messages from a pre-check failure", () => {
+  const err = {
+    message: "The template has 1 error(s); see 'details.errors'. Nothing was sent to Meta.",
+    code: "TEMPLATE_PRECHECK_FAILED",
+    data: {
+      error: {
+        code: "TEMPLATE_PRECHECK_FAILED",
+        message: "The template has 1 error(s); see 'details.errors'.",
+        details: {
+          errors: [
+            { field: "body.examples", code: "TPL_VAR_NO_EXAMPLE", message: "Variable 1 needs an example" },
+          ],
+        },
+      },
+    },
+  };
+  assert.deepEqual(extractFieldErrors(err), ["Variable 1 needs an example"]);
+  // Fall back to details.issues and string items.
+  const err2 = { data: { details: { issues: ["Button text is required", { field: "buttons.0.text" }] } } };
+  assert.deepEqual(extractFieldErrors(err2), ["Button text is required", "buttons.0.text"]);
+  assert.deepEqual(extractFieldErrors({ data: {} }), []);
 });
 
 test("maskSecret masks an API key and webhook secret for the admin GET response", () => {  assert.equal(maskSecret("wc_live_abcdefghijklmnopqrstuvwxyz1234", "wc_"), "wc_****...1234");

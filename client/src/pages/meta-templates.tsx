@@ -110,9 +110,18 @@ export default function MetaTemplates() {
       });
     },
     onError: (error: any) => {
-      // Surface the provider's reason inline (below the form) for debugging.
-      const raw = error?.data?.providerMessage || error?.data?.code || "";
-      setSubmitError(raw ? `${error.message || "Submission failed"} — ${raw}` : (error.message || "Could not submit the template."));
+      // Surface the provider's specific reason inline (below the form) for debugging.
+      const fieldErrors: string[] = error?.data?.fieldErrors || [];
+      let text: string;
+      if (fieldErrors.length) {
+        text = fieldErrors.map((f) => `Meta Error: ${f}`).join("\n");
+      } else {
+        const raw = error?.data?.providerMessage || error?.data?.code || "";
+        text = raw
+          ? `${error.message || "Submission failed"} — ${raw}`
+          : (error.message || "Could not submit the template.");
+      }
+      setSubmitError(text);
       toast({
         title: "Submission failed",
         description: error.message || "Could not submit the template.",
@@ -390,7 +399,7 @@ export default function MetaTemplates() {
             </div>
 
             {submitError && (
-              <div className="rounded-md border border-error/30 bg-error/10 p-3 text-sm text-error" data-testid="meta-template-submit-error">
+              <div className="rounded-md border border-error/30 bg-error/10 p-3 text-sm text-error whitespace-pre-wrap" data-testid="meta-template-submit-error">
                 {submitError}
               </div>
             )}
