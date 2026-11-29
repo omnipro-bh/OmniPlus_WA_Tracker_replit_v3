@@ -20,8 +20,8 @@ export default function Channels() {
   const { toast } = useToast();
   const [isAddDialogOpen, setIsAddDialogOpen] = useState(false);
   const [newChannel, setNewChannel] = useState({ label: "", phone: "" });
-  const [isZernioDialogOpen, setIsZernioDialogOpen] = useState(false);
-  const [zernioChannel, setZernioChannel] = useState({ label: "", phone: "" });
+  const [isCoexistenceDialogOpen, setIsCoexistenceDialogOpen] = useState(false);
+  const [coexistenceChannel, setCoexistenceChannel] = useState({ label: "", phone: "" });
   const [qrDialogChannel, setQrDialogChannel] = useState<Channel | null>(null);
   const [qrCodeData, setQrCodeData] = useState<{ httpStatus?: number; base64?: string; expire?: number; alreadyAuthenticated?: boolean; error?: boolean; message?: string } | null>(null);
   const [copiedToken, setCopiedToken] = useState<number | null>(null);
@@ -55,9 +55,9 @@ export default function Channels() {
     },
   });
 
-  const connectZernioMutation = useMutation({
+  const connectCoexistenceMutation = useMutation({
     mutationFn: async (data: { label: string; phone: string }): Promise<{ authUrl: string; channelId: number }> => {
-      const res = await apiRequest("POST", "/api/channels/connect/zernio", data);
+      const res = await apiRequest("POST", "/api/channels/connect/waia", data);
       return await res.json();
     },
     onSuccess: (data) => {
@@ -272,27 +272,18 @@ export default function Channels() {
     fetchQrCodeMutation.mutate(channel.id);
   };
 
-  // Handle the Zernio hosted-signup redirect back to /channels?zernio=...
+  // Coexistence signup finishes on the provider's page and is confirmed by the
+  // connection webhook, so poll while a channel is still waiting to connect.
+  const pendingCoexistence = (channels as any[]).some(
+    (ch) => ch.provider === "waia" && ch.authStatus !== "AUTHORIZED"
+  );
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const status = params.get("zernio");
-    if (status === "connected") {
+    if (!pendingCoexistence) return;
+    const pollInterval = setInterval(() => {
       queryClient.invalidateQueries({ queryKey: ["/api/channels"] });
-      queryClient.invalidateQueries({ queryKey: ["/api/me"] });
-      toast({
-        title: "WhatsApp connected",
-        description: "Your Coexistence channel is now active.",
-      });
-      window.history.replaceState({}, "", "/channels");
-    } else if (status === "error") {
-      toast({
-        title: "Connection failed",
-        description: params.get("reason") || "Could not connect the WhatsApp number",
-        variant: "destructive",
-      });
-      window.history.replaceState({}, "", "/channels");
-    }
-  }, []);
+    }, 5000);
+    return () => clearInterval(pollInterval);
+  }, [pendingCoexistence]);
 
   const handleCopyToken = async (channelId: number, token: string) => {
     try {
@@ -314,7 +305,7 @@ export default function Channels() {
 
   const hasActivePlan = user?.currentSubscription?.status === "ACTIVE";
   const canAddChannel = hasActivePlan && (user?.channelsUsed || 0) < (user?.channelsLimit || 0);
-  const zernioCoexistenceEnabled = (user as any)?.features?.zernio_coexistence === true;
+  const coexistenceEnabled = (user as any)?.features?.coexistence === true;
 
   return (
     <div className="space-y-6">
@@ -342,12 +333,12 @@ export default function Channels() {
                 <Plus className="h-4 w-4 mr-2" />
                 Add Channel
               </Button>
-              {zernioCoexistenceEnabled && (
+              {coexistenceEnabled && (
                 <Button
                   variant="outline"
-                  onClick={() => setIsZernioDialogOpen(true)}
+                  onClick={() => setIsCoexistenceDialogOpen(true)}
                   disabled={!canAddChannel}
-                  data-testid="button-connect-zernio"
+                  data-testid="button-connect-coexistence"
                 >
                   <Smartphone className="h-4 w-4 mr-2" />
                   Connect WhatsApp (Coexistence)
@@ -440,15 +431,25 @@ export default function Channels() {
                 {channel.status === "PENDING" && (
                   <div className="space-y-2">
                     <p className="text-sm text-muted-foreground">
-                      Channel is pending activation by administrator
+                      {channel.provider === "waia"
+                        ? "Waiting for the WhatsApp signup to finish. This page updates automatically."
+                        : "Channel is pending activation by administrator"}
                     </p>
                     <Badge variant="outline" className="bg-warning/10 text-warning border-warning/20">
-                      Awaiting Admin Activation
+                      {channel.provider === "waia" ? "Awaiting Signup" : "Awaiting Admin Activation"}
                     </Badge>
                   </div>
                 )}
                 
-                {channel.status === "ACTIVE" && channel.authStatus === "PENDING" && (
+                {channel.status === "ACTIVE" && channel.authStatus === "PENDING" && channel.provider === "waia" && (
+                  <div className="space-y-2">
+                    <p className="text-sm text-muted-foreground">
+                      Waiting for the connection to be confirmed. This page updates automatically.
+                    </p>
+                  </div>
+                )}
+
+                {channel.status === "ACTIVE" && channel.authStatus === "PENDING" && channel.provider !== "waia" && (
                   <div className="space-y-2">
                     <p className="text-sm text-muted-foreground">
                       Scan QR code to authenticate this channel with WhatsApp
@@ -503,21 +504,27 @@ export default function Channels() {
                       <CheckCircle2 className="h-4 w-4" />
                       Channel is connected and ready
                     </p>
-                    <Button 
-                      variant="outline" 
-                      size="sm" 
-                      className="w-full" 
-                      onClick={() => {
-                        if (confirm("Are you sure you want to logout this channel from WhatsApp? You will need to scan the QR code again to reconnect.")) {
-                          logoutChannelMutation.mutate(channel.id);
-                        }
-                      }}
-                      disabled={logoutChannelMutation.isPending}
-                      data-testid={`button-logout-${channel.id}`}
-                    >
-                      <LogOut className="h-4 w-4 mr-2" />
-                      Logout from WhatsApp
-                    </Button>
+                    {channel.provider === "waia" ? (
+                      <p className="text-xs text-muted-foreground">
+                        Connected through Meta's WhatsApp signup. Deleting this channel disconnects the number.
+                      </p>
+                    ) : (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="w-full"
+                        onClick={() => {
+                          if (confirm("Are you sure you want to logout this channel from WhatsApp? You will need to scan the QR code again to reconnect.")) {
+                            logoutChannelMutation.mutate(channel.id);
+                          }
+                        }}
+                        disabled={logoutChannelMutation.isPending}
+                        data-testid={`button-logout-${channel.id}`}
+                      >
+                        <LogOut className="h-4 w-4 mr-2" />
+                        Logout from WhatsApp
+                      </Button>
+                    )}
                   </div>
                 )}
 
@@ -686,7 +693,7 @@ export default function Channels() {
       </Dialog>
 
       {/* Connect WhatsApp (Coexistence) Dialog */}
-      <Dialog open={isZernioDialogOpen} onOpenChange={setIsZernioDialogOpen}>
+      <Dialog open={isCoexistenceDialogOpen} onOpenChange={setIsCoexistenceDialogOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>Connect WhatsApp (Coexistence)</DialogTitle>
@@ -697,34 +704,34 @@ export default function Channels() {
           </DialogHeader>
           <div className="space-y-4 py-4">
             <div className="space-y-2">
-              <Label htmlFor="zernio-label">Channel Label</Label>
+              <Label htmlFor="coexistence-label">Channel Label</Label>
               <Input
-                id="zernio-label"
+                id="coexistence-label"
                 placeholder="e.g., Customer Support"
-                value={zernioChannel.label}
-                onChange={(e) => setZernioChannel({ ...zernioChannel, label: e.target.value })}
+                value={coexistenceChannel.label}
+                onChange={(e) => setCoexistenceChannel({ ...coexistenceChannel, label: e.target.value })}
               />
             </div>
             <div className="space-y-2">
-              <Label htmlFor="zernio-phone">Phone Number</Label>
+              <Label htmlFor="coexistence-phone">Phone Number</Label>
               <Input
-                id="zernio-phone"
+                id="coexistence-phone"
                 placeholder="e.g., +1234567890"
-                value={zernioChannel.phone}
-                onChange={(e) => setZernioChannel({ ...zernioChannel, phone: e.target.value })}
+                value={coexistenceChannel.phone}
+                onChange={(e) => setCoexistenceChannel({ ...coexistenceChannel, phone: e.target.value })}
               />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setIsZernioDialogOpen(false)}>
+            <Button variant="outline" onClick={() => setIsCoexistenceDialogOpen(false)}>
               Cancel
             </Button>
             <Button
-              onClick={() => connectZernioMutation.mutate(zernioChannel)}
-              disabled={!zernioChannel.label || !zernioChannel.phone || connectZernioMutation.isPending}
-              data-testid="button-confirm-zernio"
+              onClick={() => connectCoexistenceMutation.mutate(coexistenceChannel)}
+              disabled={!coexistenceChannel.label || !coexistenceChannel.phone || connectCoexistenceMutation.isPending}
+              data-testid="button-confirm-coexistence"
             >
-              {connectZernioMutation.isPending ? "Starting…" : "Connect"}
+              {connectCoexistenceMutation.isPending ? "Starting…" : "Connect"}
             </Button>
           </DialogFooter>
         </DialogContent>

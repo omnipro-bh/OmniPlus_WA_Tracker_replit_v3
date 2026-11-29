@@ -73,8 +73,7 @@ export const whapiProvider: MessagingProvider = {
 
   async handleWebhook() {
     // Whapi webhooks are handled by the existing /webhooks/whapi/* and
-    // /webhooks/bulk/* routes in routes.ts, left untouched for Phase 0.
-    // The Zernio provider implements this method in Phase 1.
+    // /webhooks/bulk/* routes in routes.ts.
     throw new Error("Whapi provider handles webhooks via legacy routes; handleWebhook is not wired");
   },
 };

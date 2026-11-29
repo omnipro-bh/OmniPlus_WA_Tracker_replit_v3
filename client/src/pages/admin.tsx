@@ -1980,7 +1980,7 @@ export default function Admin() {
     labelManagementAllowed: true,
     contactExportAllowed: true,
     safetyMeterAllowed: false,
-    zernioCoexistence: "inherit" as "inherit" | "on" | "off",
+    coexistenceOverride: "inherit" as "inherit" | "on" | "off",
   });
 
   // Proof viewer dialog state
@@ -2050,7 +2050,7 @@ export default function Admin() {
     },
     features: [] as string[],
     featureFlags: {
-      zernio_coexistence: false,
+      coexistence: false,
       r2_storage: false,
       unified_inbox: false,
     } as Record<string, boolean>,
@@ -2500,7 +2500,7 @@ export default function Admin() {
       },
       features: [],
       featureFlags: {
-        zernio_coexistence: false,
+        coexistence: false,
         r2_storage: false,
         unified_inbox: false,
       },
@@ -2594,7 +2594,7 @@ export default function Admin() {
       pageAccess: pageAccessWithDefaults as any,
       features: Array.isArray(plan.features) ? plan.features : [],
       featureFlags: {
-        zernio_coexistence: (plan as any)?.featureFlags?.zernio_coexistence === true,
+        coexistence: (plan as any)?.featureFlags?.coexistence === true,
         r2_storage: (plan as any)?.featureFlags?.r2_storage === true,
         unified_inbox: (plan as any)?.featureFlags?.unified_inbox === true,
       },
@@ -2826,10 +2826,10 @@ export default function Admin() {
       labelManagementAllowed: user.labelManagementAllowed !== false,
       contactExportAllowed: user.contactExportAllowed !== false,
       safetyMeterAllowed: user.safetyMeterAllowed === true,
-      zernioCoexistence:
-        (user as any).features?.zernio_coexistence === true
+      coexistenceOverride:
+        (user as any).features?.coexistence === true
           ? "on"
-          : (user as any).features?.zernio_coexistence === false
+          : (user as any).features?.coexistence === false
             ? "off"
             : "inherit",
     });
@@ -2857,9 +2857,9 @@ export default function Admin() {
       contactExportAllowed: userOverrides.contactExportAllowed,
       safetyMeterAllowed: userOverrides.safetyMeterAllowed,
       features:
-        userOverrides.zernioCoexistence === "inherit"
+        userOverrides.coexistenceOverride === "inherit"
           ? null
-          : { zernio_coexistence: userOverrides.zernioCoexistence === "on" },
+          : { coexistence: userOverrides.coexistenceOverride === "on" },
     };
 
     updateOverridesMutation.mutate({ userId: selectedUserForDrawer.id, overrides });
@@ -4284,17 +4284,17 @@ export default function Admin() {
                 <h4 className="text-sm font-semibold mb-2">Feature Flags</h4>
                 <div className="space-y-2 flex items-center gap-3">
                   <Switch
-                    id="plan-zernio-coexistence"
-                    checked={planForm.featureFlags.zernio_coexistence}
+                    id="plan-coexistence"
+                    checked={planForm.featureFlags.coexistence}
                     onCheckedChange={(checked) =>
                       setPlanForm({
                         ...planForm,
-                        featureFlags: { ...planForm.featureFlags, zernio_coexistence: !!checked },
+                        featureFlags: { ...planForm.featureFlags, coexistence: !!checked },
                       })
                     }
-                    data-testid="switch-plan-zernio-coexistence"
+                    data-testid="switch-plan-coexistence"
                   />
-                  <Label htmlFor="plan-zernio-coexistence">Zernio Coexistence (WhatsApp)</Label>
+                  <Label htmlFor="plan-coexistence">WhatsApp Coexistence</Label>
                 </div>
               </div>
 
@@ -5305,19 +5305,19 @@ export default function Admin() {
                 </div>
               </div>
 
-              {/* Zernio Coexistence Override */}
+              {/* WhatsApp Coexistence Override */}
               <div>
-                <h3 className="text-sm font-semibold mb-2">Zernio Coexistence (WhatsApp)</h3>
+                <h3 className="text-sm font-semibold mb-2">WhatsApp Coexistence</h3>
                 <p className="text-xs text-muted-foreground mb-2">
-                  Override access to Zernio Coexistence for this user.
+                  Override access to WhatsApp Coexistence for this user.
                 </p>
                 <div className="p-3 bg-card border rounded-md">
                   <Select
-                    value={userOverrides.zernioCoexistence}
+                    value={userOverrides.coexistenceOverride}
                     onValueChange={(v) =>
                       setUserOverrides({
                         ...userOverrides,
-                        zernioCoexistence: v as "inherit" | "on" | "off",
+                        coexistenceOverride: v as "inherit" | "on" | "off",
                       })
                     }
                   >

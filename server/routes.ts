@@ -28,7 +28,7 @@ import { createPaypalOrder, capturePaypalOrder, loadPaypalDefault, verifyPayPalO
 import { verifyWebhookSignature } from "./paypal-webhooks";
 import * as whapi from "./whapi";
 import * as messaging from "./messaging";
-import * as zernio from "./zernio";
+import * as waia from "./waia";
 import { requireFeature, featureEnabled } from "./features";
 import { isSubscriptionExempt } from "./demo-account";
 import { UPLOADS_ROOT, resolveUploadPath } from "./uploads";
@@ -95,7 +95,7 @@ function buildWhatsAppBookingEngine(args: {
 }): BookingEngine {
   const canSend = Boolean(
     args.activeChannel &&
-      (args.activeChannel.whapiChannelToken || args.activeChannel.zernioAccountId)
+      (args.activeChannel.whapiChannelToken || args.activeChannel.waiaConnectionId)
   );
 
   return {
@@ -811,7 +811,7 @@ export function registerRoutes(app: Express) {
         channelsLimit,
         messagesSentToday,
         features: {
-          zernio_coexistence: featureEnabled(user, currentPlan, "zernio_coexistence"),
+          coexistence: featureEnabled(user, currentPlan, "coexistence"),
         },
       };
 
@@ -1409,10 +1409,12 @@ export function registerRoutes(app: Express) {
   });
 
   // ============================================================================
-  // ZERNIO (Coexistence WhatsApp) CONNECT
+  // WHATSAPP COEXISTENCE CONNECT (WAIA Connect hosted onboarding)
   // ============================================================================
-  // Step 1 — create the channel + Zernio profile, return the hosted signup URL.
-  app.post("/api/channels/connect/zernio", requireAuth, requireFeature("zernio_coexistence"), async (req: AuthRequest, res: Response) => {
+  // Step 1 — create the channel + onboarding link, return the hosted signup URL.
+  // The result arrives on POST /webhooks/waia (connection.created), so no
+  // browser callback endpoint is required.
+  app.post("/api/channels/connect/waia", requireAuth, requireFeature("coexistence"), async (req: AuthRequest, res: Response) => {
     try {
       const { label, phone } = (req.body || {}) as { label?: string; phone?: string };
       if (!label || !phone) {
@@ -1432,7 +1434,7 @@ export function registerRoutes(app: Express) {
         return res.status(403).json({ error: "Channel limit reached for your plan" });
       }
 
-      const cfg = await zernio.getZernioConfig();
+      const cfg = await waia.getWaiaConfig();
       if (!cfg.apiKey) {
         return res.status(500).json({ error: "Connection service is not configured (missing API key)" });
       }
@@ -1442,101 +1444,50 @@ export function registerRoutes(app: Express) {
         userId: effectiveUserId,
         label,
         phone,
-        provider: "zernio",
+        provider: "waia",
         status: "PENDING",
         authStatus: "PENDING",
-        zernioStatus: "CONNECTING",
+        waiaStatus: "CONNECTING",
       });
 
-      // One Zernio profile per channel (externalId is unique; idempotent retry).
-      const externalId = `ch_${channel.id}`;
-      let profileId: string | undefined;
-      try {
-        const created = await zernio.createProfile(cfg, label, externalId);
-        profileId = created?.profile?._id;
-      } catch (err: any) {
-        // Profile already exists for this externalId — recover it.
-        const existing = await zernio.getProfileByExternalId(cfg, externalId).catch(() => null);
-        profileId = existing?.profile?._id;
-      }
-
-      if (!profileId) {
-        return res.status(502).json({ error: "Failed to create or resolve provider profile" });
-      }
-
-      await storage.updateChannel(channel.id, { zernioProfileId: profileId });
-
       const appOrigin = process.env.APP_ORIGIN || "https://wt.omniplus-bh.com";
-      const redirectUrl = `${appOrigin}/api/channels/connect/zernio/callback?channelId=${channel.id}`;
-      const connect = await zernio.getConnectUrl(cfg, profileId, redirectUrl);
+      const externalId = `ch_${channel.id}`;
 
-      res.json({ authUrl: connect?.authUrl, channelId: channel.id });
-    } catch (error: any) {
-      console.error("Zernio connect error:", error);
-      res.status(500).json({ error: error.message || "Failed to start connection" });
-    }
-  });
-
-  // Step 2 — Zernio redirects the client's browser back here after the hosted flow.
-  app.get("/api/channels/connect/zernio/callback", requireAuth, async (req: AuthRequest, res: Response) => {
-    const redirect = (target: string) => res.redirect(`${process.env.APP_ORIGIN || ""}${target}`);
-
-    try {
-      const { connected, profileId, accountId, username, error } = req.query as Record<string, string>;
-      const effectiveUserId = getEffectiveUserId(req);
-
-      // Resolve the channel: by channelId in our redirect_url, else by profileId.
-      let channel: any = null;
-      if (req.query.channelId) {
-        channel = await storage.getChannel(parseInt(String(req.query.channelId)));
-      }
-      if (!channel && profileId) {
-        const [byProfile] = await db
-          .select()
-          .from(schema.channels)
-          .where(eq(schema.channels.zernioProfileId, profileId))
-          .limit(1);
-        channel = byProfile;
-      }
-
-      if (!channel || channel.userId !== effectiveUserId) {
-        return redirect("/channels?zernio=error&reason=channel_not_found");
-      }
-
-      if (error || connected !== "whatsapp") {
-        await storage.updateChannel(channel.id, { zernioStatus: "DISCONNECTED" });
-        return redirect(`/channels?zernio=error&reason=${encodeURIComponent(error || "cancelled")}`);
-      }
-
-      // Confirm the account and pull the Meta ids (not present on the redirect).
-      const cfg = await zernio.getZernioConfig();
-      let wabaId: string | undefined;
-      let phoneId: string | undefined;
-      if (accountId && cfg.apiKey) {
-        try {
-          const account = await zernio.getAccount(cfg, accountId);
-          wabaId = account?.metadata?.wabaId;
-          phoneId = account?.metadata?.phoneNumberId;
-        } catch (err: any) {
-          console.error("Zernio account fetch failed:", err.message);
+      let link: any;
+      try {
+        link = await waia.createOnboardingLink(cfg, {
+          label,
+          externalId,
+          intro: "minimal",
+          // Product decision: ask the customer to share up to 6 months of chats.
+          historyDelivery: true,
+          returnOrigin: appOrigin,
+          expiresIn: 3600,
+        });
+      } catch (err: any) {
+        await storage.deleteChannel(channel.id).catch(() => undefined);
+        console.error("WAIA onboarding link error:", err.message);
+        if (err.status === 409) {
+          return res.status(409).json({
+            error: "This number is already linked to another connection. Please contact support.",
+          });
         }
+        return res.status(502).json({ error: "Failed to start connection" });
+      }
+
+      if (!link?.url) {
+        await storage.deleteChannel(channel.id).catch(() => undefined);
+        return res.status(502).json({ error: "Failed to start connection" });
       }
 
       await storage.updateChannel(channel.id, {
-        zernioAccountId: accountId || null,
-        zernioWabaId: wabaId ?? null,
-        zernioPhoneId: phoneId ?? null,
-        zernioStatus: "CONNECTED",
-        zernioConnectedAt: new Date(),
-        phone: username || channel.phone,
-        authStatus: "AUTHORIZED",
-        status: "ACTIVE",
+        waiaOnboardingLinkId: link.publicId ?? null,
       });
 
-      return redirect("/channels?zernio=connected");
+      res.json({ authUrl: link.url, channelId: channel.id });
     } catch (error: any) {
-      console.error("Zernio callback error:", error);
-      return redirect("/channels?zernio=error&reason=server_error");
+      console.error("WAIA connect error:", error);
+      res.status(500).json({ error: "Failed to start connection" });
     }
   });
 
@@ -1814,6 +1765,21 @@ export function registerRoutes(app: Express) {
         } catch (whapiError: any) {
           console.error("Failed to delete WHAPI channel:", whapiError.message);
           // Continue with local deletion even if WHAPI fails
+        }
+      }
+
+      // Disconnect the number at the Coexistence provider, otherwise it stays
+      // attached to our account and cannot be onboarded again.
+      if (channel.provider === "waia" && channel.waiaConnectionId) {
+        try {
+          const cfg = await waia.getWaiaConfig();
+          if (cfg.apiKey) {
+            await waia.disconnectConnection(cfg, channel.waiaConnectionId);
+            console.log(`Coexistence connection ${channel.waiaConnectionId} disconnected`);
+          }
+        } catch (waiaError: any) {
+          console.error("Failed to disconnect Coexistence connection:", waiaError.message);
+          // Continue with local deletion even if the provider call fails
         }
       }
 
@@ -5435,7 +5401,7 @@ export function registerRoutes(app: Express) {
         try {
           const channels = await storage.getChannelsForUser(effectiveUserId);
           const activeChannel = channels.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
-          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.zernioAccountId)) {
+          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.waiaConnectionId)) {
             const staff = await storage.getBookingStaff(newStaffId);
             const dept = await storage.getBookingDepartment(updateData.departmentId ?? booking.departmentId);
             const userSettings = await storage.getUserBookingSettings(effectiveUserId);
@@ -5493,7 +5459,7 @@ export function registerRoutes(app: Express) {
           const channels = await storage.getChannelsForUser(effectiveUserId);
           const activeChannel = channels.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
           
-          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.zernioAccountId)) {
+          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.waiaConnectionId)) {
             const staff = await storage.getBookingStaff(booking.staffId);
             const dept = await storage.getBookingDepartment(booking.departmentId);
             
@@ -5554,7 +5520,7 @@ export function registerRoutes(app: Express) {
           const channels = await storage.getChannelsForUser(effectiveUserId);
           const activeChannel = channels.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
           
-          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.zernioAccountId)) {
+          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.waiaConnectionId)) {
             const staff = await storage.getBookingStaff(booking.staffId);
             const dept = await storage.getBookingDepartment(booking.departmentId);
             
@@ -5689,7 +5655,7 @@ export function registerRoutes(app: Express) {
           const channels = await storage.getChannelsForUser(effectiveUserId);
           const activeChannel = channels.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
           
-          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.zernioAccountId)) {
+          if (activeChannel && (activeChannel.whapiChannelToken || activeChannel.waiaConnectionId)) {
             const staff = await storage.getBookingStaff(staffIdToUse);
             const dept = await storage.getBookingDepartment(departmentIdToUse);
             
@@ -9340,7 +9306,7 @@ export function registerRoutes(app: Express) {
         userUpdates.safetyMeterAllowed = safetyMeterAllowed;
       }
       if (features !== undefined) {
-        userUpdates.features = features; // null = inherit plan, or { zernio_coexistence: bool }
+        userUpdates.features = features; // null = inherit plan, or { coexistence: bool }
       }
       if (Object.keys(userUpdates).length > 0) {
         await storage.updateUser(userId, userUpdates);
@@ -9901,33 +9867,35 @@ export function registerRoutes(app: Express) {
   });
 
   // ============================================================================
-  // ZERNIO SETTINGS
+  // WHATSAPP COEXISTENCE SETTINGS (WAIA Connect)
   // ============================================================================
 
-  // Get Zernio settings (masked)
-  app.get("/api/admin/zernio/settings", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+  // Get Coexistence settings (masked)
+  app.get("/api/admin/waia/settings", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
-      const { apiKey, baseUrl, webhookSecret } = await zernio.getZernioConfig();
+      const { apiKey, baseUrl, webhookSecret } = await waia.getWaiaConfig();
+      const appOrigin = process.env.APP_ORIGIN || "https://wt.omniplus-bh.com";
       res.json({
-        apiKey: zernio.maskSecret(apiKey, "sk_"),
-        webhookSecret: zernio.maskSecret(webhookSecret),
+        apiKey: waia.maskSecret(apiKey, "wc_"),
+        webhookSecret: waia.maskSecret(webhookSecret, "whsec_"),
         baseUrl,
         hasApiKey: !!apiKey,
         hasWebhookSecret: !!webhookSecret,
+        webhookEndpoint: `${appOrigin}/webhooks/waia`,
       });
     } catch (error: any) {
-      console.error("Get Zernio settings error:", error);
-      res.status(500).json({ error: "Failed to get Zernio settings" });
+      console.error("Get Coexistence settings error:", error);
+      res.status(500).json({ error: "Failed to get Coexistence settings" });
     }
   });
 
-  // Update Zernio settings (empty values keep the existing one)
-  app.put("/api/admin/zernio/settings", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+  // Update Coexistence settings (empty values keep the existing one)
+  app.put("/api/admin/waia/settings", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
       const settingsSchema = z.object({
         apiKey: z.string().optional(),
         webhookSecret: z.string().optional(),
-        baseUrl: z.string().optional(),
+        baseUrl: z.string().url().optional().or(z.literal("")),
       });
       const validationResult = settingsSchema.safeParse(req.body);
       if (!validationResult.success) {
@@ -9939,34 +9907,75 @@ export function registerRoutes(app: Express) {
 
       const { apiKey, webhookSecret, baseUrl } = validationResult.data;
 
-      if (apiKey) await storage.setSetting("zernio_api_key", apiKey);
-      if (webhookSecret) await storage.setSetting("zernio_webhook_secret", webhookSecret);
-      if (baseUrl) await storage.setSetting("zernio_base_url", baseUrl);
+      if (apiKey) await storage.setSetting("waia_api_key", apiKey);
+      if (webhookSecret) await storage.setSetting("waia_webhook_secret", webhookSecret);
+      if (baseUrl) await storage.setSetting("waia_base_url", baseUrl);
 
       await storage.createAuditLog({
         actorUserId: req.userId!,
-        action: "UPDATE_ZERNIO_SETTINGS",
+        action: "UPDATE_WAIA_SETTINGS",
         meta: { hasApiKey: !!apiKey, hasWebhookSecret: !!webhookSecret, baseUrl: !!baseUrl },
       });
 
       res.json({ success: true });
     } catch (error: any) {
-      console.error("Update Zernio settings error:", error);
-      res.status(500).json({ error: "Failed to update Zernio settings" });
+      console.error("Update Coexistence settings error:", error);
+      res.status(500).json({ error: "Failed to update Coexistence settings" });
     }
   });
 
-  // Test Zernio connection
-  app.post("/api/admin/zernio/test", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+  // Test the Coexistence API key (GET /connections)
+  app.post("/api/admin/waia/test", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
-      const cfg = await zernio.getZernioConfig();
-      const result = await zernio.testConnection(cfg);
+      const cfg = await waia.getWaiaConfig();
+      const result = await waia.testConnection(cfg);
       res.json(result);
     } catch (error: any) {
-      console.error("Test Zernio connection error:", error);
+      console.error("Test Coexistence connection error:", error);
       res.status(500).json({ ok: false, error: error.message });
     }
   });
+
+  // Create the account-wide webhook and store the signing secret (shown once)
+  app.post("/api/admin/waia/webhook", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const cfg = await waia.getWaiaConfig();
+      if (!cfg.apiKey) {
+        return res.status(400).json({ error: "Save an API key first" });
+      }
+
+      const appOrigin = process.env.APP_ORIGIN || "https://wt.omniplus-bh.com";
+      const url = (req.body?.url as string) || `${appOrigin}/webhooks/waia`;
+      const data = await waia.createWebhook(cfg, {
+        url,
+        events: [...waia.WAIA_WEBHOOK_EVENTS],
+      });
+
+      const secret: string | undefined =
+        data?.webhook?.secret ?? data?.secret ?? data?.data?.secret;
+      if (secret) {
+        await storage.setSetting("waia_webhook_secret", secret);
+      }
+
+      await storage.createAuditLog({
+        actorUserId: req.userId!,
+        action: "CREATE_WAIA_WEBHOOK",
+        meta: { url, webhookId: data?.webhook?.id ?? data?.id ?? null, hasSecret: !!secret },
+      });
+
+      res.json({
+        success: true,
+        url,
+        webhookId: data?.webhook?.id ?? data?.id ?? null,
+        hasSecret: !!secret,
+        secret: secret ? waia.maskSecret(secret, "whsec_") : null,
+      });
+    } catch (error: any) {
+      console.error("Create Coexistence webhook error:", error);
+      res.status(500).json({ error: error.message || "Failed to create webhook" });
+    }
+  });
+
 
   // ============================================================================
   // ADMIN PLAN MANAGEMENT
@@ -10376,98 +10385,168 @@ export function registerRoutes(app: Express) {
     }
   }
 
-  // Zernio incoming webhook (workspace-level; routed by profiles[].externalId)
-  app.post("/webhooks/zernio", async (req: Request, res: Response) => {
+  // WAIA Connect incoming webhook (account-wide; routed by connection.externalId)
+  app.post("/webhooks/waia", async (req: Request, res: Response) => {
     try {
       const payload = req.body as any;
-      const eventId = payload?.id || req.header("X-Zernio-Event-Id");
-      const signature = req.header("X-Zernio-Signature");
+      const event = waia.normalizeWebhook(payload);
 
-      const { webhookSecret } = await zernio.getZernioConfig();
-      if (!webhookSecret) {
-        console.error("[Zernio Webhook] No webhook secret configured (ZERNIO_WEBHOOK_SECRET)");
+      const cfg = await waia.getWaiaConfig();
+      if (!cfg.webhookSecret) {
+        console.error("[WAIA Webhook] No webhook secret configured (WAIA_WEBHOOK_SECRET)");
         return res.status(503).json({ error: "Webhook secret not configured" });
       }
+
       const raw = req.rawBody as Buffer | undefined;
-      if (!raw || !zernio.verifyZernioSignature(raw, signature, webhookSecret)) {
+      const timestamp = req.header("X-Connect-Timestamp");
+      const signature = req.header("X-Connect-Signature-256");
+      if (!waia.verifyWaiaSignature(raw, timestamp, signature, cfg.webhookSecret)) {
         return res.status(401).json({ error: "Invalid signature" });
       }
 
-      // Dedupe by event id (also the X-Zernio-Event-Id header).
-      if (eventId) {
-        const existing = await storage.getWebhookEvent("zernio", eventId);
+      // Dedupe on the envelope id (evt_…), which is stable across retries.
+      if (event.eventId) {
+        const existing = await storage.getWebhookEvent("waia", event.eventId);
         if (existing) {
           return res.json({ success: true, duplicate: true });
         }
         await storage.createWebhookEvent({
-          provider: "zernio",
-          eventId,
-          eventType: payload?.event || "unknown",
+          provider: "waia",
+          eventId: event.eventId,
+          eventType: event.type || "unknown",
           payload,
         });
       }
 
-      const event = payload?.event;
-      const profiles = Array.isArray(payload?.profiles) ? payload.profiles : [];
-      const externalId: string | null = profiles[0]?.externalId ?? null;
-      const account = payload?.account ?? null;
-      const message = payload?.message ?? null;
+      const connection = event.connection;
+      const externalId: string | null =
+        event.externalId || event.data?.externalId || null;
 
-      // Resolve the channel: externalId "ch_<id>" or account.accountId.
+      // Resolve the channel: externalId "ch_<id>" first, then the connection id.
       let channel: any = null;
       if (externalId && externalId.startsWith("ch_")) {
         const id = parseInt(externalId.slice(3), 10);
         if (!isNaN(id)) channel = await storage.getChannel(id);
       }
-      if (!channel && account?.accountId) {
-        const [byAccount] = await db
+      if (!channel && connection?.id) {
+        const [byConnection] = await db
           .select()
           .from(schema.channels)
-          .where(eq(schema.channels.zernioAccountId, account.accountId))
+          .where(eq(schema.channels.waiaConnectionId, connection.id))
           .limit(1);
-        channel = byAccount;
+        channel = byConnection;
       }
 
       if (!channel) {
-        // Unknown channel — acknowledge so Zernio stops retrying.
+        // Unknown channel — acknowledge so WAIA stops retrying.
         return res.json({ success: true, ignored: "no_channel" });
       }
 
-      if (event === "account.connected") {
-        await storage.updateChannel(channel.id, {
-          zernioAccountId: account.accountId,
-          zernioStatus: "CONNECTED",
-          zernioConnectedAt: new Date(),
-          authStatus: "AUTHORIZED",
-          status: "ACTIVE",
-        });
-      } else if (event === "account.disconnected") {
-        await storage.updateChannel(channel.id, {
-          zernioStatus: "DISCONNECTED",
-          authStatus: "PENDING",
-        });
-      } else if (event === "message.received") {
-        const standby = message?.metadata?.standby === true;
-        if (message?.direction === "incoming" && !standby) {
-          const from = message?.sender?.phoneNumber || message?.sender?.id || "unknown";
-          console.log(
-            `[Zernio] message.received from ${from}: ${String(message?.text ?? "").slice(0, 200)}`
-          );
-          // NOTE: full workflow routing (button replies → nodes) is the next
-          // increment; Phase 1 stores the raw event and logs the inbound.
+      switch (event.type) {
+        case "connection.created": {
+          // Pull Meta ids / display phone from the connection detail (best effort).
+          let phoneNumberId: string | null = null;
+          let displayPhone: string | null = null;
+          if (connection?.id && cfg.apiKey) {
+            try {
+              const detail = await waia.getConnection(cfg, connection.id);
+              const c = detail?.connection ?? detail;
+              phoneNumberId = c?.phoneNumberId ?? null;
+              displayPhone = c?.displayPhone ?? null;
+            } catch (err: any) {
+              console.error("[WAIA Webhook] connection detail fetch failed:", err.message);
+            }
+          }
+
+          await storage.updateChannel(channel.id, {
+            waiaConnectionId: connection?.id ?? null,
+            waiaPhoneNumberId: phoneNumberId,
+            waiaDisplayPhone: displayPhone,
+            waiaStatus: "CONNECTED",
+            waiaConnectedAt: new Date(),
+            phone: connection?.phoneNumber || displayPhone || channel.phone,
+            authStatus: "AUTHORIZED",
+            // `status` stays as-is: only the admin's day extension activates a
+            // channel and deducts the user's balance (see PATCH /extend).
+          });
+          console.log(`[WAIA] connection.created channel=${channel.id} conn=${connection?.id}`);
+          break;
         }
-      } else if (event === "message.sent") {
-        console.log(
-          `[Zernio] message.sent (source=${message?.source}, via=${message?.sentVia}) id=${message?.platformMessageId}`
-        );
+
+        case "connection.status_changed": {
+          const status = String(event.data?.status || "").toLowerCase();
+          if (status === "connected") {
+            await storage.updateChannel(channel.id, {
+              waiaStatus: "CONNECTED",
+              authStatus: "AUTHORIZED",
+            });
+          } else {
+            await storage.updateChannel(channel.id, {
+              waiaStatus: status ? status.toUpperCase() : "DISCONNECTED",
+              authStatus: "PENDING",
+            });
+          }
+          console.log(
+            `[WAIA] connection.status_changed channel=${channel.id} status=${status} cause=${event.data?.cause ?? "n/a"}`
+          );
+          break;
+        }
+
+        case "connection.disconnected": {
+          await storage.updateChannel(channel.id, {
+            waiaStatus: "DISCONNECTED",
+            authStatus: "PENDING",
+          });
+          console.log(
+            `[WAIA] connection.disconnected channel=${channel.id} reason=${event.data?.reason ?? "n/a"}`
+          );
+          break;
+        }
+
+        case "message.received": {
+          const message = event.data?.message;
+          const from = message?.from || event.data?.contacts?.[0]?.wa_id || "unknown";
+          console.log(
+            `[WAIA] message.received channel=${channel.id} from ${from}: ${String(message?.text?.body ?? "").slice(0, 200)}`
+          );
+          // NOTE: full workflow routing (button replies → nodes) is a later
+          // increment; this endpoint stores the raw event and logs the inbound.
+          break;
+        }
+
+        case "message.echo": {
+          console.log(`[WAIA] message.echo channel=${channel.id} origin=${event.data?.origin ?? "n/a"}`);
+          break;
+        }
+
+        case "message.status": {
+          console.log(
+            `[WAIA] message.status channel=${channel.id} id=${event.data?.messageId} status=${event.data?.status}`
+          );
+          break;
+        }
+
+        case "history.synced":
+        case "history.batch":
+        case "history.completed":
+        case "history.dropped": {
+          // historyDelivery=true is requested at onboarding. Batch import is a
+          // follow-up; acknowledge so WAIA can release the stored batches.
+          console.log(`[WAIA] ${event.type} channel=${channel.id}`);
+          break;
+        }
+
+        default:
+          console.log(`[WAIA] ${event.type} channel=${channel.id} (ignored)`);
       }
 
       res.json({ success: true });
     } catch (error: any) {
-      console.error("[Zernio Webhook] error:", error);
+      console.error("[WAIA Webhook] error:", error);
       res.status(500).json({ error: "Webhook processing failed" });
     }
   });
+
 
   // WHAPI incoming message webhook (user-specific)
   app.post("/webhooks/whapi/:userId/:webhookToken", async (req: Request, res: Response) => {
@@ -10831,7 +10910,7 @@ export function registerRoutes(app: Express) {
               try {
                 const userChannelsForInput = await storage.getChannelsForUser(activeWorkflow.userId);
                 const activeChannelForInput = userChannelsForInput.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
-                if (activeChannelForInput && (activeChannelForInput.whapiChannelToken || activeChannelForInput.zernioAccountId)) {
+                if (activeChannelForInput && (activeChannelForInput.whapiChannelToken || activeChannelForInput.waiaConnectionId)) {
                   await messaging.sendMessage(activeChannelForInput, phone, {
                     kind: "text",
                     body: invalidMessage,
@@ -12380,9 +12459,9 @@ export function registerRoutes(app: Express) {
   ): Promise<any> {
     const userChannels = await storage.getChannelsForUser(workflowUserId);
     const activeChannel = userChannels.find(
-      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.zernioAccountId)
+      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.waiaConnectionId)
     );
-    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.zernioAccountId)) {
+    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.waiaConnectionId)) {
       throw new Error("No active authorized channel found for user");
     }
 
@@ -12416,9 +12495,9 @@ export function registerRoutes(app: Express) {
   ): Promise<any> {
     const userChannels = await storage.getChannelsForUser(workflowUserId);
     const activeChannel = userChannels.find(
-      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.zernioAccountId)
+      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.waiaConnectionId)
     );
-    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.zernioAccountId)) {
+    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.waiaConnectionId)) {
       throw new Error("No active authorized channel found for user");
     }
 
@@ -12472,10 +12551,10 @@ export function registerRoutes(app: Express) {
     // Get user's first active and authorized channel
     const userChannels = await storage.getChannelsForUser(workflowUserId);
     const activeChannel = userChannels.find(
-      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.zernioAccountId)
+      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.waiaConnectionId)
     );
 
-    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.zernioAccountId)) {
+    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.waiaConnectionId)) {
       throw new Error("No active authorized channel found for user");
     }
 

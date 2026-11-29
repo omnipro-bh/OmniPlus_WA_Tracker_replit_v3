@@ -7,7 +7,7 @@ import { storage } from "./storage";
  * per-user overrides live in `users.features` (jsonb { [featureId]: boolean }).
  * Resolution order: user override → plan list → disabled.
  */
-export const FEATURE_IDS = ["zernio_coexistence"] as const;
+export const FEATURE_IDS = ["coexistence"] as const;
 export type FeatureId = (typeof FEATURE_IDS)[number];
 
 export function featureEnabled(

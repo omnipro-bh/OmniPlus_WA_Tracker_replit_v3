@@ -1,16 +1,16 @@
 import type { Channel } from "@shared/schema";
 import type { MessagingProvider, OutboundMessage, TemplateMessage } from "./types";
 import { whapiProvider } from "./whapi";
-import { zernioProvider } from "./zernio";
+import { waiaProvider } from "./waia";
 
 /**
  * Provider registry + dispatch helpers. Call sites use these instead of
- * importing `./whapi` directly, so a second provider (Zernio) can be selected
- * by `channels.provider` with no change to business logic.
+ * importing `./whapi` directly, so a second provider (WAIA Connect) can be
+ * selected by `channels.provider` with no change to business logic.
  */
 const providers: Record<string, MessagingProvider> = {
   whapi: whapiProvider,
-  zernio: zernioProvider,
+  waia: waiaProvider,
 };
 
 export function getProvider(channel: Channel): MessagingProvider {

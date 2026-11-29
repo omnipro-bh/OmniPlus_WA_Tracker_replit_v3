@@ -1,0 +1,351 @@
+import { test, beforeEach, afterEach } from "node:test";
+import assert from "node:assert";
+import crypto from "crypto";
+
+// server/waia.ts → server/storage.ts → server/db.ts throws at import unless
+// DATABASE_URL is set. Set a dummy (the pool is lazy and our tests never query).
+process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:5432/test";
+
+const { waiaProvider } = await import("./waia");
+const {
+  verifyWaiaSignature,
+  maskSecret,
+  testConnection,
+  createOnboardingLink,
+  disconnectConnection,
+} = await import("../waia");
+const { featureEnabled } = await import("../features");
+
+// The low-level client resolves config from the settings table first, then env;
+// set env so tests never depend on the database-backed `storage.getSetting`.
+beforeEach(() => {
+  process.env.WAIA_API_KEY = "test-api-key";
+  process.env.WAIA_BASE_URL = "https://api.waiaconnect.com/v1";
+  process.env.WAIA_WEBHOOK_SECRET = "whsec_test";
+});
+
+afterEach(() => {
+  delete process.env.WAIA_API_KEY;
+  delete process.env.WAIA_BASE_URL;
+  delete process.env.WAIA_WEBHOOK_SECRET;
+});
+
+// ---------------------------------------------------------------------------
+// handleWebhook normalizer (WAIA envelope)
+// ---------------------------------------------------------------------------
+
+test("handleWebhook normalizes connection.created with connection + externalId", async () => {
+  const normalized: any = await waiaProvider.handleWebhook({
+    id: "evt_1",
+    type: "connection.created",
+    version: "1",
+    createdAt: "2026-11-29T10:00:00.000Z",
+    connection: {
+      id: "conn_abc",
+      phoneNumber: "+966509975433",
+      externalId: "ch_42",
+    },
+    data: { status: "connected" },
+  });
+
+  assert.equal(normalized.event, "connection.created");
+  assert.equal(normalized.connectionId, "conn_abc");
+  assert.equal(normalized.externalId, "ch_42");
+  assert.equal(normalized.test, false);
+});
+
+test("handleWebhook normalizes message.received and its reply payload", async () => {
+  const normalized: any = await waiaProvider.handleWebhook({
+    id: "evt_2",
+    type: "message.received",
+    connection: { id: "conn_abc", externalId: "ch_42" },
+    data: {
+      message: { id: "wamid_1", from: "966500000000", type: "text", text: { body: "hi" } },
+      contacts: [{ wa_id: "966500000000", profile: { name: "Ana" } }],
+      reply: { type: "button_reply", id: "btn_yes", title: "Yes" },
+    },
+  });
+
+  assert.equal(normalized.event, "message.received");
+  assert.equal(normalized.connectionId, "conn_abc");
+  assert.equal(normalized.data.message.text.body, "hi");
+  assert.equal(normalized.data.reply.id, "btn_yes");
+});
+
+test("handleWebhook normalizes message.echo and webhook.test", async () => {
+  const echo: any = await waiaProvider.handleWebhook({
+    id: "evt_3",
+    type: "message.echo",
+    connection: { id: "conn_abc", externalId: "ch_42" },
+    data: { origin: "device", message: { type: "text", text: { body: "from phone" } } },
+  });
+  assert.equal(echo.event, "message.echo");
+  assert.equal(echo.data.origin, "device");
+
+  const testEvent: any = await waiaProvider.handleWebhook({
+    id: "evt_4",
+    type: "webhook.test",
+    connection: { id: null, externalId: null },
+    data: { test: true },
+  });
+  assert.equal(testEvent.test, true);
+});
+
+// ---------------------------------------------------------------------------
+// signature verification
+// ---------------------------------------------------------------------------
+
+test("verifyWaiaSignature accepts a correct HMAC and rejects bad/stale/missing", () => {
+  const secret = "whsec_hunter2";
+  const body = Buffer.from('{"type":"connection.created"}', "utf8");
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig =
+    "sha256=" +
+    crypto.createHmac("sha256", secret).update(`${ts}.`).update(body).digest("hex");
+
+  assert.equal(verifyWaiaSignature(body, ts, sig, secret), true);
+  assert.equal(verifyWaiaSignature(body, ts, sig, "wrong"), false);
+  assert.equal(verifyWaiaSignature(body, ts, undefined, secret), false);
+  assert.equal(verifyWaiaSignature(body, ts, sig, ""), false);
+  assert.equal(verifyWaiaSignature(undefined, ts, sig, secret), false);
+  // Anti-replay: a delivery older than 5 minutes is rejected.
+  assert.equal(verifyWaiaSignature(body, String(Number(ts) - 600), sig, secret), false);
+});
+
+// ---------------------------------------------------------------------------
+// feature flag resolution
+// ---------------------------------------------------------------------------
+
+test("featureEnabled: user override wins, then plan flags, then false", () => {
+  assert.equal(
+    featureEnabled({ features: { coexistence: true } }, { featureFlags: { coexistence: false } }, "coexistence"),
+    true
+  );
+  assert.equal(
+    featureEnabled({ features: { coexistence: false } }, { featureFlags: { coexistence: true } }, "coexistence"),
+    false
+  );
+  assert.equal(featureEnabled(null, { featureFlags: { coexistence: true } }, "coexistence"), true);
+  assert.equal(featureEnabled(null, { featureFlags: {} }, "coexistence"), false);
+  assert.equal(featureEnabled(null, null, "coexistence"), false);
+});
+
+// ---------------------------------------------------------------------------
+// sendMessage (mocked fetch)
+// ---------------------------------------------------------------------------
+
+function jsonResponse(body: any, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "Content-Type": "application/json" },
+  });
+}
+
+const channel = { waiaConnectionId: "conn_1", whapiChannelToken: null } as any;
+
+test("sendMessage text → POST /messages with connectionId + Idempotency-Key", async () => {
+  let called: { url: string; body: any; headers: any } | null = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (url: any, opts: any) => {
+    called = {
+      url: String(url),
+      body: opts?.body ? JSON.parse(opts.body) : undefined,
+      headers: opts?.headers,
+    };
+    return jsonResponse({ id: "msg_1", status: "queued" });
+  }) as typeof fetch;
+
+  try {
+    const res = await waiaProvider.sendMessage(channel, "+966 5099 75433", {
+      kind: "text",
+      body: "hi",
+    });
+    assert.ok(called);
+    assert.ok(called!.url.endsWith("/v1/messages"));
+    assert.equal(called!.body.connectionId, "conn_1");
+    assert.equal(called!.body.to, "966509975433");
+    assert.equal(called!.body.type, "text");
+    assert.equal(called!.body.text.body, "hi");
+    assert.ok(called!.headers["Idempotency-Key"]);
+    assert.equal(res.status, "queued");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("sendMessage media → POST /messages with image link + caption", async () => {
+  let body: any = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: any, opts: any) => {
+    body = opts?.body ? JSON.parse(opts.body) : {};
+    return jsonResponse({ id: "msg_2" });
+  }) as typeof fetch;
+
+  try {
+    await waiaProvider.sendMessage(channel, "966509975433", {
+      kind: "media",
+      media: "https://example.com/a.jpg",
+      mediaType: "Image",
+      caption: "Product",
+    });
+    assert.equal(body.type, "image");
+    assert.equal(body.image.link, "https://example.com/a.jpg");
+    assert.equal(body.image.caption, "Product");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("sendMessage interactive reply buttons → maps to Meta reply buttons", async () => {
+  let body: any = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: any, opts: any) => {
+    body = opts?.body ? JSON.parse(opts.body) : {};
+    return jsonResponse({ id: "msg_3" });
+  }) as typeof fetch;
+
+  try {
+    await waiaProvider.sendMessage(channel, "966509975433", {
+      kind: "interactive",
+      type: "button",
+      body: { text: "Proceed?" },
+      action: {
+        buttons: [
+          { type: "quick_reply", title: "Yes", id: "btn_yes" },
+          { type: "quick_reply", title: "No", id: "btn_no" },
+        ],
+      },
+    });
+    assert.equal(body.type, "interactive");
+    assert.equal(body.interactive.type, "button");
+    assert.deepEqual(body.interactive.action.buttons, [
+      { type: "reply", reply: { id: "btn_yes", title: "Yes" } },
+      { type: "reply", reply: { id: "btn_no", title: "No" } },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("sendTemplate → POST /messages with template name + body params", async () => {
+  let body: any = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (_url: any, opts: any) => {
+    body = opts?.body ? JSON.parse(opts.body) : {};
+    return jsonResponse({ id: "msg_4" });
+  }) as typeof fetch;
+
+  try {
+    await waiaProvider.sendTemplate(channel, "966509975433", {
+      name: "appointment_reminder",
+      language: "en",
+      params: ["Ana", "10:30"],
+    });
+    assert.equal(body.type, "template");
+    assert.equal(body.template.name, "appointment_reminder");
+    assert.equal(body.template.language, "en");
+    assert.deepEqual(body.template.components, [
+      {
+        type: "body",
+        parameters: [
+          { type: "text", text: "Ana" },
+          { type: "text", text: "10:30" },
+        ],
+      },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+// ---------------------------------------------------------------------------
+// onboarding link + admin helpers
+// ---------------------------------------------------------------------------
+
+test("createOnboardingLink sends intro=minimal and historyDelivery=true", async () => {
+  let body: any = null;
+  let url = "";
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: any, opts: any) => {
+    url = String(u);
+    body = opts?.body ? JSON.parse(opts.body) : {};
+    return jsonResponse({ url: "https://onb.example/c/tok", publicId: "onb_1" });
+  }) as typeof fetch;
+
+  try {
+    const link = await createOnboardingLink(
+      { apiKey: "k", baseUrl: "https://api.waiaconnect.com/v1" },
+      {
+        label: "Support",
+        externalId: "ch_42",
+        intro: "minimal",
+        historyDelivery: true,
+        returnOrigin: "https://wt.omniplus-bh.com",
+      }
+    );
+    assert.ok(url.endsWith("/v1/onboarding-links"));
+    assert.equal(body.externalId, "ch_42");
+    assert.equal(body.intro, "minimal");
+    assert.equal(body.historyDelivery, true);
+    assert.equal(link.publicId, "onb_1");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("disconnectConnection calls DELETE /connections/{id}", async () => {
+  let called: { url: string; method?: string } | null = null;
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = (async (u: any, opts: any) => {
+    called = { url: String(u), method: opts?.method };
+    return jsonResponse({ ok: true });
+  }) as typeof fetch;
+
+  try {
+    await disconnectConnection(
+      { apiKey: "k", baseUrl: "https://api.waiaconnect.com/v1" },
+      "conn_abc"
+    );
+    assert.ok(called);
+    assert.equal(called!.method, "DELETE");
+    assert.ok(called!.url.endsWith("/v1/connections/conn_abc"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("maskSecret masks an API key and webhook secret for the admin GET response", () => {  assert.equal(maskSecret("wc_live_abcdefghijklmnopqrstuvwxyz1234", "wc_"), "wc_****...1234");
+  assert.equal(maskSecret("whsec_abcdefghijklmnopqrstuvwxyz", "whsec_"), "whsec_****...wxyz");
+  assert.equal(maskSecret("short"), "****");
+  assert.equal(maskSecret(""), "");
+  assert.equal(maskSecret(undefined), "");
+});
+
+test("testConnection calls GET /connections and reports ok/error", async () => {
+  const originalFetch = globalThis.fetch;
+  let calledUrl = "";
+
+  globalThis.fetch = (async (u: any) => {
+    calledUrl = String(u);
+    return jsonResponse({ connections: [] });
+  }) as typeof fetch;
+  try {
+    const ok = await testConnection({ apiKey: "k", baseUrl: "https://api.waiaconnect.com/v1" });
+    assert.equal(ok.ok, true);
+    assert.ok(calledUrl.endsWith("/v1/connections"));
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  globalThis.fetch = (async () => jsonResponse({ error: "invalid key" }, 401)) as typeof fetch;
+  try {
+    const bad = await testConnection({ apiKey: "bad", baseUrl: "https://api.waiaconnect.com/v1" });
+    assert.equal(bad.ok, false);
+    assert.ok(bad.error);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+
+  const none = await testConnection({ apiKey: "", baseUrl: "https://api.waiaconnect.com/v1" });
+  assert.equal(none.ok, false);
+});

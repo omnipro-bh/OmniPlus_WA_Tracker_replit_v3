@@ -1,14 +1,15 @@
 import type { Channel } from "@shared/schema";
 
 /**
- * Provider abstraction for outbound messaging (Phase 0).
+ * Provider abstraction for outbound messaging.
  *
- * `whapi` is the only transport today; `zernio` lands in Phase 1. Call sites
- * route every outbound send through `MessagingProvider.sendMessage`, so adding a
- * second provider never touches business logic in `routes.ts`.
+ * `whapi` is the QR-based transport; `waia` is the WhatsApp Coexistence
+ * transport. Call sites route every outbound send through
+ * `MessagingProvider.sendMessage`, so adding a provider never touches business
+ * logic in `routes.ts`.
  */
 
-export type ProviderId = "whapi" | "zernio";
+export type ProviderId = "whapi" | "waia";
 
 // ---------------------------------------------------------------------------
 // Outbound message shapes. These mirror the existing Whapi send payloads
@@ -98,16 +99,16 @@ export interface TemplateMessage {
   name: string;
   language: string;
   params?: string[];
-  /** Carousel per-card body variables (Zernio templateCards). */
+  /** Carousel per-card body variables. */
   cards?: Array<{ cardIndex: number; params?: string[] }>;
-  /** Direct Send utility message (outside 24h window, no approved template). */
+  /** Utility text fallback when no approved template is available. */
   utilityText?: string;
 }
 
 /**
  * A messaging provider. `sendMessage` is the unified outbound entry point;
- * `sendTemplate` and `handleWebhook` complete the contract that the Zernio
- * provider implements in Phase 1.
+ * `sendTemplate` and `handleWebhook` complete the contract implemented by the
+ * Coexistence transport.
  */
 export interface MessagingProvider {
   readonly id: ProviderId;

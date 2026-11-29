@@ -9,7 +9,7 @@ export const userRoleEnum = pgEnum("user_role", ["user", "admin"]);
 export const userStatusEnum = pgEnum("user_status", ["active", "suspended", "expired", "banned"]);
 export const channelStatusEnum = pgEnum("channel_status", ["PENDING", "ACTIVE", "PAUSED"]);
 export const authStatusEnum = pgEnum("auth_status", ["PENDING", "AUTHORIZED"]);
-export const providerEnum = pgEnum("provider", ["whapi", "zernio"]);
+export const providerEnum = pgEnum("provider", ["whapi", "waia"]);
 export const subscriptionStatusEnum = pgEnum("subscription_status", ["PENDING", "ACTIVE", "EXPIRED", "CANCELLED", "PENDING_OFFLINE", "REJECTED_OFFLINE"]);
 export const durationTypeEnum = pgEnum("duration_type", ["MONTHLY", "QUARTERLY", "SEMI_ANNUAL", "ANNUAL"]);
 export const billingPeriodEnum = pgEnum("billing_period", ["MONTHLY", "QUARTERLY", "SEMI_ANNUAL", "ANNUAL"]);
@@ -59,7 +59,7 @@ export const users = pgTable("users", {
   labelManagementAllowed: boolean("label_management_allowed").notNull().default(true), // Admin can disable for specific users
   contactExportAllowed: boolean("contact_export_allowed").notNull().default(true), // Admin can disable contact export for specific users
   safetyMeterAllowed: boolean("safety_meter_allowed").notNull().default(false), // Admin override to enable Safety Meter for specific users
-  features: jsonb("features"), // Per-user feature override map, e.g. { "zernio_coexistence": true/false } (null = inherit plan)
+  features: jsonb("features"), // Per-user feature override map, e.g. { "coexistence": true/false } (null = inherit plan)
   chatbotLabelId: text("chatbot_label_id"), // WHAPI label ID for "Chatbot" label
   chatbotLabelName: text("chatbot_label_name").notNull().default("Chatbot"),
   inquiryLabelId: text("inquiry_label_id"), // WHAPI label ID for "Inquiries" label
@@ -132,7 +132,7 @@ export const plans = pgTable("plans", {
   contactExportEnabled: boolean("contact_export_enabled").notNull().default(false), // Enable contact export from WHAPI for this plan
   features: jsonb("features").notNull().default([]), // Array of feature strings (marketing bullets)
   featureFlags: jsonb("feature_flags").notNull().default({
-    zernio_coexistence: false,
+    coexistence: false,
     r2_storage: false,
     unified_inbox: false,
   }), // Machine-readable feature flags (gating), separate from the marketing `features` list
@@ -382,12 +382,12 @@ export const channels = pgTable("channels", {
   expiresAt: timestamp("expires_at"), // When channel expires (activeFrom + days * 24h)
   daysRemaining: integer("days_remaining").notNull().default(0), // Calculated from ledger entries
   lastExtendedAt: timestamp("last_extended_at"), // Last time days were added
-  zernioProfileId: text("zernio_profile_id"), // Zernio profile._id for this channel (one profile per channel)
-  zernioAccountId: text("zernio_account_id"), // Zernio accountId (the connected phone number)
-  zernioWabaId: text("zernio_waba_id"), // Meta WABA id (from GET /v1/accounts/{id}.metadata.wabaId)
-  zernioPhoneId: text("zernio_phone_id"), // Meta phone_number_id (from .metadata.phoneNumberId)
-  zernioStatus: text("zernio_status"), // CONNECTING | CONNECTED | DISCONNECTED
-  zernioConnectedAt: timestamp("zernio_connected_at"), // When the account.connected event arrived
+  waiaOnboardingLinkId: text("waia_onboarding_link_id"), // WAIA onboarding link public id (onb_…)
+  waiaConnectionId: text("waia_connection_id"), // WAIA connection id (conn_…) for this channel
+  waiaPhoneNumberId: text("waia_phone_number_id"), // Meta phone_number_id from GET /v1/connections/{id}
+  waiaDisplayPhone: text("waia_display_phone"), // Display phone from GET /v1/connections/{id}
+  waiaStatus: text("waia_status"), // CONNECTING | CONNECTED | DISCONNECTED
+  waiaConnectedAt: timestamp("waia_connected_at"), // When connection.created arrived
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

@@ -40,7 +40,7 @@ import Pricing from "@/pages/pricing";
 import Admin from "@/pages/admin";
 import AdminBalances from "@/pages/admin-balances";
 import WHAPISettings from "@/pages/whapi-settings";
-import ZernioSettings from "@/pages/admin-zernio-settings";
+import CoexistenceSettings from "@/pages/admin-waia-settings";
 import Settings from "@/pages/settings";
 import SafetyMeter from "@/pages/safety-meter";
 
@@ -224,10 +224,10 @@ function Router() {
           </AdminRoute>
         </DashboardLayout>
       </Route>
-      <Route path="/admin/zernio-settings">
+      <Route path="/admin/coexistence-settings">
         <DashboardLayout>
           <AdminRoute>
-            <ZernioSettings />
+            <CoexistenceSettings />
           </AdminRoute>
         </DashboardLayout>
       </Route>

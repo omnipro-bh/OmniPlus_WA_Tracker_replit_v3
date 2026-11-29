@@ -226,8 +226,8 @@ export function AppSidebar() {
       icon: Settings,
     },
     {
-      title: "Zernio Settings",
-      url: "/admin/zernio-settings",
+      title: "Coexistence Settings",
+      url: "/admin/coexistence-settings",
       icon: Settings,
     },
   ] : [];
