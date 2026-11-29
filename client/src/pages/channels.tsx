@@ -106,6 +106,35 @@ export default function Channels() {
     },
   });
 
+  const refreshWaiaMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const res = await apiRequest("POST", `/api/channels/${id}/refresh-waia`, {});
+      return await res.json();
+    },
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/channels"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/me"] });
+      if (data.connected) {
+        toast({
+          title: "WhatsApp connected",
+          description: "The connection status was refreshed successfully.",
+        });
+      } else {
+        toast({
+          title: "Still connecting",
+          description: "No completed connection found yet. Try again after finishing Meta's signup.",
+        });
+      }
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Refresh failed",
+        description: error.message || "Could not refresh the connection status.",
+        variant: "destructive",
+      });
+    },
+  });
+
   const authorizeChannelMutation = useMutation({
     mutationFn: async (channelId: number) => {
       return await apiRequest("PATCH", `/api/channels/${channelId}/authorize`, {});
@@ -549,7 +578,7 @@ export default function Channels() {
                 )}
 
                 {/* WHAPI Channel Details */}
-                {channel.whapiChannelId && (
+                {channel.provider !== "waia" && channel.whapiChannelId && (
                   <div className="space-y-2 pt-2 border-t">
                     <h4 className="text-xs font-semibold text-muted-foreground uppercase">Channel Details</h4>
                     <div className="grid gap-1.5 text-xs">
@@ -630,22 +659,56 @@ export default function Channels() {
                     </div>
                   </div>
                 )}
+
+                {/* WAIA (Coexistence) Channel Details */}
+                {channel.provider === "waia" && (
+                  <div className="space-y-2 pt-2 border-t">
+                    <h4 className="text-xs font-semibold text-muted-foreground uppercase">Connection</h4>
+                    <div className="grid gap-1.5 text-xs">
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">Connection ID:</span>
+                        <span className="font-mono" data-testid="text-waia-connection-id">
+                          {channel.waiaConnectionId || "Connecting…"}
+                        </span>
+                      </div>
+                      {channel.waiaStatus && (
+                        <div className="flex justify-between">
+                          <span className="text-muted-foreground">Status:</span>
+                          <span className="font-mono" data-testid="text-waia-status">{channel.waiaStatus}</span>
+                        </div>
+                      )}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="w-full mt-1"
+                        onClick={() => refreshWaiaMutation.mutate(channel.id)}
+                        disabled={refreshWaiaMutation.isPending}
+                        data-testid={`button-refresh-waia-${channel.id}`}
+                      >
+                        <RefreshCw className="h-4 w-4 mr-2" />
+                        Refresh Status
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </CardContent>
               <CardFooter className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    if (confirm("Are you sure you want to logout this channel from WhatsApp? You will need to scan the QR code again to reconnect.")) {
-                      logoutChannelMutation.mutate(channel.id);
-                    }
-                  }}
-                  disabled={logoutChannelMutation.isPending || !channel.whapiChannelToken}
-                  data-testid={`button-logout-${channel.id}`}
-                >
-                  <LogOut className="h-4 w-4 mr-2" />
-                  Logout
-                </Button>
+                {channel.provider !== "waia" && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      if (confirm("Are you sure you want to logout this channel from WhatsApp? You will need to scan the QR code again to reconnect.")) {
+                        logoutChannelMutation.mutate(channel.id);
+                      }
+                    }}
+                    disabled={logoutChannelMutation.isPending || !channel.whapiChannelToken}
+                    data-testid={`button-logout-${channel.id}`}
+                  >
+                    <LogOut className="h-4 w-4 mr-2" />
+                    Logout
+                  </Button>
+                )}
                 <Button
                   variant="outline"
                   size="sm"

@@ -1031,10 +1031,13 @@ export function registerRoutes(app: Express) {
         agreedAt: new Date(),
       });
 
-      // Call WHAPI API to extend the channel
+      // Call WHAPI API to extend the channel. Coexistence (WAIA) channels have
+      // no WHAPI identity: skip the provider call and activate locally.
       let whapiResponse = null;
       try {
-        if (!targetChannel.whapiChannelId && targetChannel.status === "PENDING") {
+        if (targetChannel.provider === "waia") {
+          // Coexistence channel — no WHAPI channel to create/extend.
+        } else if (!targetChannel.whapiChannelId && targetChannel.status === "PENDING") {
           // PENDING channel - create new WHAPI channel
           console.log("Creating new WHAPI channel for PayPal subscription:", targetChannel.label);
           whapiResponse = await whapi.createWhapiChannel(targetChannel.label, targetChannel.phone);
@@ -1496,6 +1499,65 @@ export function registerRoutes(app: Express) {
     }
   });
 
+  // Refresh a Coexistence (WAIA) channel's connection status from WAIA.
+  // Fallback for when the connection.created webhook was missed/disabled: pull
+  // the live connection and sync the channel.
+  app.post("/api/channels/:id/refresh-waia", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const channelId = parseInt(req.params.id);
+      const channel = await storage.getChannel(channelId);
+      const effectiveUserId = getEffectiveUserId(req);
+      if (!channel || channel.userId !== effectiveUserId) {
+        return res.status(404).json({ error: "Channel not found" });
+      }
+      if (channel.provider !== "waia") {
+        return res.status(400).json({ error: "Not a Coexistence channel" });
+      }
+
+      const cfg = await waia.getWaiaConfig();
+      if (!cfg.apiKey) {
+        return res.status(500).json({ error: "Connection service is not configured" });
+      }
+
+      const externalId = `ch_${channel.id}`;
+      let conn: any = null;
+      if (channel.waiaConnectionId) {
+        const detail = await waia.getConnection(cfg, channel.waiaConnectionId);
+        conn = detail?.connection ?? detail ?? null;
+      }
+      if (!conn) {
+        const list = await waia.listConnections(cfg);
+        conn = list.find((c) => c.externalId === externalId) ?? null;
+      }
+
+      if (!conn) {
+        return res.json({ channel, connected: false });
+      }
+
+      const metaStatus = String(conn.metaStatus || "").toLowerCase();
+      const isConnected = metaStatus === "connected";
+      const displayPhone = conn.displayPhone ?? channel.waiaDisplayPhone ?? null;
+      const phoneNumberId = conn.phoneNumberId ?? channel.waiaPhoneNumberId ?? null;
+
+      await storage.updateChannel(channel.id, {
+        waiaConnectionId: conn.id ?? channel.waiaConnectionId,
+        waiaPhoneNumberId: phoneNumberId,
+        waiaDisplayPhone: displayPhone,
+        waiaStatus: isConnected ? "CONNECTED" : metaStatus ? metaStatus.toUpperCase() : channel.waiaStatus,
+        waiaConnectedAt: channel.waiaConnectedAt ?? new Date(),
+        phone: conn.phoneNumber || displayPhone || channel.phone,
+        authStatus: isConnected ? "AUTHORIZED" : "PENDING",
+      });
+
+      const updated = await storage.getChannel(channel.id);
+      console.log(`[WAIA] refresh channel=${channel.id} conn=${conn.id} connected=${isConnected}`);
+      res.json({ channel: updated, connected: isConnected });
+    } catch (error: any) {
+      console.error("WAIA refresh error:", error);
+      res.status(500).json({ error: "Failed to refresh connection status" });
+    }
+  });
+
   // Get QR code for channel authentication
   app.get("/api/channels/:id/qr", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
@@ -1677,7 +1739,11 @@ export function registerRoutes(app: Express) {
         return res.status(404).json({ error: "Channel not found" });
       }
 
-      if (!channel.whapiChannelId) {
+      // Coexistence (WAIA) channels have no WHAPI channel id — the "extend"
+      // here is purely local (deduct balance + mark ACTIVE). WHAPI channels
+      // extend via the WHAPI Partner API.
+      const isWaia = channel.provider === "waia";
+      if (!isWaia && !channel.whapiChannelId) {
         return res.status(400).json({ error: "Channel not connected to WHAPI" });
       }
 
@@ -1693,18 +1759,20 @@ export function registerRoutes(app: Express) {
       }
 
       // Extend channel via WHAPI Partner API
-      try {
-        await whapi.extendWhapiChannel(
-          channel.whapiChannelId, 
-          days, 
-          comment || `Extension for ${user.email}`
-        );
-      } catch (whapiError: any) {
-        console.error("Failed to extend WHAPI channel:", whapiError.message);
-        return res.status(500).json({ 
-          error: "Failed to extend channel", 
-          details: whapiError.message 
-        });
+      if (!isWaia) {
+        try {
+          await whapi.extendWhapiChannel(
+            channel.whapiChannelId!, 
+            days, 
+            comment || `Extension for ${user.email}`
+          );
+        } catch (whapiError: any) {
+          console.error("Failed to extend WHAPI channel:", whapiError.message);
+          return res.status(500).json({ 
+            error: "Failed to extend channel", 
+            details: whapiError.message 
+          });
+        }
       }
 
       // Deduct days from user balance
@@ -8983,48 +9051,52 @@ export function registerRoutes(app: Express) {
         note: `Admin allocated ${days} days to ${user.email}'s channel`,
       });
 
-      // Call WHAPI API - create for PENDING channels, extend for existing ones
+      // Call WHAPI API - create for PENDING channels, extend for existing ones.
+      // Coexistence (WAIA) channels have no WHAPI identity: skip the provider
+      // call entirely and just activate the channel locally below.
       let whapiResponse = null;
-      try {
-        if (!channel.whapiChannelId && channel.status === "PENDING") {
-          // PENDING channel - create new WHAPI channel
-          console.log("Creating new WHAPI channel for", channel.label);
-          whapiResponse = await whapi.createWhapiChannel(channel.label, channel.phone);
+      if (channel.provider !== "waia") {
+        try {
+          if (!channel.whapiChannelId && channel.status === "PENDING") {
+            // PENDING channel - create new WHAPI channel
+            console.log("Creating new WHAPI channel for", channel.label);
+            whapiResponse = await whapi.createWhapiChannel(channel.label, channel.phone);
+            
+            // Store WHAPI metadata
+            await storage.updateChannel(channelId, {
+              whapiChannelId: whapiResponse.id,
+              whapiChannelToken: whapiResponse.token,
+              phone: whapiResponse.phone || channel.phone,
+              whapiStatus: whapiResponse.status,
+              stopped: whapiResponse.stopped || false,
+              creationTS: whapiResponse.creationTS ? new Date(whapiResponse.creationTS) : null,
+              activeTill: whapiResponse.activeTill ? new Date(whapiResponse.activeTill) : null,
+            });
+          } else if (channel.whapiChannelId) {
+            // Existing channel - extend days
+            console.log("Extending WHAPI channel", channel.whapiChannelId);
+            whapiResponse = await whapi.extendWhapiChannel(channel.whapiChannelId, days, `Admin add days for ${user.email}`);
+          }
+        } catch (whapiError: any) {
+          console.error("WHAPI API failed:", whapiError.message);
           
-          // Store WHAPI metadata
-          await storage.updateChannel(channelId, {
-            whapiChannelId: whapiResponse.id,
-            whapiChannelToken: whapiResponse.token,
-            phone: whapiResponse.phone || channel.phone,
-            whapiStatus: whapiResponse.status,
-            stopped: whapiResponse.stopped || false,
-            creationTS: whapiResponse.creationTS ? new Date(whapiResponse.creationTS) : null,
-            activeTill: whapiResponse.activeTill ? new Date(whapiResponse.activeTill) : null,
-          });
-        } else if (channel.whapiChannelId) {
-          // Existing channel - extend days
-          console.log("Extending WHAPI channel", channel.whapiChannelId);
-          whapiResponse = await whapi.extendWhapiChannel(channel.whapiChannelId, days, `Admin add days for ${user.email}`);
-        }
-      } catch (whapiError: any) {
-        console.error("WHAPI API failed:", whapiError.message);
-        
-        // Rollback: refund to main balance and delete the balance transaction
-        await storage.updateMainDaysBalance(days);
-        await storage.deleteBalanceTransaction(balanceTransaction.id);
-        
-        // Check if Partner account has insufficient days (402 error)
-        if (whapiError.message && whapiError.message.includes("402")) {
-          return res.status(503).json({ 
-            error: "Insufficient channel days available", 
-            details: "The system needs to be topped up with days to activate channels. Please contact the administrator."
+          // Rollback: refund to main balance and delete the balance transaction
+          await storage.updateMainDaysBalance(days);
+          await storage.deleteBalanceTransaction(balanceTransaction.id);
+          
+          // Check if Partner account has insufficient days (402 error)
+          if (whapiError.message && whapiError.message.includes("402")) {
+            return res.status(503).json({ 
+              error: "Insufficient channel days available", 
+              details: "The system needs to be topped up with days to activate channels. Please contact the administrator."
+            });
+          }
+          
+          return res.status(500).json({ 
+            error: "Failed to create/extend channel", 
+            details: whapiError.message 
           });
         }
-        
-        return res.status(500).json({ 
-          error: "Failed to create/extend channel", 
-          details: whapiError.message 
-        });
       }
 
       // Add days to channel (this automatically activates/extends the channel)
