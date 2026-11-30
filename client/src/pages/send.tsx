@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -240,6 +240,13 @@ export default function Send() {
     (t) => t.status === "APPROVED" && t.channelId === parseInt(formData.channelId || "0")
   );
   const selectedWaiaTemplate = waiaTemplates.find((t) => t.id === parseInt(waiaTemplateId || "0"));
+
+  // A template is scoped to one channel, so clear the selection whenever the
+  // channel changes — otherwise a template from the previous channel could be
+  // submitted and rejected as "not found".
+  useEffect(() => {
+    setWaiaTemplateId("");
+  }, [formData.channelId]);
 
   const handleTemplateSelect = (templateId: string) => {
     const template = templates.find((t) => t.id === parseInt(templateId));

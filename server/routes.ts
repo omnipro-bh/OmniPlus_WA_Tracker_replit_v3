@@ -2236,17 +2236,11 @@ export function registerRoutes(app: Express) {
     try {
       const { channelId, to, header, body, footer, buttons, messageType, mediaUrl } = req.body;
 
-      // Validate required fields
-      if (!channelId || !to || !body) {
-        return res.status(400).json({ error: "Missing required fields: channelId, to, body" });
-      }
-
-      // Validate media for media message types
-      const mediaRequiredTypes = ["image", "image_buttons", "video_buttons", "document"];
-      if (mediaRequiredTypes.includes(messageType) && !mediaUrl) {
-        return res.status(400).json({ 
-          error: `Media file is required for ${messageType} messages. Please upload a file before sending.` 
-        });
+      // Channel + recipient are always required. `body` is validated later: a
+      // Coexistence (WAIA) channel sends an approved template instead of free
+      // text, so it never has a body.
+      if (!channelId || !to) {
+        return res.status(400).json({ error: "Missing required fields: channelId, to" });
       }
 
       // Verify channel belongs to user and is active - use effective user ID for impersonation support
@@ -2278,12 +2272,26 @@ export function registerRoutes(app: Express) {
           return res.status(400).json({ error: "Channel is not connected yet. Try refreshing its status from the Channels page." });
         }
 
+        // WAIA expects the recipient as digits only (no "+", spaces or dashes).
+        const waiaTo = String(to).replace(/\D/g, "");
+        if (!waiaTo) {
+          return res.status(400).json({ error: "Enter a valid recipient phone number." });
+        }
+
         const template = await storage.getWaiaTemplate(templateId);
         if (!template || template.userId !== effectiveUserId || template.channelId !== channelId) {
           return res.status(404).json({ error: "Template not found" });
         }
         if (template.status !== "APPROVED") {
           return res.status(400).json({ error: "This template is not approved yet. Check its status on the Meta Templates page." });
+        }
+
+        const params = Array.isArray(templateParams) ? templateParams.map(String) : [];
+        const requiredVars = (template.body.match(/\{\{\d+\}\}/g) || []).length;
+        if (requiredVars > 0 && params.length < requiredVars) {
+          return res.status(400).json({
+            error: `This template has ${requiredVars} variable(s); provide a value for each.`,
+          });
         }
 
         // Subscription + plan limit (same as the WHAPI path).
@@ -2326,7 +2334,7 @@ export function registerRoutes(app: Express) {
         });
         const waiaMessage = await storage.createMessage({
           jobId: waiaJob.id,
-          to,
+          to: waiaTo,
           body: template.name,
           buttons: [],
           status: "PENDING",
@@ -2336,14 +2344,13 @@ export function registerRoutes(app: Express) {
 
         try {
           const cfg = await waia.getWaiaConfig();
-          const params = Array.isArray(templateParams) ? templateParams.map(String) : [];
           const components: any[] = [];
           if (params.length) {
             components.push({ type: "body", parameters: params.map((text) => ({ type: "text", text })) });
           }
           const result = await waia.sendMessage(cfg, {
             connectionId: channel.waiaConnectionId,
-            to,
+            to: waiaTo,
             type: "template",
             template: { name: template.name, language: template.language, components },
           });
@@ -2354,7 +2361,7 @@ export function registerRoutes(app: Express) {
           await storage.createAuditLog({
             actorUserId: req.userId!,
             action: "SEND_MESSAGE",
-            meta: { entity: "job", entityId: waiaJob.id, messageId: waiaMessage.id, to, provider: "waia", template: template.name },
+            meta: { entity: "job", entityId: waiaJob.id, messageId: waiaMessage.id, to: waiaTo, provider: "waia", template: template.name },
           });
           return res.json({ job: waiaJob, message: waiaMessage, success: true });
         } catch (err: any) {
@@ -2366,6 +2373,19 @@ export function registerRoutes(app: Express) {
         }
       }
       // --- end Coexistence (WAIA) branch ---
+
+      // Free-text/media sends (WHAPI) require a body and any media the message
+      // type needs. Coexistence channels returned above and never reach this.
+      if (!body) {
+        return res.status(400).json({ error: "Missing required fields: body" });
+      }
+
+      const mediaRequiredTypes = ["image", "image_buttons", "video_buttons", "document"];
+      if (mediaRequiredTypes.includes(messageType) && !mediaUrl) {
+        return res.status(400).json({ 
+          error: `Media file is required for ${messageType} messages. Please upload a file before sending.` 
+        });
+      }
 
       // Check if channel has a valid token
       if (!channel.whapiChannelToken) {
