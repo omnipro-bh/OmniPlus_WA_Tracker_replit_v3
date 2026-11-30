@@ -16,6 +16,9 @@ const {
   friendlyError,
   extractFieldErrors,
   templateRejectionReason,
+  messageStatusFromWaia,
+  messageFailureReason,
+  MESSAGE_STATUS_RANK,
 } = await import("../waia");
 const { featureEnabled } = await import("../features");
 
@@ -367,6 +370,52 @@ test("templateRejectionReason only returns a reason for genuine rejections", () 
   // A non-"NONE" code even without a REJECTED status → still a rejection.
   const rejectedByCode = { status: "PENDING", rejection: { code: "INVALID_FORMAT", text: "Format is wrong" } };
   assert.equal(templateRejectionReason(rejectedByCode), "Format is wrong");
+});
+
+test("messageStatusFromWaia maps provider statuses and rejects unknown ones", () => {
+  assert.equal(messageStatusFromWaia("sent"), "SENT");
+  assert.equal(messageStatusFromWaia("DELIVERED"), "DELIVERED");
+  assert.equal(messageStatusFromWaia("read"), "READ");
+  assert.equal(messageStatusFromWaia("failed"), "FAILED");
+  // WAIA `held` is terminal (marketing hold) — it must not stay "SENT".
+  assert.equal(messageStatusFromWaia("held"), "FAILED");
+  assert.equal(messageStatusFromWaia("processing"), null);
+  assert.equal(messageStatusFromWaia(""), null);
+});
+
+test("MESSAGE_STATUS_RANK never lets a late status move a message backwards", () => {
+  assert.ok(MESSAGE_STATUS_RANK.SENT < MESSAGE_STATUS_RANK.DELIVERED);
+  assert.ok(MESSAGE_STATUS_RANK.DELIVERED < MESSAGE_STATUS_RANK.FAILED);
+  assert.ok(MESSAGE_STATUS_RANK.FAILED < MESSAGE_STATUS_RANK.READ);
+  assert.ok(MESSAGE_STATUS_RANK.REPLIED >= MESSAGE_STATUS_RANK.READ);
+});
+
+test("messageFailureReason surfaces the provider's specific reason", () => {
+  // explanation (0.57.0) wins and the stable code is appended.
+  const explained = {
+    status: "failed",
+    failureCode: "META_PAYMENT_METHOD",
+    explanation: { title: "Payment method problem", detail: "Meta could not charge the card", action: "Update it in Meta Business Manager" },
+  };
+  const reason = messageFailureReason(explained);
+  assert.match(reason, /Payment method problem/);
+  assert.match(reason, /Meta could not charge the card/);
+  assert.match(reason, /META_PAYMENT_METHOD/);
+  assert.match(reason, /Action: Update it in Meta Business Manager/);
+
+  // Meta's errors[] as a fallback.
+  assert.match(
+    messageFailureReason({ status: "failed", errors: [{ code: 131026, title: "Message undeliverable" }] }),
+    /Message undeliverable/
+  );
+
+  // held carries heldUntil.
+  const held = messageFailureReason({ status: "held", lastErrorCode: "RECIPIENT_MARKETING_LIMIT", heldUntil: "2026-12-01T00:00:00.000Z" });
+  assert.match(held, /RECIPIENT_MARKETING_LIMIT/);
+  assert.match(held, /Held until 2026-12-01/);
+
+  // Nothing useful → generic text, never an empty string.
+  assert.equal(messageFailureReason({}), "The message was rejected by the provider.");
 });
 
 test("maskSecret masks an API key and webhook secret for the admin GET response", () => {  assert.equal(maskSecret("wc_live_abcdefghijklmnopqrstuvwxyz1234", "wc_"), "wc_****...1234");

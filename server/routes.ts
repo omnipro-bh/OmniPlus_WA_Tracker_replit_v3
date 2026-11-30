@@ -392,6 +392,47 @@ async function getPhonebookLimit(userId: number): Promise<number | null> {
   return mostPermissiveLimit;
 }
 
+// ---------------------------------------------------------------------------
+// Coexistence (WAIA) message-status helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Recompute a job's counters/status from its messages. Used after an async
+ * provider status change so the Outbox reflects the true delivery state.
+ */
+async function recalcJobFromMessages(jobId: number): Promise<void> {
+  const job = await storage.getJob(jobId);
+  if (!job || job.status === "PAUSED") return;
+
+  const messages = await storage.getMessagesForJob(jobId);
+  let queued = 0, pending = 0, sent = 0, delivered = 0, read = 0, failed = 0, replied = 0;
+  for (const message of messages) {
+    switch (message.status) {
+      case "QUEUED": queued++; break;
+      case "PENDING": pending++; break;
+      case "SENT": sent++; break;
+      case "DELIVERED": delivered++; break;
+      case "READ": read++; break;
+      case "FAILED": failed++; break;
+      case "REPLIED": replied++; break;
+    }
+  }
+
+  const total = messages.length;
+  let status: "QUEUED" | "PROCESSING" | "FAILED" | "PARTIAL" | "READ" | "DELIVERED" | "SENT" = "QUEUED";
+  if (queued > 0 || pending > 0) status = "PROCESSING";
+  else if (failed === total && total > 0) status = "FAILED";
+  else if (failed > 0 && (delivered + read + replied + failed) === total) status = "PARTIAL";
+  else if (read === total || replied > 0) status = "READ";
+  else if (delivered === total) status = "DELIVERED";
+  else if (sent > 0 || delivered > 0 || read > 0) status = "SENT";
+
+  await storage.updateJob(jobId, {
+    queued, pending, sent, delivered, read, failed, replied,
+    status,
+  });
+}
+
 export function registerRoutes(app: Express) {
   // ============================================================================
   // PAYPAL INTEGRATION
@@ -2356,6 +2397,28 @@ export function registerRoutes(app: Express) {
           });
 
           const providerMessageId = result?.id || result?.message?.id || result?.messages?.[0]?.id || null;
+
+          // WAIA answers 202 with `status: "held"` for a terminal marketing hold
+          // (131049/131050/quota). A held message is never sent, so reflect that
+          // instead of showing "SENT".
+          if (String(result?.status || "").toLowerCase() === "held") {
+            const heldReason = `Message held by the provider${result.reason ? ` (${result.reason})` : ""}${
+              result.heldUntil ? ` until ${result.heldUntil}` : ""
+            } — it was not sent.`;
+            await storage.updateMessage(waiaMessage.id, {
+              providerMessageId,
+              status: "FAILED",
+              error: heldReason,
+            });
+            await storage.updateJob(waiaJob.id, { status: "FAILED", pending: 0, failed: 1 });
+            return res.status(400).json({
+              error: heldReason,
+              held: true,
+              reason: result.reason ?? null,
+              heldUntil: result.heldUntil ?? null,
+            });
+          }
+
           await storage.updateMessage(waiaMessage.id, { providerMessageId, status: "SENT" });
           await storage.updateJob(waiaJob.id, { status: "COMPLETED", pending: 0, sent: 1 });
           await storage.createAuditLog({
@@ -2365,11 +2428,19 @@ export function registerRoutes(app: Express) {
           });
           return res.json({ job: waiaJob, message: waiaMessage, success: true });
         } catch (err: any) {
-          const msg = err?.message ? String(err.message) : "Failed to send template";
-          console.error("WAIA template send error:", err);
-          await storage.updateMessage(waiaMessage.id, { status: "FAILED", error: msg });
+          const providerMessage = err?.message ? String(err.message) : "Failed to send template";
+          const friendly = waia.friendlyError(err);
+          console.error("WAIA template send error:", providerMessage, err?.data);
+          await storage.updateMessage(waiaMessage.id, { status: "FAILED", error: providerMessage });
           await storage.updateJob(waiaJob.id, { status: "FAILED", pending: 0, failed: 1 });
-          return res.status(500).json({ error: "Failed to send template", details: msg });
+          // Surface the provider's own reason (not just "Failed to send").
+          const httpStatus = err?.status && err.status >= 400 && err.status < 500 ? 400 : 502;
+          return res.status(httpStatus).json({
+            error: friendly,
+            providerMessage,
+            code: err?.code,
+            details: err?.data,
+          });
         }
       }
       // --- end Coexistence (WAIA) branch ---
@@ -10888,8 +10959,62 @@ export function registerRoutes(app: Express) {
         }
 
         case "message.status": {
+          const data = event.data || {};
           console.log(
-            `[WAIA] message.status channel=${channel.id} id=${event.data?.messageId} status=${event.data?.status}`
+            `[WAIA] message.status channel=${channel.id} id=${data.messageId} connectId=${data.connectMessageId} status=${data.status}`
+          );
+
+          const incoming = waia.messageStatusFromWaia(data.status);
+          if (!incoming) break;
+
+          // A send returns our opaque `msg_…` (stored as providerMessageId). A
+          // delivery receipt carries it as `connectMessageId`; a rejected send
+          // puts it in `messageId`. Try both.
+          const providerIds = [data.connectMessageId, data.messageId].filter(Boolean) as string[];
+          let message: any = null;
+          for (const pid of providerIds) {
+            message = await storage.getMessageByProviderId(pid);
+            if (message) break;
+          }
+
+          if (!message) {
+            // A phone-sent (`origin: "device"`) receipt has no local message.
+            console.log(
+              `[WAIA] message.status no local message for ${providerIds.join(", ") || "(no id)"} origin=${data.origin ?? "n/a"}`
+            );
+            break;
+          }
+
+          // Never move a message backwards (e.g. a late "sent" after "read"),
+          // and never overwrite a reply.
+          const currentRank = waia.MESSAGE_STATUS_RANK[message.status] ?? 0;
+          const nextRank = waia.MESSAGE_STATUS_RANK[incoming] ?? 0;
+          if (message.status === "REPLIED" || nextRank < currentRank) {
+            console.log(
+              `[WAIA] message.status ignoring stale ${data.status} for message=${message.id} (current ${message.status})`
+            );
+            break;
+          }
+
+          const at = data.timestamp ? new Date(data.timestamp) : new Date();
+          const update: any = { status: incoming };
+          if (incoming === "SENT") {
+            update.sentAt = message.sentAt || at;
+          } else if (incoming === "DELIVERED") {
+            update.sentAt = message.sentAt || at;
+            update.deliveredAt = message.deliveredAt || at;
+          } else if (incoming === "READ") {
+            update.sentAt = message.sentAt || at;
+            update.deliveredAt = message.deliveredAt || at;
+            update.readAt = message.readAt || at;
+          } else if (incoming === "FAILED") {
+            update.error = waia.messageFailureReason(data);
+          }
+
+          await storage.updateMessage(message.id, update);
+          await recalcJobFromMessages(message.jobId);
+          console.log(
+            `[WAIA] message.status updated message=${message.id} -> ${incoming}${update.error ? ` (${update.error})` : ""}`
           );
           break;
         }

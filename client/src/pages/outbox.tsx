@@ -603,7 +603,18 @@ export default function Outbox() {
                                 {message.providerMessageId ? message.providerMessageId.substring(0, 12) + '...' : '-'}
                               </td>
                               <td className="px-4 py-3 font-mono text-sm text-success">{message.to}</td>
-                              <td className="px-4 py-3 text-sm max-w-xs truncate">{message.body}</td>
+                              <td className="px-4 py-3 text-sm max-w-xs">
+                                <div className="truncate" title={message.body}>{message.body}</div>
+                                {message.status === "FAILED" && message.error && (
+                                  <div
+                                    className="mt-1 text-xs text-destructive break-words"
+                                    title={String(message.error)}
+                                    data-testid={`message-error-${message.id}`}
+                                  >
+                                    {String(message.error)}
+                                  </div>
+                                )}
+                              </td>
                               <td className="px-4 py-3 text-sm">
                                 <div className="flex gap-1 flex-wrap max-w-xs">
                                   {buttons.map((btn: any, idx: number) => (
@@ -724,13 +735,13 @@ export default function Outbox() {
                 </div>
               </div>
 
-              {/* Error if any */}
-              {selectedMessage.error && (
-                <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4">
-                  <div className="text-xs font-semibold text-destructive uppercase mb-2">Error</div>
-                  <div className="text-sm text-destructive">{String(selectedMessage.error)}</div>
+              {/* Failure reason if any */}
+              {selectedMessage.error ? (
+                <div className="rounded-md bg-destructive/10 border border-destructive/20 p-4" data-testid="message-detail-error">
+                  <div className="text-xs font-semibold text-destructive uppercase mb-2">Failure reason</div>
+                  <div className="text-sm text-destructive whitespace-pre-wrap">{String(selectedMessage.error)}</div>
                 </div>
-              )}
+              ) : null}
 
               {/* Message Payload */}
               <div>
@@ -750,14 +761,14 @@ export default function Outbox() {
               </div>
 
               {/* Reply Payload */}
-              {selectedMessage.lastReplyPayload && (
+              {selectedMessage.lastReplyPayload ? (
                 <div>
                   <div className="text-xs font-semibold text-muted-foreground uppercase mb-2">Reply Payload</div>
                   <pre className="rounded-md bg-muted p-4 text-xs overflow-x-auto">
                     {JSON.stringify(selectedMessage.lastReplyPayload, null, 2)}
                   </pre>
                 </div>
-              )}
+              ) : null}
 
               {/* Creation/Update Timestamps */}
               <div className="grid grid-cols-2 gap-4 pt-4 border-t text-sm">

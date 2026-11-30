@@ -64,6 +64,7 @@ export default function Send() {
   });
 
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
 
   const { data: channels = [] } = useQuery<Channel[]>({
     queryKey: ["/api/channels"],
@@ -161,6 +162,7 @@ export default function Send() {
       });
     },
     onSuccess: () => {
+      setSendError(null);
       queryClient.invalidateQueries({ queryKey: ["/api/jobs"] });
       queryClient.invalidateQueries({ queryKey: ["/api/me"] });
       toast({
@@ -193,6 +195,12 @@ export default function Send() {
       });
     },
     onError: (error: any) => {
+      // Keep the provider's own reason visible in the form, not only in a toast.
+      const parts = [error?.message, error?.data?.providerMessage, error?.data?.code]
+        .filter((v: any) => typeof v === "string" && v.trim())
+        .filter((v: string, i: number, arr: string[]) => arr.indexOf(v) === i);
+      setSendError(parts.join(" — ") || "Could not send message");
+
       const isLimitReached = error.message?.includes("limit reached") || error.message?.includes("Daily bulk");
       const isRunningCampaign = error.message?.includes("running bulk campaign") || error.message?.includes("running campaign");
       
@@ -866,7 +874,7 @@ export default function Send() {
 
             <Button
               className="w-full"
-              onClick={() => sendMutation.mutate(formData)}
+              onClick={() => { setSendError(null); sendMutation.mutate(formData); }}
               disabled={
                 !canSend || 
                 !formData.channelId || 
@@ -882,6 +890,15 @@ export default function Send() {
               <SendIcon className="h-4 w-4 mr-2" />
               Send Message
             </Button>
+
+            {sendError && (
+              <div
+                className="rounded-md border border-error/30 bg-error/10 p-3 text-sm text-error whitespace-pre-wrap"
+                data-testid="send-error"
+              >
+                {sendError}
+              </div>
+            )}
 
             {!canSend && (
               <p className="text-sm text-muted-foreground text-center">

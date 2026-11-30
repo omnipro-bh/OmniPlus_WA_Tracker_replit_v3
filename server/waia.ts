@@ -374,3 +374,67 @@ export function normalizeWebhook(payload: any) {
     test: payload?.type === "webhook.test",
   };
 }
+
+// ---- message.status mapping ----------------------------------------------
+
+/**
+ * Ordering for our message statuses, so a late/out-of-order webhook cannot
+ * move a message backwards (e.g. a "sent" arriving after "read").
+ */
+export const MESSAGE_STATUS_RANK: Record<string, number> = {
+  QUEUED: 0,
+  PENDING: 0,
+  SENT: 1,
+  DELIVERED: 2,
+  FAILED: 3,
+  READ: 4,
+  REPLIED: 4,
+};
+
+/** Map a WAIA `message.status` value to our message status enum. */
+export function messageStatusFromWaia(status: string): "SENT" | "DELIVERED" | "READ" | "FAILED" | null {
+  switch (String(status || "").toLowerCase()) {
+    case "sent":
+    case "accepted":
+      return "SENT";
+    case "delivered":
+      return "DELIVERED";
+    case "read":
+      return "READ";
+    // `held` is terminal in WAIA (a marketing hold) — it will never be sent.
+    case "failed":
+    case "held":
+      return "FAILED";
+    default:
+      return null;
+  }
+}
+
+/**
+ * Build a readable failure reason from a WAIA `message.status` payload. WAIA
+ * puts the useful text in `explanation`, `errors[]`, `lastError`, `failureCode`
+ * and (for the previous-provider case) `diagnosis`.
+ */
+export function messageFailureReason(data: any): string {
+  const code = data?.failureCode || data?.lastErrorCode || null;
+  const explanation = data?.explanation || null;
+  const metaError = Array.isArray(data?.errors) ? data.errors[0] : null;
+  const title =
+    explanation?.title ||
+    metaError?.title ||
+    metaError?.message ||
+    data?.diagnosis?.title ||
+    data?.lastError ||
+    null;
+  const detail = explanation?.detail || metaError?.message || data?.diagnosis?.cause || null;
+  const action = explanation?.action || null;
+
+  const parts: string[] = [];
+  if (title) parts.push(String(title));
+  if (detail && detail !== title) parts.push(String(detail));
+  if (code && !parts.some((p) => p.includes(String(code)))) parts.push(`(${code})`);
+  if (action) parts.push(`Action: ${action}`);
+  if (data?.heldUntil) parts.push(`Held until ${data.heldUntil}`);
+
+  return parts.join(" — ") || "The message was rejected by the provider.";
+}

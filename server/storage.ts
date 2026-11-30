@@ -199,6 +199,7 @@ export interface IStorage {
 
   // Messages
   getMessagesForJob(jobId: number): Promise<Message[]>;
+  getMessageByProviderId(providerMessageId: string): Promise<Message | undefined>;
   createMessage(message: InsertMessage): Promise<Message>;
   updateMessage(id: number, data: Partial<Message>): Promise<Message | undefined>;
 
@@ -855,6 +856,15 @@ export class DatabaseStorage implements IStorage {
       .set({ ...data, updatedAt: new Date() })
       .where(eq(schema.messages.id, id))
       .returning();
+    return message || undefined;
+  }
+
+  async getMessageByProviderId(providerMessageId: string): Promise<Message | undefined> {
+    const [message] = await db
+      .select()
+      .from(schema.messages)
+      .where(eq(schema.messages.providerMessageId, providerMessageId))
+      .limit(1);
     return message || undefined;
   }
 
