@@ -180,9 +180,19 @@ export function WaiaMetaStatus({
             </p>
           )}
           {health.payment.status === "missing" && (
-            <p className="text-error" data-testid={`text-payment-missing-${channelId}`}>
-              Meta payment method missing — send failures are likely until it is added.
-            </p>
+            health.canSend === "blocked" ? (
+              <p className="text-error" data-testid={`text-payment-missing-${channelId}`}>
+                Meta payment method missing — sending is blocked until it is added.
+              </p>
+            ) : (
+              <div className="space-y-0.5" data-testid={`text-payment-missing-${channelId}`}>
+                <p className="text-warning">Meta payment method may be missing.</p>
+                <p className="text-[11px] text-muted-foreground">
+                  WAIA's system may take some time to sync Meta's payment updates. If you are sending
+                  messages successfully, please ignore this.
+                </p>
+              </div>
+            )
           )}
           {health.readAt && (
             <p className="text-[11px] text-muted-foreground">
