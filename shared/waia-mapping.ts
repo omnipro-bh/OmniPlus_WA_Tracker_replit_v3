@@ -157,24 +157,79 @@ export interface MappedParamsResult {
   missing: { index: number; column: string }[];
 }
 
+/** One template-variable source: a static string or a phonebook column. */
+export type TemplateMappingEntry = {
+  type: "static" | "column";
+  value: string;
+};
+
+const MAX_STATIC_VALUE_LENGTH = 1024;
+
 /**
- * Resolve one contact's template parameters from a `{"1": "name"}` style
- * mapping. Empty values are reported instead of silently sending a broken
- * Meta template (Meta rejects empty parameters).
+ * Normalize a client-supplied mapping into numeric keys.
+ *
+ * Accepts the object form `{"1": {"type": "static", "value": "A-1042"}}` as well
+ * as the earlier string form `{"1": "name"}` (treated as a column).
+ */
+export function normalizeTemplateMapping(raw: unknown): Record<string, TemplateMappingEntry> {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+
+  const normalized: Record<string, TemplateMappingEntry> = {};
+
+  for (const [rawKey, rawValue] of Object.entries(raw as Record<string, unknown>)) {
+    const index = parseInt(String(rawKey).replace(/[^\d]/g, ""), 10);
+    if (!Number.isFinite(index) || index <= 0) continue;
+
+    if (typeof rawValue === "string") {
+      const column = normalizeColumnName(rawValue);
+      if (column) normalized[String(index)] = { type: "column", value: column };
+      continue;
+    }
+
+    if (rawValue && typeof rawValue === "object") {
+      const source = rawValue as { type?: unknown; value?: unknown };
+      const type: TemplateMappingEntry["type"] = source.type === "static" ? "static" : "column";
+      const value =
+        type === "static"
+          ? String(source.value ?? "").trim().slice(0, MAX_STATIC_VALUE_LENGTH)
+          : normalizeColumnName(source.value);
+      if (value) normalized[String(index)] = { type, value };
+    }
+  }
+
+  return normalized;
+}
+
+/**
+ * Resolve one contact's template parameters from a normalized mapping. Static
+ * entries apply to every contact; column entries read the contact's value and
+ * report the variable as missing when the cell is empty.
  */
 export function buildMappedParams(
   variables: number[],
-  mapping: Record<string, string>,
+  mapping: Record<string, TemplateMappingEntry>,
   contact: ContactColumnSource
 ): MappedParamsResult {
   const params: string[] = [];
   const missing: { index: number; column: string }[] = [];
 
   for (const index of variables) {
-    const column = normalizeColumnName(mapping[String(index)]);
-    const value = column ? resolveContactColumn(contact, column) : "";
+    const entry = mapping[String(index)];
+
+    if (!entry) {
+      missing.push({ index, column: "unmapped" });
+      params.push("");
+      continue;
+    }
+
+    if (entry.type === "static") {
+      params.push(entry.value);
+      continue;
+    }
+
+    const value = resolveContactColumn(contact, entry.value);
     if (!value) {
-      missing.push({ index, column: column || "unknown" });
+      missing.push({ index, column: entry.value });
       params.push("");
     } else {
       params.push(value);
@@ -182,18 +237,4 @@ export function buildMappedParams(
   }
 
   return { params, missing };
-}
-
-/** Normalize a client-supplied mapping into `{"1": "name"}` with clean keys/values. */
-export function normalizeTemplateMapping(raw: unknown): Record<string, string> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const normalized: Record<string, string> = {};
-  for (const [rawKey, rawValue] of Object.entries(raw as Record<string, unknown>)) {
-    const index = parseInt(String(rawKey).replace(/[^\d]/g, ""), 10);
-    if (!Number.isFinite(index) || index <= 0) continue;
-    const column = normalizeColumnName(rawValue);
-    if (!column) continue;
-    normalized[String(index)] = column;
-  }
-  return normalized;
 }

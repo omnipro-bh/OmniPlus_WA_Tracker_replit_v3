@@ -88,22 +88,63 @@ test("collectMappableColumns merges stored headers and contact data", () => {
 test("buildMappedParams resolves per contact and reports missing values", () => {
   const contact = { phone: "+9731", name: "John", data: { order_id: "A-1042" } };
 
-  const ok = buildMappedParams([1, 2], { "1": "name", "2": "order_id" }, contact);
+  const ok = buildMappedParams(
+    [1, 2],
+    { "1": { type: "column", value: "name" }, "2": { type: "column", value: "order_id" } },
+    contact
+  );
   assert.deepEqual(ok.params, ["John", "A-1042"]);
   assert.deepEqual(ok.missing, []);
 
-  const partial = buildMappedParams([1, 2], { "1": "name", "2": "city" }, contact);
+  const partial = buildMappedParams(
+    [1, 2],
+    { "1": { type: "column", value: "name" }, "2": { type: "column", value: "city" } },
+    contact
+  );
   assert.deepEqual(partial.params, ["John", ""]);
   assert.deepEqual(partial.missing, [{ index: 2, column: "city" }]);
 });
 
-test("normalizeTemplateMapping only keeps numeric keys with column values", () => {
-  assert.deepEqual(normalizeTemplateMapping({ "1": "name", 2: "Order ID" }), {
-    "1": "name",
-    "2": "order_id",
+test("buildMappedParams uses static values for every contact", () => {
+  const mapping = {
+    "1": { type: "static" as const, value: "A-1042" },
+    "2": { type: "column" as const, value: "name" },
+  };
+
+  const first = buildMappedParams([1, 2], mapping, { name: "John", data: {} });
+  assert.deepEqual(first.params, ["A-1042", "John"]);
+  assert.deepEqual(first.missing, []);
+
+  const second = buildMappedParams([1, 2], mapping, { name: "Jane", data: {} });
+  assert.deepEqual(second.params, ["A-1042", "Jane"]);
+
+  // A static value is never reported as missing, even when the contact has no data.
+  const noData = buildMappedParams([1], mapping, { phone: "+9731" });
+  assert.deepEqual(noData.params, ["A-1042"]);
+  assert.deepEqual(noData.missing, []);
+});
+
+test("normalizeTemplateMapping accepts object and legacy string forms", () => {
+  assert.deepEqual(
+    normalizeTemplateMapping({
+      "1": { type: "static", value: "  A-1042 " },
+      "2": { type: "column", value: "Order ID" },
+      "3": "name",
+    }),
+    {
+      "1": { type: "static", value: "A-1042" },
+      "2": { type: "column", value: "order_id" },
+      "3": { type: "column", value: "name" },
+    }
+  );
+
+  assert.deepEqual(normalizeTemplateMapping({ "{{1}}": { type: "static", value: "hi" } }), {
+    "1": { type: "static", value: "hi" },
   });
-  assert.deepEqual(normalizeTemplateMapping({ "{{1}}": "name" }), { "1": "name" });
+  // Empty values and junk keys are dropped.
+  assert.deepEqual(normalizeTemplateMapping({ "1": { type: "static", value: "   " } }), {});
   assert.deepEqual(normalizeTemplateMapping({ "1": "" }), {});
+  assert.deepEqual(normalizeTemplateMapping({ zero: "name" }), {});
   assert.deepEqual(normalizeTemplateMapping(null), {});
   assert.deepEqual(normalizeTemplateMapping(["name"]), {});
 });

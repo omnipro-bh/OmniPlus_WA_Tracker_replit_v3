@@ -44,6 +44,7 @@ import {
   normalizeTemplateMapping,
   resolveContactColumn,
   templateVariableIndexes,
+  type TemplateMappingEntry,
 } from "@shared/waia-mapping";
 import { requireFeature, featureEnabled } from "./features";
 import { isSubscriptionExempt } from "./demo-account";
@@ -4423,7 +4424,7 @@ export function registerRoutes(app: Express) {
       let waiaTemplate: any = null;
       let waiaParams: string[] = [];
       let waiaVariables: number[] = [];
-      let waiaMapping: Record<string, string> | null = null;
+      let waiaMapping: Record<string, TemplateMappingEntry> | null = null;
       let waiaDailyLimit: number | "unlimited" | "unknown" = "unknown";
 
       if (isWaiaChannel) {
@@ -4447,35 +4448,39 @@ export function registerRoutes(app: Express) {
 
         if (waiaVariables.length > 0) {
           if (Object.keys(submittedMapping).length > 0) {
-            // Bulk mapping: every variable needs a phonebook column, and the
-            // columns must actually exist on this phonebook.
+            // Bulk mapping: every variable needs either a phonebook column or a
+            // static value, and mapped columns must exist on this phonebook.
             const unmapped = waiaVariables.filter((index) => !submittedMapping[String(index)]);
             if (unmapped.length > 0) {
               return res.status(400).json({
-                error: `Map a phonebook column to each template variable. Missing: ${unmapped
+                error: `Fill each template variable with a phonebook column or a custom value. Missing: ${unmapped
                   .map((index) => `{{${index}}}`)
                   .join(", ")}.`,
               });
             }
 
+            const columnEntries = waiaVariables
+              .map((index) => ({ index, entry: submittedMapping[String(index)] }))
+              .filter(({ entry }) => entry.type === "column");
+
             const availableColumns = collectMappableColumns(phonebook.csvColumns, contacts);
-            const unknownColumn = waiaVariables
-              .map((index) => submittedMapping[String(index)])
-              .find((column) => !availableColumns.includes(column));
+            const unknownColumn = columnEntries.find(
+              ({ entry }) => !availableColumns.includes(entry.value)
+            );
             if (unknownColumn) {
               return res.status(400).json({
-                error: `Column "${unknownColumn}" is not part of this phonebook. Re-import the CSV with that column or choose another one.`,
+                error: `Column "${unknownColumn.entry.value}" ({{${unknownColumn.index}}}) is not part of this phonebook. Re-import the CSV with that column or choose another one.`,
               });
             }
 
             // A column that is empty for every contact means the mapping is wrong,
             // not that the campaign is partially empty: fail fast.
-            const emptyColumn = waiaVariables
-              .map((index) => submittedMapping[String(index)])
-              .find((column) => contacts.every((contact) => !resolveContactColumn(contact, column)));
+            const emptyColumn = columnEntries.find(({ entry }) =>
+              contacts.every((contact) => !resolveContactColumn(contact, entry.value))
+            );
             if (emptyColumn) {
               return res.status(400).json({
-                error: `No contact in this phonebook has a value for "${emptyColumn}". Check the CSV column or map the variable to another one.`,
+                error: `No contact in this phonebook has a value for "${emptyColumn.entry.value}" ({{${emptyColumn.index}}}). Check the CSV column, map the variable to another one, or type a custom value.`,
               });
             }
 
