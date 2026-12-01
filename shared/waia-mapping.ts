@@ -206,6 +206,51 @@ export function normalizeTemplateMapping(raw: unknown): Record<string, TemplateM
 }
 
 /**
+ * Render a Meta template body for display (`messages.body`): replace each
+ * `{{n}}` placeholder with the positional parameter. Missing values keep the
+ * placeholder, so a FAILED row still shows which variable was absent.
+ */
+export function renderTemplateBody(
+  body: string | null | undefined,
+  params: Array<string | null | undefined> = []
+): string {
+  const template = String(body ?? "");
+  return template.replace(/\{\{\s*(\d+)\s*\}\}/g, (match, digits: string) => {
+    const index = parseInt(digits, 10);
+    const value = params[index - 1];
+    return value === null || value === undefined || String(value).trim() === ""
+      ? match
+      : String(value);
+  });
+}
+
+/**
+ * The outbound provider payload for a template send, stored on the message so
+ * the Outbox can show exactly what was requested.
+ */
+export function buildWaiaTemplatePayload(input: {
+  to: string;
+  name: string;
+  language?: string | null;
+  params?: Array<string | null | undefined>;
+}) {
+  const params = input.params ?? [];
+  const components = params.length
+    ? [{ type: "body", parameters: params.map((text) => ({ type: "text", text: String(text ?? "") })) }]
+    : [];
+
+  return {
+    to: String(input.to ?? "").replace(/[^0-9]/g, ""),
+    type: "template" as const,
+    template: {
+      name: input.name,
+      language: input.language || "en",
+      components,
+    },
+  };
+}
+
+/**
  * Resolve one contact's template parameters from a normalized mapping. Static
  * entries apply to every contact; column entries read the contact's value and
  * report the variable as missing when the cell is empty.

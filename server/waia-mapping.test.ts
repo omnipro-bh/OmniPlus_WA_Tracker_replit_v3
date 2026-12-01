@@ -4,11 +4,13 @@ import test from "node:test";
 import {
   MAPPABLE_STANDARD_COLUMNS,
   buildMappedParams,
+  buildWaiaTemplatePayload,
   collectMappableColumns,
   extractCustomColumns,
   isStandardCsvColumn,
   normalizeColumnName,
   normalizeTemplateMapping,
+  renderTemplateBody,
   resolveContactColumn,
   templateVariableIndexes,
 } from "../shared/waia-mapping";
@@ -156,4 +158,54 @@ test("normalizeTemplateMapping accepts object and legacy string forms", () => {
   assert.deepEqual(normalizeTemplateMapping({ zero: "name" }), {});
   assert.deepEqual(normalizeTemplateMapping(null), {});
   assert.deepEqual(normalizeTemplateMapping(["name"]), {});
+});
+
+test("renderTemplateBody fills positional values and keeps missing placeholders", () => {
+  assert.equal(
+    renderTemplateBody("Your order {{1}} is ready", ["A-1042"]),
+    "Your order A-1042 is ready"
+  );
+  assert.equal(renderTemplateBody("Hi {{1}}, {{2}}!", ["John", "Manama"]), "Hi John, Manama!");
+  assert.equal(renderTemplateBody("{{ 2 }} / {{1}}", ["a", "b"]), "b / a");
+  // Empty or absent parameters stay visible instead of leaving a hole.
+  assert.equal(renderTemplateBody("Hi {{1}}, {{2}}!", ["John", ""]), "Hi John, {{2}}!");
+  assert.equal(renderTemplateBody("Hi {{1}}!", []), "Hi {{1}}!");
+  assert.equal(renderTemplateBody(null), "");
+});
+
+test("buildWaiaTemplatePayload builds the stored template request", () => {
+  assert.deepEqual(
+    buildWaiaTemplatePayload({
+      to: "97313300393",
+      name: "your_en",
+      language: "en",
+      params: ["A-1042", "John"],
+    }),
+    {
+      to: "97313300393",
+      type: "template",
+      template: {
+        name: "your_en",
+        language: "en",
+        components: [
+          {
+            type: "body",
+            parameters: [
+              { type: "text", text: "A-1042" },
+              { type: "text", text: "John" },
+            ],
+          },
+        ],
+      },
+    }
+  );
+
+  assert.deepEqual(
+    buildWaiaTemplatePayload({ to: "+973 1330 0393", name: "hello", params: [] }).template,
+    { name: "hello", language: "en", components: [] }
+  );
+  assert.equal(
+    buildWaiaTemplatePayload({ to: "+973 1330 0393", name: "hello", params: [] }).to,
+    "97313300393"
+  );
 });

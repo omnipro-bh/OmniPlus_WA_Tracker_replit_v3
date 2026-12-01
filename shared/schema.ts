@@ -508,6 +508,9 @@ export const messages = pgTable("messages", {
   // {{1}},{{2}} body values. NULL for WHAPI messages.
   waiaTemplateId: integer("waia_template_id"),
   waiaTemplateParams: jsonb("waia_template_params").default([]),
+  // Provider request payload, kept for the Outbox message detail (e.g. the
+  // {type:"template", template:{name,language,components}} object for Meta).
+  payload: jsonb("payload"),
   status: messageStatusEnum("status").notNull().default("QUEUED"),
   lastReply: text("last_reply"), // Text content of last reply received
   lastReplyType: lastReplyTypeEnum("last_reply_type"), // Type of reply: text, buttons_reply, list_reply, other

@@ -707,6 +707,17 @@ export default function Outbox() {
                 </div>
               </div>
 
+              {/* Rendered message text */}
+              <div>
+                <div className="text-xs font-semibold text-muted-foreground uppercase mb-2">Message Body</div>
+                <div
+                  className="rounded-md bg-muted/50 p-4 text-sm whitespace-pre-wrap break-words"
+                  data-testid="message-detail-body"
+                >
+                  {selectedMessage.body || <span className="text-muted-foreground">-</span>}
+                </div>
+              </div>
+
               {/* Timestamps */}
               <div className="grid grid-cols-2 gap-4 pt-4 border-t">
                 <div>
@@ -747,16 +758,20 @@ export default function Outbox() {
               <div>
                 <div className="text-xs font-semibold text-muted-foreground uppercase mb-2">Message Payload</div>
                 <pre className="rounded-md bg-muted p-4 text-xs overflow-x-auto">
-                  {JSON.stringify({
-                    to: selectedMessage.to,
-                    header: selectedMessage.header ? { text: selectedMessage.header } : undefined,
-                    body: { text: selectedMessage.body },
-                    footer: selectedMessage.footer ? { text: selectedMessage.footer } : undefined,
-                    action: {
-                      buttons: selectedMessage.buttons || []
+                  {JSON.stringify(
+                    selectedMessage.payload ?? {
+                      to: selectedMessage.to,
+                      header: selectedMessage.header ? { text: selectedMessage.header } : undefined,
+                      body: { text: selectedMessage.body },
+                      footer: selectedMessage.footer ? { text: selectedMessage.footer } : undefined,
+                      action: {
+                        buttons: selectedMessage.buttons || []
+                      },
+                      type: "button"
                     },
-                    type: "button"
-                  }, null, 2)}
+                    null,
+                    2
+                  )}
                 </pre>
               </div>
 

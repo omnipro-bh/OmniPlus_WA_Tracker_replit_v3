@@ -37,11 +37,13 @@ import {
 import {
   MAPPABLE_STANDARD_COLUMNS,
   buildMappedParams,
+  buildWaiaTemplatePayload,
   collectMappableColumns,
   extractCustomColumns,
   isStandardCsvColumn,
   normalizeColumnName,
   normalizeTemplateMapping,
+  renderTemplateBody,
   resolveContactColumn,
   templateVariableIndexes,
   type TemplateMappingEntry,
@@ -2526,29 +2528,33 @@ export function registerRoutes(app: Express) {
           failed: 0,
           replied: 0,
         });
+        const waiaPayload = buildWaiaTemplatePayload({
+          to: waiaTo,
+          name: template.name,
+          language: template.language,
+          params,
+        });
+
         const waiaMessage = await storage.createMessage({
           jobId: waiaJob.id,
           to: waiaTo,
-          body: template.name,
+          body: renderTemplateBody(template.body, params),
           buttons: [],
           status: "PENDING",
           messageType: "template",
           mediaUrl: null,
           waiaTemplateId: template.id,
           waiaTemplateParams: params,
+          payload: waiaPayload,
         });
 
         try {
           const cfg = await waia.getWaiaConfig();
-          const components: any[] = [];
-          if (params.length) {
-            components.push({ type: "body", parameters: params.map((text) => ({ type: "text", text })) });
-          }
           const result = await waia.sendMessage(cfg, {
             connectionId: channel.waiaConnectionId,
             to: waiaTo,
             type: "template",
-            template: { name: template.name, language: template.language, components },
+            template: waiaPayload.template,
           });
 
           const providerMessageId = result?.id || result?.message?.id || result?.messages?.[0]?.id || null;
@@ -4662,38 +4668,46 @@ export function registerRoutes(app: Express) {
 
       // Create messages for each contact with the same message content
       for (const contact of contacts) {
-        await storage.createMessage(
-          isWaiaChannel
-            ? {
-                jobId: job.id,
-                to: contact.phone,
-                name: contact.name,
-                email: contact.email || null,
-                body: waiaTemplate.name,
-                header: null,
-                footer: null,
-                buttons: [],
-                status: waiaPerContact.get(contact.id)?.error ? "FAILED" : "QUEUED",
-                messageType: "template",
-                mediaUrl: null,
-                waiaTemplateId: waiaTemplate.id,
-                waiaTemplateParams: waiaPerContact.get(contact.id)?.params ?? waiaParams,
-                error: waiaPerContact.get(contact.id)?.error ?? null,
-              }
-            : {
-                jobId: job.id,
-                to: contact.phone,
-                name: contact.name,
-                email: contact.email || null,
-                body: body,
-                header: header || null,
-                footer: footer || null,
-                buttons: normalizeButtons(normalizedButtons),
-                status: "QUEUED",
-                messageType: messageType || "text_buttons",
-                mediaUrl: mediaUrl || null,
-              }
-        );
+        if (isWaiaChannel) {
+          const contactParams = waiaPerContact.get(contact.id)?.params ?? waiaParams;
+          await storage.createMessage({
+            jobId: job.id,
+            to: contact.phone,
+            name: contact.name,
+            email: contact.email || null,
+            body: renderTemplateBody(waiaTemplate.body, contactParams),
+            header: null,
+            footer: null,
+            buttons: [],
+            status: waiaPerContact.get(contact.id)?.error ? "FAILED" : "QUEUED",
+            messageType: "template",
+            mediaUrl: null,
+            waiaTemplateId: waiaTemplate.id,
+            waiaTemplateParams: contactParams,
+            payload: buildWaiaTemplatePayload({
+              to: contact.phone,
+              name: waiaTemplate.name,
+              language: waiaTemplate.language,
+              params: contactParams,
+            }),
+            error: waiaPerContact.get(contact.id)?.error ?? null,
+          });
+          continue;
+        }
+
+        await storage.createMessage({
+          jobId: job.id,
+          to: contact.phone,
+          name: contact.name,
+          email: contact.email || null,
+          body: body,
+          header: header || null,
+          footer: footer || null,
+          buttons: normalizeButtons(normalizedButtons),
+          status: "QUEUED",
+          messageType: messageType || "text_buttons",
+          mediaUrl: mediaUrl || null,
+        });
       }
 
       // Start processing the job
