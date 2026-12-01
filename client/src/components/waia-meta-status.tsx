@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, RefreshCcw, RefreshCw } from "lucide-react";
+import { ExternalLink, RefreshCcw } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -65,19 +65,9 @@ export function WaiaMetaStatus({
   const { toast } = useToast();
   const queryKey = [`/api/channels/${channelId}/health`];
 
-  const { data, isLoading, isError, error } = useQuery<HealthResponse>({
+  const { data, isLoading, isError, error, refetch } = useQuery<HealthResponse>({
     queryKey,
     enabled: !!connectionId,
-  });
-
-  const refreshMutation = useMutation({
-    mutationFn: async () => {
-      const res = await apiRequest("GET", `/api/channels/${channelId}/health?refresh=true`);
-      return (await res.json()) as HealthResponse;
-    },
-    onSuccess: (result) => {
-      queryClient.setQueryData(queryKey, result);
-    },
   });
 
   // Asks Meta to re-read the number's sending status instead of showing the
@@ -112,37 +102,19 @@ export function WaiaMetaStatus({
     <div className="space-y-2 pt-2 border-t" data-testid={`waia-meta-status-${channelId}`}>
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-xs font-semibold text-muted-foreground uppercase">Meta Status</h4>
-        <div className="flex flex-wrap items-center justify-end gap-1">
-          <Button
-            variant="ghost"
-            size="sm"
-            className="h-7 px-2 text-xs"
-            onClick={() => refreshMutation.mutate()}
-            disabled={!connectionId || refreshMutation.isPending}
-            data-testid={`button-refresh-meta-${channelId}`}
-          >
-            <RefreshCw className={`h-3 w-3 mr-1 ${refreshMutation.isPending ? "animate-spin" : ""}`} />
-            Refresh Status
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-7 px-2 text-xs"
-            onClick={() => forceSyncMutation.mutate()}
-            disabled={!connectionId || forceSyncMutation.isPending}
-            data-testid={`button-force-sync-health-${channelId}`}
-          >
-            <RefreshCcw className={`h-3 w-3 mr-1 ${forceSyncMutation.isPending ? "animate-spin" : ""}`} />
-            Force Sync Health
-          </Button>
-        </div>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 px-2 text-xs"
+          onClick={() => forceSyncMutation.mutate()}
+          disabled={!connectionId || forceSyncMutation.isPending}
+          data-testid={`button-force-sync-health-${channelId}`}
+        >
+          <RefreshCcw className={`h-3 w-3 mr-1 ${forceSyncMutation.isPending ? "animate-spin" : ""}`} />
+          Force Sync Health
+        </Button>
       </div>
 
-      {refreshMutation.isError && (
-        <p className="text-xs text-error">
-          {(refreshMutation.error as any)?.message || "Could not refresh Meta status."}
-        </p>
-      )}
       {data?.rateLimited && (
         <p className="text-xs text-muted-foreground">
           Refreshed recently — Meta can be re-read once every 10 minutes.
@@ -164,8 +136,7 @@ export function WaiaMetaStatus({
             variant="outline"
             size="sm"
             className="h-7 px-2 text-xs"
-            onClick={() => refreshMutation.mutate()}
-            disabled={refreshMutation.isPending}
+            onClick={() => refetch()}
           >
             Try again
           </Button>

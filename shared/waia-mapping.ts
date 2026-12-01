@@ -57,15 +57,20 @@ export function isStandardCsvColumn(column: string): boolean {
 
 /**
  * Pull the non-standard columns out of a parsed CSV row, trimmed and bounded so
- * one row cannot bloat the contact record.
+ * one row cannot bloat the contact record. Columns already consumed elsewhere
+ * (e.g. the chosen phone-number column) can be excluded.
  */
-export function extractCustomColumns(row: Record<string, unknown>): Record<string, string> {
+export function extractCustomColumns(
+  row: Record<string, unknown>,
+  excludeColumns: string[] = []
+): Record<string, string> {
   const custom: Record<string, string> = {};
+  const excluded = new Set(excludeColumns.map(normalizeColumnName));
   let count = 0;
 
   for (const [rawKey, rawValue] of Object.entries(row ?? {})) {
     const key = normalizeColumnName(rawKey);
-    if (!key || isStandardCsvColumn(key)) continue;
+    if (!key || isStandardCsvColumn(key) || excluded.has(key)) continue;
     if (rawValue === null || rawValue === undefined) continue;
 
     const value = String(rawValue).trim();

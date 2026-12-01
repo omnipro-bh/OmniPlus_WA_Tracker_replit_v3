@@ -1,6 +1,9 @@
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
-import { useState } from "react";
+import { useMemo, useState } from "react";
+import Papa from "papaparse";
+import type { WaiaTemplate } from "@shared/schema";
+import { normalizeColumnName, templateVariableIndexes } from "@shared/waia-mapping";
 import { useRoute, Link } from "wouter";
 import { ArrowLeft, Plus, Send, Trash2, Edit, FileText, Image, Video, FileType, Upload, X, Download, FileUp, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -27,7 +30,9 @@ import {
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -79,6 +84,9 @@ type Phonebook = {
   contacts: Contact[];
 };
 
+// Dropdown sentinel: switches a template variable to a typed static value.
+const CSV_CUSTOM_VALUE_OPTION = "__custom_value__";
+
 export default function PhonebookDetailPage() {
   const { toast } = useToast();
   const [, params] = useRoute("/phonebooks/:id");
@@ -93,6 +101,13 @@ export default function PhonebookDetailPage() {
   // CSV Import state
   const [csvImportDialogOpen, setCsvImportDialogOpen] = useState(false);
   const [csvFile, setCsvFile] = useState<File | null>(null);
+  const [csvText, setCsvText] = useState("");
+  const [csvHeaders, setCsvHeaders] = useState<string[]>([]);
+  const [csvPhoneColumn, setCsvPhoneColumn] = useState("");
+  const [csvTemplateId, setCsvTemplateId] = useState("");
+  const [csvVariableMapping, setCsvVariableMapping] = useState<
+    Record<string, { source: "column" | "static"; value: string }>
+  >({});
   const [csvImportResults, setCsvImportResults] = useState<{
     total: number;
     valid: number;
@@ -142,6 +157,39 @@ export default function PhonebookDetailPage() {
   });
 
   const activeChannels = channels.filter((ch: any) => ch.status === "ACTIVE");
+
+  // Approved templates that can be mapped during CSV import. Templates belong
+  // to one Coexistence channel, so they are grouped by channel in the dropdown.
+  const { data: waiaTemplatesData } = useQuery<{ templates: WaiaTemplate[] }>({
+    queryKey: ["/api/waia/templates"],
+    enabled: csvImportDialogOpen,
+  });
+  const csvTemplates = useMemo(
+    () => (waiaTemplatesData?.templates ?? []).filter((t) => t.status === "APPROVED"),
+    [waiaTemplatesData]
+  );
+  const csvTemplatesByChannel = useMemo(() => {
+    const groups = new Map<number, WaiaTemplate[]>();
+    for (const template of csvTemplates) {
+      const list = groups.get(template.channelId) ?? [];
+      list.push(template);
+      groups.set(template.channelId, list);
+    }
+    return Array.from(groups.entries());
+  }, [csvTemplates]);
+
+  const selectedCsvTemplate = csvTemplates.find(
+    (t) => t.id === parseInt(csvTemplateId || "0", 10)
+  );
+  const csvVariables = templateVariableIndexes(selectedCsvTemplate?.body);
+  const csvVariableFilled = (index: number) => {
+    const entry = csvVariableMapping[String(index)];
+    if (!entry) return false;
+    return entry.source === "static" ? entry.value.trim().length > 0 : !!entry.value;
+  };
+  const csvMappingValid =
+    !!csvPhoneColumn &&
+    (csvVariables.length === 0 || csvVariables.every((index) => csvVariableFilled(index)));
 
   // Filter contacts by search query
   const filteredContacts = phonebook?.contacts.filter((contact) => 
@@ -199,8 +247,13 @@ export default function PhonebookDetailPage() {
 
   // CSV import mutation
   const importCSV = useMutation({
-    mutationFn: async (csvData: string) => {
-      const res = await apiRequest("POST", `/api/phonebooks/${phonebookId}/import-csv`, { csvData });
+    mutationFn: async (payload: {
+      csvData: string;
+      phoneColumn: string;
+      templateId?: number;
+      templateMapping?: Record<string, { type: "column" | "static"; value: string }>;
+    }) => {
+      const res = await apiRequest("POST", `/api/phonebooks/${phonebookId}/import-csv`, payload);
       return await res.json();
     },
     onSuccess: (data: any) => {
@@ -208,6 +261,11 @@ export default function PhonebookDetailPage() {
       setCsvImportResults({ ...data.summary, columns: data.columns });
       setCsvLimitWarning(data.limitWarning || null);
       setCsvFile(null);
+      setCsvText("");
+      setCsvHeaders([]);
+      setCsvPhoneColumn("");
+      setCsvTemplateId("");
+      setCsvVariableMapping({});
       
       let description = `Successfully imported ${data.summary.inserted} of ${data.summary.total} contacts`;
       if (data.summary.skipped > 0) {
@@ -445,16 +503,80 @@ export default function PhonebookDetailPage() {
   // CSV Import handlers
   const handleImportCSVClick = () => {
     setCsvFile(null);
+    setCsvText("");
+    setCsvHeaders([]);
+    setCsvPhoneColumn("");
+    setCsvTemplateId("");
+    setCsvVariableMapping({});
     setCsvImportResults(null);
     setCsvImportDialogOpen(true);
   };
 
   const handleCSVFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      setCsvFile(file);
-      setCsvImportResults(null);
+    if (!file) return;
+
+    setCsvFile(file);
+    setCsvImportResults(null);
+    setCsvHeaders([]);
+    setCsvPhoneColumn("");
+    setCsvTemplateId("");
+    setCsvVariableMapping({});
+
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const text = String(event.target?.result ?? "");
+      setCsvText(text);
+
+      // Read the header row only: the mapping UI needs the column names before
+      // the user commits to an import.
+      const parsed = Papa.parse<Record<string, unknown>>(text, {
+        header: true,
+        skipEmptyLines: true,
+        preview: 1,
+        transformHeader: (header) => normalizeColumnName(header),
+      });
+      const headers = ((parsed.meta as any)?.fields ?? []) as string[];
+      setCsvHeaders(headers);
+
+      const detected = ["phone_number", "phone", "mobile", "number", "whatsapp"].find(
+        (candidate) => headers.includes(candidate)
+      );
+      if (detected) setCsvPhoneColumn(detected);
+    };
+    reader.onerror = () => {
+      toast({
+        title: "File read error",
+        description: "Failed to read the CSV file",
+        variant: "destructive",
+      });
+    };
+    reader.readAsText(file);
+  };
+
+  const handleCsvTemplateChange = (value: string) => {
+    const templateId = value === "__none__" ? "" : value;
+    setCsvTemplateId(templateId);
+    setCsvVariableMapping({});
+  };
+
+  const setCsvVariableSource = (
+    index: number,
+    source: "column" | "static",
+    value: string = ""
+  ) => {
+    setCsvVariableMapping((prev) => ({ ...prev, [String(index)]: { source, value } }));
+  };
+
+  const buildCsvTemplateMapping = () => {
+    const mapping: Record<string, { type: "column" | "static"; value: string }> = {};
+    for (const index of csvVariables) {
+      const entry = csvVariableMapping[String(index)];
+      if (!entry) continue;
+      const value = entry.source === "static" ? entry.value.trim() : entry.value;
+      if (value) mapping[String(index)] = { type: entry.source, value };
     }
+    return mapping;
   };
 
   const handleCSVImport = () => {
@@ -466,20 +588,29 @@ export default function PhonebookDetailPage() {
       });
       return;
     }
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      const csvData = e.target?.result as string;
-      importCSV.mutate(csvData);
-    };
-    reader.onerror = () => {
+    if (!csvPhoneColumn) {
       toast({
-        title: "File read error",
-        description: "Failed to read the CSV file",
+        title: "Phone number column required",
+        description: "Choose which CSV column holds each contact's phone number.",
         variant: "destructive",
       });
-    };
-    reader.readAsText(csvFile);
+      return;
+    }
+    if (csvVariables.length > 0 && !csvMappingValid) {
+      toast({
+        title: "Template variables not mapped",
+        description: "Fill every template variable with a CSV column or a custom value.",
+        variant: "destructive",
+      });
+      return;
+    }
+
+    importCSV.mutate({
+      csvData: csvText,
+      phoneColumn: csvPhoneColumn,
+      templateId: csvTemplateId ? parseInt(csvTemplateId, 10) : undefined,
+      templateMapping: csvTemplateId ? buildCsvTemplateMapping() : undefined,
+    });
   };
 
   const handleDownloadSampleCSV = async () => {
@@ -1045,11 +1176,11 @@ export default function PhonebookDetailPage() {
 
         {/* CSV Import Dialog */}
         <Dialog open={csvImportDialogOpen} onOpenChange={setCsvImportDialogOpen}>
-          <DialogContent className="max-w-2xl" data-testid="dialog-csv-import">
+          <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto" data-testid="dialog-csv-import">
             <DialogHeader>
               <DialogTitle>Import Contacts from CSV</DialogTitle>
               <DialogDescription>
-                Upload a CSV file to bulk import contacts into this phonebook
+                Upload a CSV file, choose its phone-number column, and optionally map a Meta template once for this phonebook.
               </DialogDescription>
             </DialogHeader>
             
@@ -1088,11 +1219,142 @@ export default function PhonebookDetailPage() {
                 )}
               </div>
 
+              {/* Column & template mapping (mapping happens at import time) */}
+              {csvFile && csvHeaders.length > 0 && (
+                <div className="space-y-4 rounded-lg border p-3" data-testid="csv-mapping">
+                  <div className="space-y-2">
+                    <Label>Phone number column *</Label>
+                    <Select value={csvPhoneColumn} onValueChange={setCsvPhoneColumn}>
+                      <SelectTrigger data-testid="select-csv-phone-column">
+                        <SelectValue placeholder="Choose the column with phone numbers" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {csvHeaders.map((header) => (
+                          <SelectItem key={header} value={header}>
+                            {header}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">
+                      Each contact’s WhatsApp number is read from this column (country code included).
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <Label>Meta template (optional)</Label>
+                    <Select value={csvTemplateId || "__none__"} onValueChange={handleCsvTemplateChange}>
+                      <SelectTrigger data-testid="select-csv-template">
+                        <SelectValue placeholder="No template" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="__none__">No template — map when sending</SelectItem>
+                        {csvTemplatesByChannel.map(([channelId, templates]) => {
+                          const channelName =
+                            channels.find((ch: any) => ch.id === channelId)?.name ??
+                            `Channel ${channelId}`;
+                          return (
+                            <SelectGroup key={channelId}>
+                              <SelectLabel>{channelName}</SelectLabel>
+                              {templates.map((template) => (
+                                <SelectItem key={template.id} value={String(template.id)}>
+                                  {template.name}
+                                </SelectItem>
+                              ))}
+                            </SelectGroup>
+                          );
+                        })}
+                      </SelectContent>
+                    </Select>
+                    <p className="text-xs text-muted-foreground">
+                      Map an approved Coexistence template now and the Send page will pre-fill it.
+                      QR channels can skip this.
+                    </p>
+                    {waiaTemplatesData && csvTemplates.length === 0 && (
+                      <p className="text-xs text-warning">
+                        No approved templates yet. You can import now and map variables when sending.
+                      </p>
+                    )}
+                  </div>
+
+                  {selectedCsvTemplate && csvVariables.length > 0 && (
+                    <div className="space-y-3 rounded-lg bg-muted/30 p-3">
+                      <div>
+                        <Label>Template variables</Label>
+                        <p className="text-xs text-muted-foreground">
+                          Map each variable to a CSV column, or choose “Custom value” to use the same value for every contact.
+                        </p>
+                      </div>
+                      {csvVariables.map((index) => {
+                        const entry = csvVariableMapping[String(index)];
+                        const isStatic = entry?.source === "static";
+
+                        return (
+                          <div key={index} className="space-y-1">
+                            <div className="flex items-center gap-3">
+                              <code className="w-14 shrink-0 rounded bg-background px-2 py-1 text-center text-sm">
+                                {`{{${index}}}`}
+                              </code>
+                              {isStatic ? (
+                                <Input
+                                  className="flex-1"
+                                  placeholder="Value for every contact (e.g. A-1042)"
+                                  value={entry?.value ?? ""}
+                                  onChange={(e) =>
+                                    setCsvVariableSource(index, "static", e.target.value)
+                                  }
+                                  data-testid={`input-csv-static-${index}`}
+                                />
+                              ) : (
+                                <Select
+                                  value={entry?.value ?? ""}
+                                  onValueChange={(value) =>
+                                    value === CSV_CUSTOM_VALUE_OPTION
+                                      ? setCsvVariableSource(index, "static")
+                                      : setCsvVariableSource(index, "column", value)
+                                  }
+                                >
+                                  <SelectTrigger
+                                    className="flex-1"
+                                    data-testid={`select-csv-column-${index}`}
+                                  >
+                                    <SelectValue placeholder="Choose a column" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {csvHeaders.map((header) => (
+                                      <SelectItem key={header} value={header}>
+                                        {header}
+                                      </SelectItem>
+                                    ))}
+                                    <SelectItem value={CSV_CUSTOM_VALUE_OPTION}>
+                                      Custom value…
+                                    </SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              )}
+                            </div>
+                            {isStatic && (
+                              <button
+                                type="button"
+                                className="ml-[4.25rem] text-xs text-primary hover:underline"
+                                onClick={() => setCsvVariableSource(index, "column")}
+                              >
+                                Use a CSV column instead
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* CSV Format Info */}
               <div className="p-3 bg-muted/30 rounded-lg text-xs space-y-1">
                 <p className="font-medium">CSV Format Requirements:</p>
                 <ul className="list-disc list-inside space-y-1 text-muted-foreground">
-                  <li><strong>phone_number</strong> (required): Must include country code (e.g., +973...)</li>
+                  <li><strong>Phone number</strong> (required): choose the column above; must include country code (e.g., +973...)</li>
                   <li><strong>name</strong> (optional): Contact name</li>
                   <li><strong>email</strong> (optional): Contact email</li>
                   <li><strong>header</strong>, <strong>body</strong>, <strong>footer</strong> (optional): Message parts</li>
@@ -1186,7 +1448,7 @@ export default function PhonebookDetailPage() {
               {!csvImportResults && (
                 <Button
                   onClick={handleCSVImport}
-                  disabled={!csvFile || importCSV.isPending}
+                  disabled={!csvFile || !csvMappingValid || importCSV.isPending}
                   data-testid="button-import-csv-submit"
                 >
                   {importCSV.isPending ? "Importing..." : "Import Contacts"}

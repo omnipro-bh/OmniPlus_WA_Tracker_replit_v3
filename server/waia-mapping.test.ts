@@ -42,6 +42,15 @@ test("extractCustomColumns keeps only extra columns, trimmed and bounded", () =>
 
   const long = extractCustomColumns({ note: "x".repeat(5000) });
   assert.equal(long.note.length, 1000);
+
+  // The column chosen as the phone-number source is not duplicated into data.
+  assert.deepEqual(
+    extractCustomColumns(
+      { phone: "+97312345678", phone_number: "+97312345678", order_id: "A-1042" },
+      ["phone"]
+    ),
+    { order_id: "A-1042" }
+  );
 });
 
 test("templateVariableIndexes returns unique indexes in order", () => {

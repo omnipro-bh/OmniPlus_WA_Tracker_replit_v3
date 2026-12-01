@@ -14,7 +14,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Send as SendIcon, Loader2, Smile, Info } from "lucide-react";
 import type { Channel, Template, WaiaTemplate } from "@shared/schema";
-import { templateVariableIndexes } from "@shared/waia-mapping";
+import { templateVariableIndexes, normalizeTemplateMapping } from "@shared/waia-mapping";
 import { Link } from "wouter";
 import { WhatsAppPreview } from "@/components/whatsapp-preview";
 import data from "@emoji-mart/data";
@@ -26,6 +26,9 @@ type Phonebook = {
   name: string;
   description: string | null;
   createdAt: string;
+  /** Template + variable mapping chosen during CSV import, if any. */
+  defaultTemplateId: number | null;
+  defaultTemplateMapping: Record<string, unknown> | null;
 };
 
 // Dropdown sentinel: selecting it switches the variable to a typed static value.
@@ -283,6 +286,7 @@ export default function Send() {
     Record<string, { source: "column" | "static"; value: string }>
   >({});
   const waiaVariables = templateVariableIndexes(selectedWaiaTemplate?.body);
+  const waiaVariableKey = waiaVariables.join(",");
   const isWaiaBulkMapping =
     isWaia && sendMode === "bulk" && bulkStrategy === "single_message" && waiaVariables.length > 0;
   const { data: waiaColumnData } = useQuery<{
@@ -295,6 +299,12 @@ export default function Send() {
   });
   const waiaColumns = waiaColumnData?.columns ?? [];
 
+  // The mapping is saved with the CSV import, so selecting that phonebook and
+  // the same template pre-fills the dropdowns. Any later edit is kept: the
+  // prefill only runs when the phonebook/template pair changes.
+  const [waiaPrefilledFromImport, setWaiaPrefilledFromImport] = useState(false);
+  const waiaPrefillKeyRef = useRef("");
+
   const isWaiaVariableFilled = (index: number) => {
     const entry = waiaVariableMapping[String(index)];
     if (!entry) return false;
@@ -306,6 +316,7 @@ export default function Send() {
     source: "column" | "static",
     value: string = ""
   ) => {
+    setWaiaPrefilledFromImport(false);
     setWaiaVariableMapping((prev) => ({ ...prev, [String(index)]: { source, value } }));
   };
 
@@ -321,8 +332,37 @@ export default function Send() {
   };
 
   useEffect(() => {
-    setWaiaVariableMapping({});
-  }, [waiaTemplateId, phonebookId]);
+    if (!isWaiaBulkMapping || !phonebookId || !waiaTemplateId) {
+      // Keep the ref in sync so re-entering the same pair re-evaluates.
+      if (!isWaiaBulkMapping) waiaPrefillKeyRef.current = "";
+      return;
+    }
+
+    const key = `${phonebookId}:${waiaTemplateId}`;
+    if (waiaPrefillKeyRef.current === key) return;
+    waiaPrefillKeyRef.current = key;
+
+    const phonebook = phonebooks.find((pb) => pb.id === parseInt(phonebookId, 10));
+    const matchesDefault =
+      !!phonebook?.defaultTemplateId &&
+      phonebook.defaultTemplateId === parseInt(waiaTemplateId, 10) &&
+      !!phonebook.defaultTemplateMapping;
+
+    if (!matchesDefault) {
+      setWaiaPrefilledFromImport(false);
+      setWaiaVariableMapping({});
+      return;
+    }
+
+    const saved = normalizeTemplateMapping(phonebook!.defaultTemplateMapping);
+    const prefilled: Record<string, { source: "column" | "static"; value: string }> = {};
+    for (const index of waiaVariables) {
+      const entry = saved[String(index)];
+      if (entry) prefilled[String(index)] = { source: entry.type, value: entry.value };
+    }
+    setWaiaVariableMapping(prefilled);
+    setWaiaPrefilledFromImport(Object.keys(prefilled).length > 0);
+  }, [isWaiaBulkMapping, phonebookId, waiaTemplateId, waiaVariableKey, phonebooks]);
 
   // A template is scoped to one channel, so clear the selection whenever the
   // channel changes — otherwise a template from the previous channel could be
@@ -686,6 +726,11 @@ export default function Send() {
                         <p className="text-xs text-muted-foreground">
                           Fill each variable from a phonebook column, or choose “Custom value” to type the same value for every contact.
                         </p>
+                        {waiaPrefilledFromImport && (
+                          <p className="text-xs text-success" data-testid="text-waia-prefilled">
+                            Pre-filled from this phonebook’s CSV import. You can change any variable for this send.
+                          </p>
+                        )}
                       </div>
 
                       {!phonebookId ? (

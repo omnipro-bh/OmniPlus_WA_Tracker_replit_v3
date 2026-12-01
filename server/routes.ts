@@ -4710,7 +4710,7 @@ export function registerRoutes(app: Express) {
   app.post("/api/phonebooks/:id/import-csv", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const phonebookId = parseInt(req.params.id);
-      const { csvData } = req.body;
+      const { csvData, phoneColumn, templateId, templateMapping } = req.body;
 
       if (!csvData || typeof csvData !== 'string') {
         return res.status(400).json({ error: "CSV data is required" });
@@ -4737,13 +4737,68 @@ export function registerRoutes(app: Express) {
       const validContacts: any[] = [];
       const invalidRows: { row: number; errors: string[] }[] = [];
 
-      // Header row as parsed (already normalized by transformHeader). Any header
-      // that is not a known contact column is kept per row for template mapping.
-      const headerFields: string[] = Array.isArray((parsed as any).meta?.fields)
+      // Header row as parsed (already normalized by transformHeader). The
+      // phone-number column is chosen in the import dialog; every other
+      // non-standard header is kept per row for template mapping.
+      const allHeaderFields: string[] = Array.isArray((parsed as any).meta?.fields)
         ? ((parsed as any).meta.fields as unknown[])
             .map((field) => normalizeColumnName(field))
-            .filter((field) => field && !isStandardCsvColumn(field))
+            .filter(Boolean)
         : [];
+
+      const selectedPhoneColumn = normalizeColumnName(phoneColumn);
+      if (selectedPhoneColumn && !allHeaderFields.includes(selectedPhoneColumn)) {
+        return res.status(400).json({
+          error: `The phone-number column "${selectedPhoneColumn}" is not part of this CSV.`,
+        });
+      }
+
+      // A template is optional (QR channels don't need one). When one is chosen,
+      // its variables must be fully mapped to this CSV's columns or static values.
+      let defaultTemplate: any = null;
+      let defaultTemplateMapping: Record<string, TemplateMappingEntry> | null = null;
+
+      if (templateId !== undefined && templateId !== null && String(templateId).trim() !== "") {
+        const parsedTemplateId = parseInt(String(templateId), 10);
+        if (!Number.isFinite(parsedTemplateId)) {
+          return res.status(400).json({ error: "Invalid template." });
+        }
+
+        defaultTemplate = await storage.getWaiaTemplate(parsedTemplateId);
+        if (!defaultTemplate || defaultTemplate.userId !== req.userId!) {
+          return res.status(404).json({ error: "Template not found" });
+        }
+
+        const variables = templateVariableIndexes(defaultTemplate.body);
+        const mapping = normalizeTemplateMapping(templateMapping);
+
+        const unmapped = variables.filter((index) => !mapping[String(index)]);
+        if (unmapped.length > 0) {
+          return res.status(400).json({
+            error: `Map every template variable to a CSV column or a custom value. Missing: ${unmapped
+              .map((index) => `{{${index}}}`)
+              .join(", ")}.`,
+          });
+        }
+
+        const unknownColumn = variables
+          .map((index) => mapping[String(index)])
+          .find(
+            (entry) =>
+              entry.type === "column" && !allHeaderFields.includes(normalizeColumnName(entry.value))
+          );
+        if (unknownColumn) {
+          return res.status(400).json({
+            error: `Column "${unknownColumn.value}" is not part of this CSV. Choose a different column or a custom value.`,
+          });
+        }
+
+        defaultTemplateMapping = mapping;
+      }
+
+      const headerFields: string[] = allHeaderFields.filter(
+        (field) => !isStandardCsvColumn(field)
+      );
 
       // Process each row
       parsed.data.forEach((row: any, index: number) => {
@@ -4751,20 +4806,28 @@ export function registerRoutes(app: Express) {
         const errors: string[] = [];
 
         // Validate required fields
-        if (!row.phone_number || typeof row.phone_number !== 'string' || row.phone_number.trim() === '') {
-          errors.push("Phone number is required");
+        const phoneKey = selectedPhoneColumn || "phone_number";
+        const phoneValue = row[phoneKey];
+        if (!phoneValue || typeof phoneValue !== 'string' || phoneValue.trim() === '') {
+          errors.push(
+            selectedPhoneColumn && selectedPhoneColumn !== "phone_number"
+              ? `Phone number is required (column "${selectedPhoneColumn}")`
+              : "Phone number is required"
+          );
         } else {
-          const phone = row.phone_number.trim();
+          const phone = phoneValue.trim();
           // Validate phone length (minimum 8 digits)
           if (phone.length < 8) {
             errors.push("Phone number is too short");
           }
           // Update the row with trimmed phone
-          row.phone_number = phone;
+          row[phoneKey] = phone;
         }
 
+        const phoneForRow = String(row[phoneKey] ?? "").trim();
+
         // Name is optional but recommended
-        const name = row.name?.trim() || row.phone_number?.trim() || 'Unknown';
+        const name = row.name?.trim() || phoneForRow || 'Unknown';
 
         // Body is optional - use empty string if not provided
         const body = row.body?.trim() || '';
@@ -4782,10 +4845,10 @@ export function registerRoutes(app: Express) {
 
           validContacts.push({
             phonebookId,
-            phone: row.phone_number.trim(),
+            phone: phoneForRow,
             name,
             email: row.email?.trim() || null,
-            data: extractCustomColumns(row),
+            data: extractCustomColumns(row, selectedPhoneColumn ? [selectedPhoneColumn] : []),
             header: row.header?.trim() || null,
             body,
             footer: row.footer?.trim() || null,
@@ -4845,8 +4908,17 @@ export function registerRoutes(app: Express) {
       for (const column of headerFields) {
         if (!mergedColumns.includes(column)) mergedColumns.push(column);
       }
+
+      const phonebookUpdates: Record<string, unknown> = {};
       if (mergedColumns.length !== storedColumns.length) {
-        await storage.updatePhonebook(phonebookId, { csvColumns: mergedColumns });
+        phonebookUpdates.csvColumns = mergedColumns;
+      }
+      if (defaultTemplate) {
+        phonebookUpdates.defaultTemplateId = defaultTemplate.id;
+        phonebookUpdates.defaultTemplateMapping = defaultTemplateMapping ?? {};
+      }
+      if (Object.keys(phonebookUpdates).length > 0) {
+        await storage.updatePhonebook(phonebookId, phonebookUpdates);
       }
 
       res.json({

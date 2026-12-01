@@ -890,6 +890,10 @@ export const phonebooks = pgTable("phonebooks", {
   // Extra CSV header names seen when contacts were imported, e.g. ["order_id"].
   // Used to offer template-variable mapping columns in the Send page.
   csvColumns: jsonb("csv_columns").notNull().default([]),
+  // Template + variable mapping chosen during CSV import, so the Send page can
+  // pre-fill the mapping for this phonebook (users can still override it).
+  defaultTemplateId: integer("default_template_id"),
+  defaultTemplateMapping: jsonb("default_template_mapping"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
