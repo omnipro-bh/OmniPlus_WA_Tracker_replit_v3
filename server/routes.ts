@@ -34,6 +34,17 @@ import {
   planAllowsProvider,
   channelTypeUpgradeMessage,
 } from "@shared/channel-types";
+import {
+  MAPPABLE_STANDARD_COLUMNS,
+  buildMappedParams,
+  collectMappableColumns,
+  extractCustomColumns,
+  isStandardCsvColumn,
+  normalizeColumnName,
+  normalizeTemplateMapping,
+  resolveContactColumn,
+  templateVariableIndexes,
+} from "@shared/waia-mapping";
 import { requireFeature, featureEnabled } from "./features";
 import { isSubscriptionExempt } from "./demo-account";
 import { UPLOADS_ROOT, resolveUploadPath } from "./uploads";
@@ -3847,6 +3858,31 @@ export function registerRoutes(app: Express) {
     }
   });
 
+  // Columns available as Meta template-variable sources for this phonebook
+  app.get("/api/phonebooks/:id/columns", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const effectiveUserId = getEffectiveUserId(req);
+      const phonebookId = parseInt(req.params.id);
+
+      const phonebook = await storage.getPhonebook(phonebookId);
+      if (!phonebook || phonebook.userId !== effectiveUserId) {
+        return res.status(404).json({ error: "Phonebook not found" });
+      }
+
+      const contacts = await storage.getContactsForPhonebook(phonebookId);
+      const columns = collectMappableColumns(phonebook.csvColumns, contacts);
+
+      res.json({
+        columns,
+        contacts: contacts.length,
+        hasCustomColumns: columns.length > MAPPABLE_STANDARD_COLUMNS.length,
+      });
+    } catch (error: any) {
+      console.error("Get phonebook columns error:", error);
+      res.status(500).json({ error: "Failed to fetch phonebook columns" });
+    }
+  });
+
   // Create phonebook
   app.post("/api/phonebooks", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
@@ -4355,7 +4391,7 @@ export function registerRoutes(app: Express) {
     try {
       const effectiveUserId = getEffectiveUserId(req);
       const phonebookId = parseInt(req.params.id);
-      const { channelId, header, body, footer, buttons, messageType, mediaUrl, templateId, templateParams } = req.body;
+      const { channelId, header, body, footer, buttons, messageType, mediaUrl, templateId, templateParams, templateMapping } = req.body;
 
       console.log(`[Send Uniform] Received buttons from frontend:`, JSON.stringify(buttons && Array.isArray(buttons) ? buttons.slice(0, 1) : buttons, null, 2));
       
@@ -4375,10 +4411,19 @@ export function registerRoutes(app: Express) {
         return res.status(403).json({ error: "Channel not found or access denied" });
       }
 
+      // Contacts are needed for the WAIA column validation as well as for message
+      // creation, so load them once up front.
+      const contacts = await storage.getContactsForPhonebook(phonebookId);
+      if (contacts.length === 0) {
+        return res.status(400).json({ error: "Phonebook has no contacts" });
+      }
+
       // Coexistence channels send an approved Meta template instead of free text.
       const isWaiaChannel = channel.provider === "waia";
       let waiaTemplate: any = null;
       let waiaParams: string[] = [];
+      let waiaVariables: number[] = [];
+      let waiaMapping: Record<string, string> | null = null;
       let waiaDailyLimit: number | "unlimited" | "unknown" = "unknown";
 
       if (isWaiaChannel) {
@@ -4397,12 +4442,52 @@ export function registerRoutes(app: Express) {
           return res.status(400).json({ error: "This template is not approved yet. Check its status on the Meta Templates page." });
         }
 
-        waiaParams = Array.isArray(templateParams) ? templateParams.map(String) : [];
-        const requiredVars = (template.body.match(/\{\{\d+\}\}/g) || []).length;
-        if (requiredVars > 0 && waiaParams.length < requiredVars) {
-          return res.status(400).json({
-            error: `This template has ${requiredVars} variable(s); provide a value for each.`,
-          });
+        waiaVariables = templateVariableIndexes(template.body);
+        const submittedMapping = normalizeTemplateMapping(templateMapping);
+
+        if (waiaVariables.length > 0) {
+          if (Object.keys(submittedMapping).length > 0) {
+            // Bulk mapping: every variable needs a phonebook column, and the
+            // columns must actually exist on this phonebook.
+            const unmapped = waiaVariables.filter((index) => !submittedMapping[String(index)]);
+            if (unmapped.length > 0) {
+              return res.status(400).json({
+                error: `Map a phonebook column to each template variable. Missing: ${unmapped
+                  .map((index) => `{{${index}}}`)
+                  .join(", ")}.`,
+              });
+            }
+
+            const availableColumns = collectMappableColumns(phonebook.csvColumns, contacts);
+            const unknownColumn = waiaVariables
+              .map((index) => submittedMapping[String(index)])
+              .find((column) => !availableColumns.includes(column));
+            if (unknownColumn) {
+              return res.status(400).json({
+                error: `Column "${unknownColumn}" is not part of this phonebook. Re-import the CSV with that column or choose another one.`,
+              });
+            }
+
+            // A column that is empty for every contact means the mapping is wrong,
+            // not that the campaign is partially empty: fail fast.
+            const emptyColumn = waiaVariables
+              .map((index) => submittedMapping[String(index)])
+              .find((column) => contacts.every((contact) => !resolveContactColumn(contact, column)));
+            if (emptyColumn) {
+              return res.status(400).json({
+                error: `No contact in this phonebook has a value for "${emptyColumn}". Check the CSV column or map the variable to another one.`,
+              });
+            }
+
+            waiaMapping = submittedMapping;
+          } else {
+            waiaParams = Array.isArray(templateParams) ? templateParams.map(String) : [];
+            if (waiaParams.length < waiaVariables.length) {
+              return res.status(400).json({
+                error: `This template has ${waiaVariables.length} variable(s); map them to phonebook columns or provide a value for each.`,
+              });
+            }
+          }
         }
 
         // Refuse to start a campaign Meta would hold: `blocked` means the number
@@ -4453,12 +4538,6 @@ export function registerRoutes(app: Express) {
         });
       }
 
-      // Get all contacts
-      const contacts = await storage.getContactsForPhonebook(phonebookId);
-      if (contacts.length === 0) {
-        return res.status(400).json({ error: "Phonebook has no contacts" });
-      }
-
       // A number on a 250/day tier cannot start more than that many
       // conversations in a day; fail fast instead of burning the batch.
       if (isWaiaChannel && typeof waiaDailyLimit === "number" && contacts.length > waiaDailyLimit) {
@@ -4482,6 +4561,31 @@ export function registerRoutes(app: Express) {
         }
       }
 
+      // Resolve each contact's template parameters once. Contacts missing a
+      // mapped value become FAILED rows with a clear reason; Meta never receives
+      // an empty parameter.
+      const waiaPerContact = new Map<number, { params: string[]; error: string | null }>();
+      if (isWaiaChannel) {
+        for (const contact of contacts) {
+          if (waiaMapping) {
+            const { params, missing } = buildMappedParams(waiaVariables, waiaMapping, contact);
+            waiaPerContact.set(contact.id, {
+              params,
+              error:
+                missing.length > 0
+                  ? `No value for ${missing
+                      .map((entry) => `"${entry.column}" ({{${entry.index}}})`)
+                      .join(", ")} in this contact.`
+                  : null,
+            });
+          } else {
+            waiaPerContact.set(contact.id, { params: waiaParams, error: null });
+          }
+        }
+      }
+      const waiaFailedCount = Array.from(waiaPerContact.values()).filter((entry) => entry.error).length;
+      const queuedCount = isWaiaChannel ? contacts.length - waiaFailedCount : contacts.length;
+
       // Create job
       const job = await storage.createJob({
         userId: effectiveUserId,
@@ -4489,13 +4593,14 @@ export function registerRoutes(app: Express) {
         type: "BULK",
         status: "PENDING",
         total: contacts.length,
-        queued: contacts.length,
+        queued: queuedCount,
         pending: 0,
         sent: 0,
         delivered: 0,
         read: 0,
-        failed: 0,
+        failed: waiaFailedCount,
         replied: 0,
+        waiaTemplateMapping: isWaiaChannel ? waiaMapping : null,
       });
 
       // Create messages for each contact with the same message content
@@ -4511,11 +4616,12 @@ export function registerRoutes(app: Express) {
                 header: null,
                 footer: null,
                 buttons: [],
-                status: "QUEUED",
+                status: waiaPerContact.get(contact.id)?.error ? "FAILED" : "QUEUED",
                 messageType: "template",
                 mediaUrl: null,
                 waiaTemplateId: waiaTemplate.id,
-                waiaTemplateParams: waiaParams,
+                waiaTemplateParams: waiaPerContact.get(contact.id)?.params ?? waiaParams,
+                error: waiaPerContact.get(contact.id)?.error ?? null,
               }
             : {
                 jobId: job.id,
@@ -4574,6 +4680,14 @@ export function registerRoutes(app: Express) {
       const validContacts: any[] = [];
       const invalidRows: { row: number; errors: string[] }[] = [];
 
+      // Header row as parsed (already normalized by transformHeader). Any header
+      // that is not a known contact column is kept per row for template mapping.
+      const headerFields: string[] = Array.isArray((parsed as any).meta?.fields)
+        ? ((parsed as any).meta.fields as unknown[])
+            .map((field) => normalizeColumnName(field))
+            .filter((field) => field && !isStandardCsvColumn(field))
+        : [];
+
       // Process each row
       parsed.data.forEach((row: any, index: number) => {
         const rowNumber = index + 2; // +2 because index is 0-based and we skip header
@@ -4614,6 +4728,7 @@ export function registerRoutes(app: Express) {
             phone: row.phone_number.trim(),
             name,
             email: row.email?.trim() || null,
+            data: extractCustomColumns(row),
             header: row.header?.trim() || null,
             body,
             footer: row.footer?.trim() || null,
@@ -4664,6 +4779,19 @@ export function registerRoutes(app: Express) {
       const insertedCount = await storage.createContactsBatch(contactsToImport);
       console.log(`[CSV Import] Batch insert completed: ${insertedCount} contacts inserted`);
 
+      // Remember the extra header names on the phonebook so the Send page can
+      // offer them as template-variable sources, even after a re-import.
+      const storedColumns = Array.isArray(phonebook.csvColumns)
+        ? (phonebook.csvColumns as unknown[]).map((column) => normalizeColumnName(column))
+        : [];
+      const mergedColumns = [...storedColumns];
+      for (const column of headerFields) {
+        if (!mergedColumns.includes(column)) mergedColumns.push(column);
+      }
+      if (mergedColumns.length !== storedColumns.length) {
+        await storage.updatePhonebook(phonebookId, { csvColumns: mergedColumns });
+      }
+
       res.json({
         success: true,
         summary: {
@@ -4673,6 +4801,7 @@ export function registerRoutes(app: Express) {
           inserted: insertedCount,
           skipped: contactsSkipped,
         },
+        columns: [...MAPPABLE_STANDARD_COLUMNS, ...mergedColumns],
         limitWarning,
         invalidRows: invalidRows.length > 0 ? invalidRows : undefined,
       });

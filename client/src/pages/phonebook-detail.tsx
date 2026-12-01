@@ -100,6 +100,7 @@ export default function PhonebookDetailPage() {
     inserted: number;
     skipped?: number;
     invalidRows?: { row: number; errors: string[] }[];
+    columns?: string[];
   } | null>(null);
   const [csvLimitWarning, setCsvLimitWarning] = useState<string | null>(null);
   
@@ -204,7 +205,7 @@ export default function PhonebookDetailPage() {
     },
     onSuccess: (data: any) => {
       queryClient.invalidateQueries({ queryKey: ["/api/phonebooks", phonebookId] });
-      setCsvImportResults(data.summary);
+      setCsvImportResults({ ...data.summary, columns: data.columns });
       setCsvLimitWarning(data.limitWarning || null);
       setCsvFile(null);
       
@@ -1097,6 +1098,10 @@ export default function PhonebookDetailPage() {
                   <li><strong>header</strong>, <strong>body</strong>, <strong>footer</strong> (optional): Message parts</li>
                   <li><strong>button1_text</strong>, <strong>button2_text</strong>, <strong>button3_text</strong> (optional): Button labels</li>
                   <li><strong>button1_id</strong>, <strong>button2_id</strong>, <strong>button3_id</strong> (optional): Button IDs (auto-generated if empty)</li>
+                  <li>
+                    <strong>Any other column</strong> (optional): kept per contact, e.g. <strong>order_id</strong>, and
+                    offered as a source when mapping Meta template variables
+                  </li>
                 </ul>
               </div>
 
@@ -1138,6 +1143,19 @@ export default function PhonebookDetailPage() {
                       </div>
                     )}
                   </div>
+
+                  {csvImportResults.columns && csvImportResults.columns.length > 0 && (
+                    <div className="p-3 bg-muted/30 rounded text-xs" data-testid="csv-import-columns">
+                      <p className="font-medium mb-1">Columns available for template mapping:</p>
+                      <div className="flex flex-wrap gap-1">
+                        {csvImportResults.columns.map((column) => (
+                          <span key={column} className="rounded border bg-background px-2 py-0.5">
+                            {column}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Invalid Rows Details */}
                   {csvImportResults.invalidRows && csvImportResults.invalidRows.length > 0 && (

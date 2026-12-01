@@ -471,6 +471,9 @@ export const jobs = pgTable("jobs", {
   read: integer("read").notNull().default(0),
   failed: integer("failed").notNull().default(0),
   replied: integer("replied").notNull().default(0),
+  // Coexistence bulk sends: the CSV-column mapping used to fill the template
+  // variables, e.g. {"1": "name", "2": "order_id"}. NULL for other jobs.
+  waiaTemplateMapping: jsonb("waia_template_mapping"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -884,6 +887,9 @@ export const phonebooks = pgTable("phonebooks", {
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   name: varchar("name", { length: 255 }).notNull(),
   description: text("description"),
+  // Extra CSV header names seen when contacts were imported, e.g. ["order_id"].
+  // Used to offer template-variable mapping columns in the Send page.
+  csvColumns: jsonb("csv_columns").notNull().default([]),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -905,6 +911,9 @@ export const phonebookContacts = pgTable("phonebook_contacts", {
   phone: varchar("phone", { length: 50 }).notNull(),
   name: varchar("name", { length: 255 }).notNull(),
   email: varchar("email", { length: 255 }),
+  // Extra CSV columns for this row, e.g. {"order_id": "A-1042", "city": "Manama"}.
+  // Standard columns (phone_number/name/email/message parts) are not duplicated here.
+  data: jsonb("data").notNull().default({}),
   
   // Message Configuration (supports 5 types)
   messageType: varchar("message_type", { length: 50 }).notNull().default("text_buttons"), // text_buttons, image, image_buttons, video_buttons, document

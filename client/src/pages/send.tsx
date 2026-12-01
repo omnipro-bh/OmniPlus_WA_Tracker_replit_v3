@@ -14,6 +14,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Send as SendIcon, Loader2, Smile, Info } from "lucide-react";
 import type { Channel, Template, WaiaTemplate } from "@shared/schema";
+import { templateVariableIndexes } from "@shared/waia-mapping";
 import { Link } from "wouter";
 import { WhatsAppPreview } from "@/components/whatsapp-preview";
 import data from "@emoji-mart/data";
@@ -128,14 +129,23 @@ export default function Send() {
         if (bulkStrategy === "single_message") {
           if (isWaia) {
             // Coexistence: one approved Meta template for the whole phonebook.
-            const params = waiaTemplateParams
-              .split("\n")
-              .map((s) => s.trim())
-              .filter(Boolean);
+            if (waiaVariables.length > 0) {
+              const unmapped = waiaVariables.filter((index) => !waiaColumnMapping[String(index)]);
+              if (unmapped.length > 0) {
+                throw new Error(
+                  `Map a phonebook column to ${unmapped.map((index) => `{{${index}}}`).join(", ")} before sending.`
+                );
+              }
+              return await apiRequest("POST", `/api/phonebooks/${phonebookId}/send-uniform`, {
+                channelId: parseInt(data.channelId),
+                templateId: parseInt(waiaTemplateId),
+                templateMapping: waiaColumnMapping,
+              });
+            }
             return await apiRequest("POST", `/api/phonebooks/${phonebookId}/send-uniform`, {
               channelId: parseInt(data.channelId),
               templateId: parseInt(waiaTemplateId),
-              templateParams: params,
+              templateParams: [],
             });
           }
           return await apiRequest("POST", `/api/phonebooks/${phonebookId}/send-uniform`, {
@@ -262,6 +272,26 @@ export default function Send() {
     (t) => t.status === "APPROVED" && t.channelId === parseInt(formData.channelId || "0")
   );
   const selectedWaiaTemplate = waiaTemplates.find((t) => t.id === parseInt(waiaTemplateId || "0"));
+
+  // Bulk Coexistence sends fill the template variables from CSV columns stored
+  // on the phonebook's contacts (e.g. {{1}} → "name", {{2}} → "order_id").
+  const [waiaColumnMapping, setWaiaColumnMapping] = useState<Record<string, string>>({});
+  const waiaVariables = templateVariableIndexes(selectedWaiaTemplate?.body);
+  const isWaiaBulkMapping =
+    isWaia && sendMode === "bulk" && bulkStrategy === "single_message" && waiaVariables.length > 0;
+  const { data: waiaColumnData } = useQuery<{
+    columns: string[];
+    contacts: number;
+    hasCustomColumns: boolean;
+  }>({
+    queryKey: [`/api/phonebooks/${phonebookId}/columns`],
+    enabled: !!user && isWaiaBulkMapping && !!phonebookId,
+  });
+  const waiaColumns = waiaColumnData?.columns ?? [];
+
+  useEffect(() => {
+    setWaiaColumnMapping({});
+  }, [waiaTemplateId, phonebookId]);
 
   // A template is scoped to one channel, so clear the selection whenever the
   // channel changes — otherwise a template from the previous channel could be
@@ -617,17 +647,65 @@ export default function Send() {
                     </p>
                   )}
                 </div>
-                {selectedWaiaTemplate && (selectedWaiaTemplate.body.match(/\{\{\d+\}\}/g) || []).length > 0 && (
-                  <div className="space-y-2">
-                    <Label htmlFor="waia-params">Variable values (one per line, in order)</Label>
-                    <Textarea
-                      id="waia-params"
-                      placeholder={"Value for {{1}}\nValue for {{2}}"}
-                      value={waiaTemplateParams}
-                      onChange={(e) => setWaiaTemplateParams(e.target.value)}
-                      data-testid="input-waia-params"
-                    />
-                  </div>
+                {selectedWaiaTemplate && waiaVariables.length > 0 && (
+                  isWaiaBulkMapping ? (
+                    <div className="space-y-3" data-testid="waia-variable-mapping">
+                      <div>
+                        <Label>Template variables</Label>
+                        <p className="text-xs text-muted-foreground">
+                          Choose the phonebook column that fills each variable. Every contact gets its own value.
+                        </p>
+                      </div>
+
+                      {!phonebookId ? (
+                        <p className="text-xs text-warning">Select a phonebook to load its columns.</p>
+                      ) : !waiaColumnData ? (
+                        <p className="text-xs text-muted-foreground">Loading phonebook columns…</p>
+                      ) : (
+                        <div className="space-y-2">
+                          {waiaVariables.map((index) => (
+                            <div key={index} className="flex items-center gap-3">
+                              <code className="w-14 shrink-0 rounded bg-muted px-2 py-1 text-center text-sm">
+                                {`{{${index}}}`}
+                              </code>
+                              <Select
+                                value={waiaColumnMapping[String(index)] ?? ""}
+                                onValueChange={(value) =>
+                                  setWaiaColumnMapping((prev) => ({ ...prev, [String(index)]: value }))
+                                }
+                              >
+                                <SelectTrigger className="flex-1" data-testid={`select-waia-map-${index}`}>
+                                  <SelectValue placeholder="Choose a column" />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {waiaColumns.map((column) => (
+                                    <SelectItem key={column} value={column}>
+                                      {column}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <p className="text-xs text-muted-foreground">
+                        Contacts with an empty value for a mapped column are marked failed; the rest are sent.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <Label htmlFor="waia-params">Variable values (one per line, in order)</Label>
+                      <Textarea
+                        id="waia-params"
+                        placeholder={"Value for {{1}}\nValue for {{2}}"}
+                        value={waiaTemplateParams}
+                        onChange={(e) => setWaiaTemplateParams(e.target.value)}
+                        data-testid="input-waia-params"
+                      />
+                    </div>
+                  )
                 )}
               </div>
             )}
@@ -908,6 +986,7 @@ export default function Send() {
                 (sendMode === "bulk" && !phonebookId) ||
                 (sendMode === "bulk" && bulkStrategy === "single_message" && !isWaia && !formData.body) ||
                 (isWaia && !waiaTemplateId) ||
+                (isWaiaBulkMapping && waiaVariables.some((index) => !waiaColumnMapping[String(index)])) ||
                 sendMutation.isPending
               }
               data-testid="button-send-message"
