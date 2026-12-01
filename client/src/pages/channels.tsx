@@ -675,7 +675,7 @@ export default function Channels() {
                         </div>
                         {channel.waiaStatus && (
                           <div className="flex justify-between">
-                            <span className="text-muted-foreground">Status:</span>
+                            <span className="text-muted-foreground">Channel Status:</span>
                             <span className="font-mono" data-testid="text-waia-status">{channel.waiaStatus}</span>
                           </div>
                         )}
