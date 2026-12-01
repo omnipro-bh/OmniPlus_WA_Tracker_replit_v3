@@ -171,6 +171,14 @@ export function WaiaMetaStatus({
               {health.canSend}
             </Badge>
           </Row>
+          {health.canSend === "limited" && (
+            <p
+              className="text-[11px] text-muted-foreground"
+              data-testid={`text-can-send-delay-${channelId}`}
+            >
+              This status may be delayed. If messages are being sent normally, you can ignore it.
+            </p>
+          )}
           {health.payment.status === "missing" && (
             <p className="text-error" data-testid={`text-payment-missing-${channelId}`}>
               Meta payment method missing — send failures are likely until it is added.
