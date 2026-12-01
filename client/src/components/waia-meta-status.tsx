@@ -1,9 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ExternalLink, RefreshCw } from "lucide-react";
+import { ExternalLink, RefreshCcw, RefreshCw } from "lucide-react";
 import type { ReactNode } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiRequest } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
 import type { WaiaHealthTone, WaiaMetaHealth } from "@shared/waia-health";
 
 interface HealthResponse {
@@ -61,6 +62,7 @@ export function WaiaMetaStatus({
   connectionId?: string | null;
 }) {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const queryKey = [`/api/channels/${channelId}/health`];
 
   const { data, isLoading, isError, error } = useQuery<HealthResponse>({
@@ -78,6 +80,29 @@ export function WaiaMetaStatus({
     },
   });
 
+  // Asks Meta to re-read the number's sending status instead of showing the
+  // cached read. Meta allows one forced read every 10 minutes.
+  const forceSyncMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", `/api/channels/${channelId}/refresh-waia-health`);
+      return await res.json();
+    },
+    onSuccess: () => {
+      toast({
+        title: "Status sync requested",
+        description: "Please wait up to 10 minutes for Meta to update.",
+      });
+      queryClient.invalidateQueries({ queryKey });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "Could not request a status sync",
+        description: err?.message || "Please try again later.",
+      });
+    },
+  });
+
   const health = data?.health;
   const links = health?.links ?? DEFAULT_META_LINKS;
   const errorMessage =
@@ -87,17 +112,30 @@ export function WaiaMetaStatus({
     <div className="space-y-2 pt-2 border-t" data-testid={`waia-meta-status-${channelId}`}>
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-xs font-semibold text-muted-foreground uppercase">Meta Status</h4>
-        <Button
-          variant="ghost"
-          size="sm"
-          className="h-7 px-2 text-xs"
-          onClick={() => refreshMutation.mutate()}
-          disabled={!connectionId || refreshMutation.isPending}
-          data-testid={`button-refresh-meta-${channelId}`}
-        >
-          <RefreshCw className={`h-3 w-3 mr-1 ${refreshMutation.isPending ? "animate-spin" : ""}`} />
-          Refresh Status
-        </Button>
+        <div className="flex flex-wrap items-center justify-end gap-1">
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            onClick={() => refreshMutation.mutate()}
+            disabled={!connectionId || refreshMutation.isPending}
+            data-testid={`button-refresh-meta-${channelId}`}
+          >
+            <RefreshCw className={`h-3 w-3 mr-1 ${refreshMutation.isPending ? "animate-spin" : ""}`} />
+            Refresh Status
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            onClick={() => forceSyncMutation.mutate()}
+            disabled={!connectionId || forceSyncMutation.isPending}
+            data-testid={`button-force-sync-health-${channelId}`}
+          >
+            <RefreshCcw className={`h-3 w-3 mr-1 ${forceSyncMutation.isPending ? "animate-spin" : ""}`} />
+            Force Sync Health
+          </Button>
+        </div>
       </div>
 
       {refreshMutation.isError && (

@@ -1700,6 +1700,58 @@ export function registerRoutes(app: Express) {
     }
   });
 
+  // Force Meta to re-read the number's health. Same upstream call the health
+  // endpoint makes with `?refresh=true`, exposed separately so the card can show
+  // a "requested" confirmation. Meta allows one read per number every 10 min.
+  app.post("/api/channels/:id/refresh-waia-health", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const channelId = parseInt(req.params.id);
+      const effectiveUserId = getEffectiveUserId(req);
+
+      const channel = await storage.getChannel(channelId);
+      if (!channel || channel.userId !== effectiveUserId) {
+        return res.status(404).json({ error: "Channel not found" });
+      }
+      if (channel.provider !== "waia") {
+        return res.status(400).json({ error: "Status sync is only available for Coexistence channels." });
+      }
+      if (!channel.waiaConnectionId) {
+        return res.status(400).json({ error: "Channel is not connected yet. Finish the Meta signup first." });
+      }
+
+      const cfg = await waia.getWaiaConfig();
+      if (!cfg.apiKey) {
+        return res.status(500).json({ error: "Connection service is not configured" });
+      }
+
+      try {
+        const result = await waia.refreshSendingStatus(cfg, channel.waiaConnectionId);
+        return res.json({
+          ok: true,
+          refreshed: !!result?.refreshed,
+          nextRefreshAt: result?.nextRefreshAt ?? null,
+        });
+      } catch (err: any) {
+        if (err?.status === 429) {
+          const details = err?.data?.error?.details ?? err?.data?.details ?? {};
+          const retryAfterSeconds = details?.retryAfterSeconds ?? err?.data?.retryAfterSeconds ?? null;
+          return res.status(429).json({
+            error: retryAfterSeconds
+              ? `A status sync was already requested. Try again in ${retryAfterSeconds}s.`
+              : "A status sync was already requested recently. Try again in a few minutes.",
+            code: "RATE_LIMITED",
+            retryAfterSeconds,
+          });
+        }
+        console.error("[WAIA] force health sync failed:", err?.message);
+        return res.status(502).json({ error: waia.friendlyError(err) });
+      }
+    } catch (error: any) {
+      console.error("Force refresh channel health error:", error);
+      res.status(500).json({ error: "Failed to request a status sync" });
+    }
+  });
+
   // ============================================================================
   // WAIA (Meta) TEMPLATES
   // ============================================================================
