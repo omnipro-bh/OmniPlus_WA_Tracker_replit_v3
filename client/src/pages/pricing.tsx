@@ -12,6 +12,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Check, Upload, MessageSquare, Calendar, FileText, Gift } from "lucide-react";
 import type { Plan } from "@shared/schema";
+import { channelTypesSummary } from "@shared/channel-types";
 import PayPalSubscribeButton from "@/components/PayPalSubscribeButton";
 
 // Helper function to get currency symbol
@@ -436,6 +437,12 @@ export default function Pricing() {
                       <Check className="h-5 w-5 text-success flex-shrink-0 mt-0.5" />
                       <span className="text-sm">
                         {plan.channelsLimit === -1 ? "Unlimited" : plan.channelsLimit} WhatsApp Channel{plan.channelsLimit > 1 ? "s" : ""}
+                        <span className="text-muted-foreground" data-testid={`plan-channel-types-${plan.id}`}>
+                          {" — "}
+                          {channelTypesSummary((plan as any).allowedChannelTypes) === "Both"
+                            ? "QR + Coexistence"
+                            : channelTypesSummary((plan as any).allowedChannelTypes)}
+                        </span>
                       </span>
                     </li>
                   )}

@@ -29,6 +29,11 @@ import { verifyWebhookSignature } from "./paypal-webhooks";
 import * as whapi from "./whapi";
 import * as messaging from "./messaging";
 import * as waia from "./waia";
+import {
+  normalizeAllowedChannelTypes,
+  planAllowsProvider,
+  channelTypeUpgradeMessage,
+} from "@shared/channel-types";
 import { requireFeature, featureEnabled } from "./features";
 import { isSubscriptionExempt } from "./demo-account";
 import { UPLOADS_ROOT, resolveUploadPath } from "./uploads";
@@ -850,6 +855,7 @@ export function registerRoutes(app: Express) {
         effectivePageAccess,
         channelsUsed,
         channelsLimit,
+        allowedChannelTypes: normalizeAllowedChannelTypes(currentPlan?.allowedChannelTypes),
         messagesSentToday,
         features: {
           coexistence: featureEnabled(user, currentPlan, "coexistence"),
@@ -1397,6 +1403,14 @@ export function registerRoutes(app: Express) {
         return res.status(404).json({ error: "Plan not found" });
       }
 
+      // The plan decides which channel types may be created (QR vs Coexistence).
+      if (!planAllowsProvider(plan, "whapi")) {
+        return res.status(403).json({
+          error: channelTypeUpgradeMessage("whapi"),
+          code: "PLAN_CHANNEL_TYPE_NOT_ALLOWED",
+        });
+      }
+
       const existingChannels = await storage.getChannelsForUser(effectiveUserId);
       if (existingChannels.length >= plan.channelsLimit) {
         return res.status(403).json({ error: "Channel limit reached for your plan" });
@@ -1474,6 +1488,12 @@ export function registerRoutes(app: Express) {
       }
       const plan = await storage.getPlan(subscription.planId);
       const existingChannels = await storage.getChannelsForUser(effectiveUserId);
+      if (plan && !planAllowsProvider(plan, "waia")) {
+        return res.status(403).json({
+          error: channelTypeUpgradeMessage("waia"),
+          code: "PLAN_CHANNEL_TYPE_NOT_ALLOWED",
+        });
+      }
       if (plan && existingChannels.length >= plan.channelsLimit) {
         return res.status(403).json({ error: "Channel limit reached for your plan" });
       }
@@ -10876,6 +10896,7 @@ export function registerRoutes(app: Express) {
         dailyMessagesLimit: original.dailyMessagesLimit,
         bulkMessagesLimit: original.bulkMessagesLimit,
         channelsLimit: original.channelsLimit,
+        allowedChannelTypes: normalizeAllowedChannelTypes(original.allowedChannelTypes),
         chatbotsLimit: original.chatbotsLimit,
         phonebookLimit: original.phonebookLimit,
         maxImageSizeMB: original.maxImageSizeMB,

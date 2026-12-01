@@ -102,6 +102,9 @@ export const plans = pgTable("plans", {
   dailyMessagesLimit: integer("daily_messages_limit").notNull().default(-1),
   bulkMessagesLimit: integer("bulk_messages_limit").notNull().default(-1),
   channelsLimit: integer("channels_limit").notNull().default(1),
+  // Which channel types this plan may create: ["whapi"], ["waia"] or both.
+  // Missing/empty is treated as ["whapi"] (the original transport).
+  allowedChannelTypes: jsonb("allowed_channel_types").notNull().default(["whapi"]),
   chatbotsLimit: integer("chatbots_limit").notNull().default(-1),
   phonebookLimit: integer("phonebook_limit").notNull().default(-1), // Max contacts per phonebook (-1 = unlimited)
   captureSequenceLimit: integer("capture_sequence_limit").notNull().default(-1), // Max capture sequences user can create (-1 = unlimited)

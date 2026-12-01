@@ -20,6 +20,7 @@ import { useForm, useFieldArray } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import type { User, OfflinePayment, Channel, Plan, Coupon, UseCase, HomepageFeature } from "@shared/schema";
 import { insertUseCaseSchema, insertHomepageFeatureSchema } from "@shared/schema";
+import { normalizeAllowedChannelTypes } from "@shared/channel-types";
 import type { z } from "zod";
 
 function AuthSettings() {
@@ -2024,6 +2025,7 @@ export default function Admin() {
     dailyMessagesLimit: "1000",
     bulkMessagesLimit: "5000",
     channelsLimit: "5",
+    allowedChannelTypes: ["whapi"] as ("whapi" | "waia")[],
     chatbotsLimit: "10",
     captureSequenceLimit: "10",
     bookingSchedulerLimit: "10",
@@ -2474,6 +2476,7 @@ export default function Admin() {
       dailyMessagesLimit: "",
       bulkMessagesLimit: "",
       channelsLimit: "",
+      allowedChannelTypes: ["whapi"] as ("whapi" | "waia")[],
       chatbotsLimit: "",
       captureSequenceLimit: "",
       bookingSchedulerLimit: "",
@@ -2584,6 +2587,7 @@ export default function Admin() {
       dailyMessagesLimit: String(plan.dailyMessagesLimit),
       bulkMessagesLimit: String(plan.bulkMessagesLimit),
       channelsLimit: String(plan.channelsLimit),
+      allowedChannelTypes: normalizeAllowedChannelTypes((plan as any).allowedChannelTypes) as ("whapi" | "waia")[],
       chatbotsLimit: String(plan.chatbotsLimit || ""),
       captureSequenceLimit: String((plan as any).captureSequenceLimit || ""),
       bookingSchedulerLimit: String((plan as any).bookingSchedulerLimit || ""),
@@ -2601,6 +2605,17 @@ export default function Admin() {
     });
     setNewFeature("");
     setIsPlanDialogOpen(true);
+  };
+
+  // Keep the stored order canonical (["whapi","waia"]) while editing.
+  const toggleAllowedChannelType = (type: "whapi" | "waia", checked: boolean) => {
+    const next = new Set(planForm.allowedChannelTypes);
+    if (checked) next.add(type);
+    else next.delete(type);
+    setPlanForm({
+      ...planForm,
+      allowedChannelTypes: (["whapi", "waia"] as const).filter((t) => next.has(t)) as ("whapi" | "waia")[],
+    });
   };
 
   const handleSavePlan = () => {
@@ -2629,6 +2644,14 @@ export default function Admin() {
     // Check for invalid numeric values
     if (!planForm.name.trim()) {
       toast({ title: "Validation error", description: "Plan name is required", variant: "destructive" });
+      return;
+    }
+    if (planForm.allowedChannelTypes.length === 0) {
+      toast({
+        title: "Validation error",
+        description: "Select at least one channel type (QR or Coexistence).",
+        variant: "destructive",
+      });
       return;
     }
     // Price is required for PAID plans, optional for REQUEST_QUOTE and BOOK_DEMO
@@ -2757,6 +2780,7 @@ export default function Admin() {
       dailyMessagesLimit,
       bulkMessagesLimit,
       channelsLimit,
+      allowedChannelTypes: planForm.allowedChannelTypes,
       chatbotsLimit,
       phonebookLimit,
       captureSequenceLimit,
@@ -3448,6 +3472,12 @@ export default function Admin() {
                               </div>
                               <div className="text-xs">
                                 <span className="text-muted-foreground">Channels:</span> {plan.channelsLimit}
+                              </div>
+                              <div className="text-xs" data-testid={`plan-types-${plan.id}`}>
+                                <span className="text-muted-foreground">Types:</span>{" "}
+                                {normalizeAllowedChannelTypes((plan as any).allowedChannelTypes)
+                                  .map((t) => (t === "whapi" ? "QR" : "Coexistence"))
+                                  .join(" + ")}
                               </div>
                             </div>
                           </td>
@@ -4394,6 +4424,41 @@ export default function Admin() {
                   )}
                 </div>
 
+                {/* Allowed Channel Types */}
+                <div className="space-y-2">
+                  <Label>Allowed Channel Types *</Label>
+                  <div className="flex flex-col gap-2 rounded-md border p-3">
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id="allow-whapi"
+                        checked={planForm.allowedChannelTypes.includes("whapi")}
+                        onCheckedChange={(checked) => toggleAllowedChannelType("whapi", checked === true)}
+                        data-testid="checkbox-allow-whapi"
+                      />
+                      <Label htmlFor="allow-whapi" className="cursor-pointer">
+                        QR connection (WHAPI)
+                      </Label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id="allow-waia"
+                        checked={planForm.allowedChannelTypes.includes("waia")}
+                        onCheckedChange={(checked) => toggleAllowedChannelType("waia", checked === true)}
+                        data-testid="checkbox-allow-waia"
+                      />
+                      <Label htmlFor="allow-waia" className="cursor-pointer">
+                        WhatsApp Coexistence (Meta signup)
+                      </Label>
+                    </div>
+                    {planForm.allowedChannelTypes.length === 0 && (
+                      <p className="text-xs text-error">Select at least one channel type.</p>
+                    )}
+                    <p className="text-xs text-muted-foreground">
+                      Applies when a channel is created. Existing channels keep working if you change this later.
+                    </p>
+                  </div>
+                </div>
+
                 {/* Workflow (Chatbot) Limit */}
                 <div className="space-y-2">
                   <div className="flex items-center gap-2">
@@ -4859,6 +4924,7 @@ export default function Admin() {
                 (planForm.enableDailyMessages && !planForm.dailyMessagesLimit) ||
                 (planForm.enableBulkMessages && !planForm.bulkMessagesLimit) ||
                 (planForm.enableChannels && !planForm.channelsLimit) ||
+                planForm.allowedChannelTypes.length === 0 ||
                 (planForm.enableWorkflows && !planForm.chatbotsLimit) ||
                 (planForm.enablePhonebooks && !planForm.phonebookLimit) ||
                 createPlanMutation.isPending ||

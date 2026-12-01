@@ -12,6 +12,10 @@ import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Plus, QrCode, Trash2, Radio, Calendar, CheckCircle2, Copy, Check, RefreshCw, LogOut, Smartphone } from "lucide-react";
 import { StatusBadge } from "@/components/status-badge";
 import { WaiaMetaStatus } from "@/components/waia-meta-status";
+import {
+  normalizeAllowedChannelTypes,
+  channelTypeUpgradeMessage,
+} from "@shared/channel-types";
 import { Badge } from "@/components/ui/badge";
 import type { Channel } from "@shared/schema";
 import { Link } from "wouter";
@@ -352,6 +356,16 @@ export default function Channels() {
   const canAddChannel = hasActivePlan && (user?.channelsUsed || 0) < (user?.channelsLimit || 0);
   const coexistenceEnabled = (user as any)?.features?.coexistence === true;
 
+  // The plan decides which channel types may be created. Missing/empty means
+  // QR-only (backwards compatible); existing channels are never affected.
+  const allowedChannelTypes = normalizeAllowedChannelTypes(
+    (user as any)?.allowedChannelTypes ?? (user as any)?.currentPlan?.allowedChannelTypes
+  );
+  const planAllowsWhapi = allowedChannelTypes.includes("whapi");
+  const planAllowsWaia = allowedChannelTypes.includes("waia");
+  const canAddWhapi = canAddChannel && planAllowsWhapi;
+  const canAddWaia = canAddChannel && planAllowsWaia;
+
   return (
     <div className="space-y-6">
       {/* Info Bar */}
@@ -370,28 +384,62 @@ export default function Channels() {
               </div>
             </div>
             <div className="flex flex-col sm:flex-row gap-2">
-              <Button
-                onClick={() => setIsAddDialogOpen(true)}
-                disabled={!canAddChannel}
-                data-testid="button-add-channel"
-              >
-                <Plus className="h-4 w-4 mr-2" />
-                Add Channel
-              </Button>
+              {planAllowsWhapi ? (
+                <Button
+                  onClick={() => setIsAddDialogOpen(true)}
+                  disabled={!canAddChannel}
+                  data-testid="button-add-channel"
+                >
+                  <Plus className="h-4 w-4 mr-2" />
+                  Add Channel
+                </Button>
+              ) : (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex">
+                      <Button disabled data-testid="button-add-channel">
+                        <Plus className="h-4 w-4 mr-2" />
+                        Add Channel
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    <p>{channelTypeUpgradeMessage("whapi")}</p>
+                  </TooltipContent>
+                </Tooltip>
+              )}
               {coexistenceEnabled && (
                 <div className="flex flex-col gap-1">
-                  <Button
-                    variant="outline"
-                    onClick={() => setIsCoexistenceDialogOpen(true)}
-                    disabled={!canAddChannel}
-                    data-testid="button-connect-coexistence"
-                  >
-                    <Smartphone className="h-4 w-4 mr-2" />
-                    Connect WhatsApp (Coexistence)
-                  </Button>
-                  <p className="text-xs text-muted-foreground" data-testid="coexistence-popup-hint">
-                    A secure window will open. Please allow popups for this site if prompted.
-                  </p>
+                  {planAllowsWaia ? (
+                    <Button
+                      variant="outline"
+                      onClick={() => setIsCoexistenceDialogOpen(true)}
+                      disabled={!canAddChannel}
+                      data-testid="button-connect-coexistence"
+                    >
+                      <Smartphone className="h-4 w-4 mr-2" />
+                      Connect WhatsApp (Coexistence)
+                    </Button>
+                  ) : (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="inline-flex">
+                          <Button variant="outline" disabled data-testid="button-connect-coexistence">
+                            <Smartphone className="h-4 w-4 mr-2" />
+                            Connect WhatsApp (Coexistence)
+                          </Button>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>
+                        <p>{channelTypeUpgradeMessage("waia")}</p>
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+                  {planAllowsWaia && (
+                    <p className="text-xs text-muted-foreground" data-testid="coexistence-popup-hint">
+                      A secure window will open. Please allow popups for this site if prompted.
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -428,12 +476,18 @@ export default function Channels() {
             <p className="text-sm text-muted-foreground mt-2">
               Add your first WhatsApp channel to start sending messages
             </p>
-            {canAddChannel && (
+            {canAddWhapi ? (
               <Button className="mt-4" onClick={() => setIsAddDialogOpen(true)} data-testid="button-add-first-channel">
                 <Plus className="h-4 w-4 mr-2" />
                 Add First Channel
               </Button>
-            )}
+            ) : !planAllowsWhapi ? (
+              <p className="text-sm text-muted-foreground mt-4" data-testid="text-channel-type-hint">
+                {coexistenceEnabled && planAllowsWaia
+                  ? "Your plan uses WhatsApp Coexistence — use “Connect WhatsApp (Coexistence)” above to add your first channel."
+                  : channelTypeUpgradeMessage("whapi")}
+              </p>
+            ) : null}
           </CardContent>
         </Card>
       ) : (

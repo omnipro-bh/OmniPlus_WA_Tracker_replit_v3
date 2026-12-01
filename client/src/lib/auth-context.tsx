@@ -7,6 +7,7 @@ type UserWithDetails = User & {
   currentSubscription?: Subscription;
   channelsUsed: number;
   channelsLimit: number;
+  allowedChannelTypes?: string[];
   messagesSentToday: number;
 };
 
