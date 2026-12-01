@@ -21,6 +21,16 @@ const toneClass: Record<WaiaHealthTone, string> = {
   muted: "bg-muted/50 text-muted-foreground border-muted",
 };
 
+// Shown even before the health call resolves (or if it fails): the generic
+// Meta pages always work, and the health response upgrades them with the
+// business/waba ids when available.
+const DEFAULT_META_LINKS = {
+  paymentSettings: "https://business.facebook.com/billing_hub/payment_settings",
+  businessVerification: "https://business.facebook.com/settings/security",
+  templates: "https://business.facebook.com/wa/manage/message-templates/",
+  numbers: "https://business.facebook.com/wa/manage/phone-numbers",
+};
+
 function toneForCanSend(canSend: string): WaiaHealthTone {
   switch (canSend) {
     case "available":
@@ -69,6 +79,7 @@ export function WaiaMetaStatus({
   });
 
   const health = data?.health;
+  const links = health?.links ?? DEFAULT_META_LINKS;
   const errorMessage =
     (error as any)?.message || "Could not load Meta status.";
 
@@ -85,7 +96,7 @@ export function WaiaMetaStatus({
           data-testid={`button-refresh-meta-${channelId}`}
         >
           <RefreshCw className={`h-3 w-3 mr-1 ${refreshMutation.isPending ? "animate-spin" : ""}`} />
-          Refresh
+          Refresh Status
         </Button>
       </div>
 
@@ -173,13 +184,13 @@ export function WaiaMetaStatus({
         </div>
       ) : null}
 
-      {health && (
+      {connectionId && (
         <div className="pt-1">
           <h5 className="text-xs font-semibold text-muted-foreground uppercase mb-1">Shortcuts to Meta</h5>
           <ul className="grid gap-1 text-xs" data-testid={`waia-meta-links-${channelId}`}>
             <li>
               <a
-                href={health.links.paymentSettings}
+                href={links.paymentSettings}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-primary hover:underline"
@@ -191,7 +202,7 @@ export function WaiaMetaStatus({
             </li>
             <li>
               <a
-                href={health.links.businessVerification}
+                href={links.businessVerification}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-primary hover:underline"
@@ -203,7 +214,7 @@ export function WaiaMetaStatus({
             </li>
             <li>
               <a
-                href={health.links.templates}
+                href={links.templates}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-primary hover:underline"
@@ -215,7 +226,7 @@ export function WaiaMetaStatus({
             </li>
             <li>
               <a
-                href={health.links.numbers}
+                href={links.numbers}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1 text-primary hover:underline"
