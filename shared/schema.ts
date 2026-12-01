@@ -498,6 +498,10 @@ export const messages = pgTable("messages", {
   messageType: varchar("message_type", { length: 50 }).default("text_buttons"), // text_buttons, image, image_buttons, video_buttons, document
   mediaUrl: text("media_url"), // WHAPI media ID or URL for image/video/document
   providerMessageId: text("provider_message_id"), // WHAPI message ID from response
+  // Coexistence (Meta template) sends: the approved template row + the positional
+  // {{1}},{{2}} body values. NULL for WHAPI messages.
+  waiaTemplateId: integer("waia_template_id"),
+  waiaTemplateParams: jsonb("waia_template_params").default([]),
   status: messageStatusEnum("status").notNull().default("QUEUED"),
   lastReply: text("last_reply"), // Text content of last reply received
   lastReplyType: lastReplyTypeEnum("last_reply_type"), // Type of reply: text, buttons_reply, list_reply, other

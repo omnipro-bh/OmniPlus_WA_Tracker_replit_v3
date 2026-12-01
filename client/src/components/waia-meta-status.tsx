@@ -188,7 +188,7 @@ export function WaiaMetaStatus({
               <div className="space-y-0.5" data-testid={`text-payment-missing-${channelId}`}>
                 <p className="text-warning">Meta payment method may be missing.</p>
                 <p className="text-[11px] text-muted-foreground">
-                  WAIA's system may take some time to sync Meta's payment updates. If you are sending
+                  The system may take some time to sync Meta's payment updates. If you are sending
                   messages successfully, please ignore this.
                 </p>
               </div>

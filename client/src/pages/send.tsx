@@ -98,8 +98,10 @@ export default function Send() {
 
   const sendMutation = useMutation({
     mutationFn: async (data: any) => {
-      if (isWaia && sendMode === "bulk") {
-        throw new Error("Bulk sending is not supported for Coexistence channels yet. Switch to Single send.");
+      if (isWaia && sendMode === "bulk" && bulkStrategy !== "single_message") {
+        throw new Error(
+          "Coexistence channels send one approved Meta template per contact. Choose “Use One Message for All”."
+        );
       }
 
       // Build buttons array from enhanced button configuration
@@ -124,6 +126,18 @@ export default function Send() {
 
         // For "single_message" strategy, send the same message to all contacts
         if (bulkStrategy === "single_message") {
+          if (isWaia) {
+            // Coexistence: one approved Meta template for the whole phonebook.
+            const params = waiaTemplateParams
+              .split("\n")
+              .map((s) => s.trim())
+              .filter(Boolean);
+            return await apiRequest("POST", `/api/phonebooks/${phonebookId}/send-uniform`, {
+              channelId: parseInt(data.channelId),
+              templateId: parseInt(waiaTemplateId),
+              templateParams: params,
+            });
+          }
           return await apiRequest("POST", `/api/phonebooks/${phonebookId}/send-uniform`, {
             channelId: parseInt(data.channelId),
             header: data.header || null,
@@ -255,6 +269,12 @@ export default function Send() {
   useEffect(() => {
     setWaiaTemplateId("");
   }, [formData.channelId]);
+
+  // Coexistence channels can only send one approved template per contact, so a
+  // per-contact body from the phonebook is not sendable.
+  useEffect(() => {
+    if (isWaia) setBulkStrategy("single_message");
+  }, [isWaia]);
 
   const handleTemplateSelect = (templateId: string) => {
     const template = templates.find((t) => t.id === parseInt(templateId));
@@ -474,14 +494,18 @@ export default function Send() {
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="phonebook_fields">Use Phonebook Fields per Contact</SelectItem>
+                      <SelectItem value="phonebook_fields" disabled={isWaia}>
+                        Use Phonebook Fields per Contact{isWaia ? " (not available on this channel)" : ""}
+                      </SelectItem>
                       <SelectItem value="single_message">Use One Message for All</SelectItem>
                     </SelectContent>
                   </Select>
                   <p className="text-xs text-muted-foreground">
-                    {bulkStrategy === "phonebook_fields" 
-                      ? "Each contact will receive their personalized message from the phonebook"
-                      : "All contacts will receive the same message you compose below"}
+                    {isWaia
+                      ? "Coexistence channels send one approved Meta template to every contact in the phonebook."
+                      : bulkStrategy === "phonebook_fields"
+                        ? "Each contact will receive their personalized message from the phonebook"
+                        : "All contacts will receive the same message you compose below"}
                   </p>
                 </div>
               </>
@@ -568,7 +592,9 @@ export default function Send() {
                   Coexistence (WhatsApp API) channels send through approved Meta templates. Create and manage them in{" "}
                   <Link href="/meta-templates">
                     <a className="text-primary hover:underline">Meta Templates</a>
-                  </Link>.
+                  </Link>
+                  {sendMode === "bulk" &&
+                    " In bulk mode the template goes to every contact in the phonebook, one message at a time."}
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="waia-template">Approved Meta Template *</Label>
@@ -880,7 +906,7 @@ export default function Send() {
                 !formData.channelId || 
                 (sendMode === "single" && !formData.to) || 
                 (sendMode === "bulk" && !phonebookId) ||
-                (sendMode === "bulk" && bulkStrategy === "single_message" && !formData.body) ||
+                (sendMode === "bulk" && bulkStrategy === "single_message" && !isWaia && !formData.body) ||
                 (isWaia && !waiaTemplateId) ||
                 sendMutation.isPending
               }

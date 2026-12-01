@@ -1707,7 +1707,7 @@ export function registerRoutes(app: Express) {
         return res.status(404).json({ error: "Channel not found" });
       }
       if (channel.provider !== "waia") {
-        return res.status(400).json({ error: "Meta templates require a Coexistence (WAIA) channel" });
+        return res.status(400).json({ error: "Meta templates require a Coexistence channel" });
       }
       if (!channel.waiaConnectionId) {
         return res.status(400).json({ error: "Channel is not connected yet" });
@@ -2450,6 +2450,8 @@ export function registerRoutes(app: Express) {
           status: "PENDING",
           messageType: "template",
           mediaUrl: null,
+          waiaTemplateId: template.id,
+          waiaTemplateParams: params,
         });
 
         try {
@@ -2792,6 +2794,14 @@ export function registerRoutes(app: Express) {
         return res.status(403).json({ error: "Channel not available" });
       }
 
+      // Coexistence channels are served by the phonebook bulk queue, which sends
+      // an approved Meta template per contact.
+      if (channel.provider === "waia") {
+        return res.status(400).json({
+          error: "Use Phonebook bulk send (one message for all) with an approved Meta template on this channel.",
+        });
+      }
+
       // Check if channel has a valid token
       if (!channel.whapiChannelToken) {
         return res.status(400).json({ 
@@ -2918,6 +2928,11 @@ export function registerRoutes(app: Express) {
 
   // Background processing for bulk jobs with controlled delays
   async function processBulkJob(jobId: number, channel: any) {
+    // Coexistence channels send one approved Meta template per contact through
+    // a provider-specific queue with its own pacing and rate-limit handling.
+    if (channel?.provider === "waia") {
+      return processWaiaBulkJob(jobId, channel);
+    }
     try {
       // Get speed settings
       const minDelaySetting = await storage.getSetting("bulk_send_min_delay");
@@ -3253,6 +3268,169 @@ export function registerRoutes(app: Express) {
       await storage.updateJob(jobId, { status: "COMPLETED" });
     } catch (error: any) {
       console.error(`Bulk job ${jobId} processing error:`, error);
+      await storage.updateJob(jobId, { status: "FAILED" });
+    }
+  }
+
+  // ============================================================================
+  // Coexistence (Meta template) bulk queue
+  // ============================================================================
+  // WAIA accepts 20 messages/second per number, so the burst limit is not the
+  // binding constraint for a campaign — Meta's daily conversation cap is (250/day
+  // on TIER_250). Spacing one template every `waia_bulk_min_delay_ms` (default
+  // 1 s) keeps a campaign far below the per-number and per-account limits, and a
+  // 429 is waited out (Retry-After) instead of burning the contact.
+  async function processWaiaBulkJob(jobId: number, channel: any) {
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    const retryAfterSeconds = (err: any): number => {
+      const raw =
+        err?.data?.error?.retryAfterSeconds ??
+        err?.data?.retryAfterSeconds ??
+        err?.data?.error?.details?.retryAfterSeconds;
+      const seconds = parseInt(String(raw ?? "5"), 10);
+      return Math.min(Math.max(Number.isFinite(seconds) ? seconds : 5, 1), 120);
+    };
+
+    try {
+      const delaySetting = await storage.getSetting("waia_bulk_min_delay_ms");
+      const parsedDelay = parseInt(delaySetting?.value || "1000", 10);
+      const minDelayMs = Math.min(Math.max(Number.isFinite(parsedDelay) ? parsedDelay : 1000, 500), 60000);
+
+      const messages = await storage.getMessagesForJob(jobId);
+      const queuedMessages = messages.filter((m) => m.status === "QUEUED");
+
+      if (queuedMessages.length === 0) {
+        await storage.updateJob(jobId, { status: "COMPLETED" });
+        return;
+      }
+
+      await storage.updateJob(jobId, { status: "PROCESSING" });
+
+      let queuedCount = queuedMessages.length;
+      let pendingCount = 0;
+      let sentCount = messages.filter((m) => m.status === "SENT").length;
+      let failedCount = messages.filter((m) => m.status === "FAILED").length;
+      let processed = 0;
+
+      for (const message of queuedMessages) {
+        const currentJob = await storage.getJob(jobId);
+        if (!currentJob || currentJob.status === "PAUSED") {
+          console.log(`[WAIA Bulk ${jobId}] Job was paused, stopping processing`);
+          return;
+        }
+
+        await storage.updateMessage(message.id, { status: "PENDING" });
+        queuedCount--;
+        pendingCount++;
+        await storage.updateJob(jobId, { queued: queuedCount, pending: pendingCount });
+
+        const storedParams = message.waiaTemplateParams;
+        const params = Array.isArray(storedParams) ? storedParams.map(String) : [];
+        const template = message.waiaTemplateId
+          ? await storage.getWaiaTemplate(message.waiaTemplateId)
+          : null;
+
+        if (!template) {
+          await storage.updateMessage(message.id, {
+            status: "FAILED",
+            error: "The Meta template used by this campaign is no longer available.",
+          });
+          pendingCount--;
+          failedCount++;
+          await storage.updateJob(jobId, { pending: pendingCount, failed: failedCount });
+          processed++;
+          continue;
+        }
+
+        let result: any = null;
+        let failureReason: string | null = null;
+        let rateLimited = false;
+
+        for (let attempt = 0; ; attempt++) {
+          try {
+            result = await messaging.sendTemplate(channel, message.to, {
+              name: template.name,
+              language: template.language,
+              params,
+            });
+            break;
+          } catch (err: any) {
+            if (err?.status === 429) {
+              if (attempt < 3) {
+                const wait = retryAfterSeconds(err);
+                console.warn(
+                  `[WAIA Bulk ${jobId}] Rate limited on ${message.to}; waiting ${wait}s before retrying`
+                );
+                await sleep(wait * 1000);
+                continue;
+              }
+              rateLimited = true;
+              break;
+            }
+            failureReason = err?.message ? String(err.message) : waia.friendlyError(err);
+            break;
+          }
+        }
+
+        if (rateLimited) {
+          // Hand the contact back to the queue and pause: the provider limit is
+          // temporary, so resuming later must pick this message up again.
+          await storage.updateMessage(message.id, { status: "QUEUED" });
+          pendingCount--;
+          queuedCount++;
+          await storage.updateJob(jobId, {
+            status: "PAUSED",
+            queued: queuedCount,
+            pending: pendingCount,
+          });
+          console.warn(
+            `[WAIA Bulk ${jobId}] Provider still rate limited — campaign paused, resume it later`
+          );
+          return;
+        }
+
+        if (failureReason) {
+          console.error(`[WAIA Bulk ${jobId}] Failed ${message.id} → ${message.to}: ${failureReason}`);
+          await storage.updateMessage(message.id, { status: "FAILED", error: failureReason });
+          pendingCount--;
+          failedCount++;
+          await storage.updateJob(jobId, { pending: pendingCount, failed: failedCount });
+        } else if (String(result?.status || "").toLowerCase() === "held") {
+          // 202 + held is a terminal marketing/quota hold: never sent.
+          const heldReason = `Message held by the provider${result?.reason ? ` (${result.reason})` : ""}${
+            result?.heldUntil ? ` until ${result.heldUntil}` : ""
+          } — it was not sent.`;
+          await storage.updateMessage(message.id, {
+            providerMessageId: result?.id ?? null,
+            status: "FAILED",
+            error: heldReason,
+          });
+          pendingCount--;
+          failedCount++;
+          await storage.updateJob(jobId, { pending: pendingCount, failed: failedCount });
+        } else {
+          const providerMessageId =
+            result?.id || result?.message?.id || result?.messages?.[0]?.id || null;
+          await storage.updateMessage(message.id, {
+            providerMessageId,
+            status: "SENT",
+            sentAt: new Date(),
+          });
+          pendingCount--;
+          sentCount++;
+          await storage.updateJob(jobId, { pending: pendingCount, sent: sentCount });
+        }
+
+        processed++;
+        if (processed < queuedMessages.length) {
+          await sleep(minDelayMs);
+        }
+      }
+
+      await storage.updateJob(jobId, { status: "COMPLETED" });
+    } catch (error: any) {
+      console.error(`WAIA bulk job ${jobId} processing error:`, error);
       await storage.updateJob(jobId, { status: "FAILED" });
     }
   }
@@ -4028,6 +4206,16 @@ export function registerRoutes(app: Express) {
         return res.status(403).json({ error: "Channel not found or access denied" });
       }
 
+      // Coexistence channels can only start a conversation with an approved
+      // Meta template, so a per-contact free-form message cannot be sent.
+      if (channel.provider === "waia") {
+        return res.status(400).json({
+          error:
+            "Per-contact messages need free-form text, which this channel only allows inside a customer's 24-hour window. " +
+            "Choose “Use One Message for All” and an approved Meta template instead.",
+        });
+      }
+
       // Check for existing running bulk job (only one at a time per user)
       const existingJobs = await storage.getJobsForUser(effectiveUserId);
       const runningJob = existingJobs.find(j => 
@@ -4147,20 +4335,12 @@ export function registerRoutes(app: Express) {
     try {
       const effectiveUserId = getEffectiveUserId(req);
       const phonebookId = parseInt(req.params.id);
-      const { channelId, header, body, footer, buttons, messageType, mediaUrl } = req.body;
+      const { channelId, header, body, footer, buttons, messageType, mediaUrl, templateId, templateParams } = req.body;
 
       console.log(`[Send Uniform] Received buttons from frontend:`, JSON.stringify(buttons && Array.isArray(buttons) ? buttons.slice(0, 1) : buttons, null, 2));
       
-      if (!channelId || !body) {
-        return res.status(400).json({ error: "Channel ID and message body are required" });
-      }
-
-      // Validate media for media message types
-      const mediaRequiredTypes = ["image", "image_buttons", "video_buttons", "document"];
-      if (mediaRequiredTypes.includes(messageType) && !mediaUrl) {
-        return res.status(400).json({ 
-          error: `Media file is required for ${messageType} messages. Please upload a file before sending.` 
-        });
+      if (!channelId) {
+        return res.status(400).json({ error: "Channel ID is required" });
       }
 
       // Verify phonebook ownership
@@ -4173,6 +4353,71 @@ export function registerRoutes(app: Express) {
       const channel = await storage.getChannel(channelId);
       if (!channel || channel.userId !== effectiveUserId) {
         return res.status(403).json({ error: "Channel not found or access denied" });
+      }
+
+      // Coexistence channels send an approved Meta template instead of free text.
+      const isWaiaChannel = channel.provider === "waia";
+      let waiaTemplate: any = null;
+      let waiaParams: string[] = [];
+      let waiaDailyLimit: number | "unlimited" | "unknown" = "unknown";
+
+      if (isWaiaChannel) {
+        if (!channel.waiaConnectionId) {
+          return res.status(400).json({ error: "This channel is not connected yet. Finish the Meta signup first." });
+        }
+        if (!templateId) {
+          return res.status(400).json({ error: "Select an approved Meta template to send from this channel." });
+        }
+
+        const template = await storage.getWaiaTemplate(parseInt(String(templateId)));
+        if (!template || template.userId !== effectiveUserId || template.channelId !== channelId) {
+          return res.status(404).json({ error: "Template not found" });
+        }
+        if (template.status !== "APPROVED") {
+          return res.status(400).json({ error: "This template is not approved yet. Check its status on the Meta Templates page." });
+        }
+
+        waiaParams = Array.isArray(templateParams) ? templateParams.map(String) : [];
+        const requiredVars = (template.body.match(/\{\{\d+\}\}/g) || []).length;
+        if (requiredVars > 0 && waiaParams.length < requiredVars) {
+          return res.status(400).json({
+            error: `This template has ${requiredVars} variable(s); provide a value for each.`,
+          });
+        }
+
+        // Refuse to start a campaign Meta would hold: `blocked` means the number
+        // cannot start conversations at all right now.
+        try {
+          const cfg = await waia.getWaiaConfig();
+          if (cfg.apiKey) {
+            const statusResult = await waia.getSendingStatus(cfg, channel.waiaConnectionId);
+            const sendingStatus = statusResult?.sendingStatus ?? statusResult;
+            waiaDailyLimit = waia.buildMetaHealth(sendingStatus, null).messagingLimit.dailyLimit;
+            if (sendingStatus?.canSend === "blocked") {
+              return res.status(400).json({
+                error:
+                  "Meta has paused sending for this number, so the campaign was not started. " +
+                  "Resolve the issue in Meta Business Manager, then refresh the Meta status on the Channels page.",
+              });
+            }
+          }
+        } catch (healthErr: any) {
+          // Health is advisory — never block a campaign because the read failed.
+          console.warn("[Send Uniform] Coexistence health read failed:", healthErr?.message);
+        }
+
+        waiaTemplate = template;
+      } else {
+        // Validate media for media message types
+        const mediaRequiredTypes = ["image", "image_buttons", "video_buttons", "document"];
+        if (mediaRequiredTypes.includes(messageType) && !mediaUrl) {
+          return res.status(400).json({ 
+            error: `Media file is required for ${messageType} messages. Please upload a file before sending.` 
+          });
+        }
+        if (!body) {
+          return res.status(400).json({ error: "Channel ID and message body are required" });
+        }
       }
 
       // Check for existing running bulk job (only one at a time per user)
@@ -4192,6 +4437,17 @@ export function registerRoutes(app: Express) {
       const contacts = await storage.getContactsForPhonebook(phonebookId);
       if (contacts.length === 0) {
         return res.status(400).json({ error: "Phonebook has no contacts" });
+      }
+
+      // A number on a 250/day tier cannot start more than that many
+      // conversations in a day; fail fast instead of burning the batch.
+      if (isWaiaChannel && typeof waiaDailyLimit === "number" && contacts.length > waiaDailyLimit) {
+        return res.status(400).json({
+          error:
+            `This number can start ${waiaDailyLimit.toLocaleString("en-US")} conversations per day, ` +
+            `but the phonebook has ${contacts.length.toLocaleString("en-US")} contacts. ` +
+            "Split the phonebook into smaller batches.",
+        });
       }
 
       // Validate and normalize buttons through schema
@@ -4224,19 +4480,37 @@ export function registerRoutes(app: Express) {
 
       // Create messages for each contact with the same message content
       for (const contact of contacts) {
-        await storage.createMessage({
-          jobId: job.id,
-          to: contact.phone,
-          name: contact.name,
-          email: contact.email || null,
-          body: body,
-          header: header || null,
-          footer: footer || null,
-          buttons: normalizeButtons(normalizedButtons),
-          status: "QUEUED",
-          messageType: messageType || "text_buttons",
-          mediaUrl: mediaUrl || null,
-        });
+        await storage.createMessage(
+          isWaiaChannel
+            ? {
+                jobId: job.id,
+                to: contact.phone,
+                name: contact.name,
+                email: contact.email || null,
+                body: waiaTemplate.name,
+                header: null,
+                footer: null,
+                buttons: [],
+                status: "QUEUED",
+                messageType: "template",
+                mediaUrl: null,
+                waiaTemplateId: waiaTemplate.id,
+                waiaTemplateParams: waiaParams,
+              }
+            : {
+                jobId: job.id,
+                to: contact.phone,
+                name: contact.name,
+                email: contact.email || null,
+                body: body,
+                header: header || null,
+                footer: footer || null,
+                buttons: normalizeButtons(normalizedButtons),
+                status: "QUEUED",
+                messageType: messageType || "text_buttons",
+                mediaUrl: mediaUrl || null,
+              }
+        );
       }
 
       // Start processing the job
@@ -9050,8 +9324,13 @@ export function registerRoutes(app: Express) {
 
       // Get the channel for this job
       const channel = await storage.getChannel(job.channelId!);
-      if (!channel || channel.status !== "ACTIVE" || !channel.whapiChannelToken) {
+      if (!channel || channel.status !== "ACTIVE") {
         return res.status(400).json({ error: "Channel is not available" });
+      }
+      const providerReady =
+        channel.provider === "waia" ? !!channel.waiaConnectionId : !!channel.whapiChannelToken;
+      if (!providerReady) {
+        return res.status(400).json({ error: "Channel is not connected. Reconnect it and try again." });
       }
 
       // Update status and restart processing
