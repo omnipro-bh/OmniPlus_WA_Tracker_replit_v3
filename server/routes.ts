@@ -1599,6 +1599,75 @@ export function registerRoutes(app: Express) {
     }
   });
 
+  // Meta health of a Coexistence channel: quality, messaging limit,
+  // verification, display-name status and the Meta Business Manager links.
+  // `?refresh=true` also asks WAIA to re-read from Meta (once per 10 min).
+  app.get("/api/channels/:id/health", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const channelId = parseInt(req.params.id);
+      const effectiveUserId = getEffectiveUserId(req);
+      const channel = await storage.getChannel(channelId);
+      if (!channel || channel.userId !== effectiveUserId) {
+        return res.status(404).json({ error: "Channel not found" });
+      }
+      if (channel.provider !== "waia") {
+        return res.status(400).json({ error: "Meta status is only available for Coexistence channels." });
+      }
+      if (!channel.waiaConnectionId) {
+        return res.status(400).json({ error: "Channel is not connected yet. Finish the Meta signup first." });
+      }
+
+      const cfg = await waia.getWaiaConfig();
+      if (!cfg.apiKey) {
+        return res.status(500).json({ error: "Connection service is not configured" });
+      }
+
+      const connId = channel.waiaConnectionId;
+      let sendingStatus: any = null;
+      let refreshed: boolean | null = null;
+      let nextRefreshAt: string | null = null;
+      let rateLimited = false;
+      let retryAfterSeconds: number | null = null;
+
+      if (String(req.query.refresh) === "true") {
+        try {
+          const r = await waia.refreshSendingStatus(cfg, connId);
+          refreshed = !!r?.refreshed;
+          nextRefreshAt = r?.nextRefreshAt ?? null;
+          sendingStatus = r?.sendingStatus ?? null;
+        } catch (err: any) {
+          if (err?.status === 429) {
+            rateLimited = true;
+            const details = err?.data?.error?.details ?? err?.data?.details ?? {};
+            retryAfterSeconds = details?.retryAfterSeconds ?? err?.data?.retryAfterSeconds ?? null;
+          } else {
+            console.error("[WAIA] sending-status refresh failed:", err?.message);
+          }
+        }
+      }
+
+      if (!sendingStatus) {
+        const s = await waia.getSendingStatus(cfg, connId);
+        sendingStatus = s?.sendingStatus ?? s;
+      }
+
+      let connection: any = null;
+      try {
+        const detail = await waia.getConnection(cfg, connId);
+        connection = detail?.connection ?? detail ?? null;
+      } catch (err: any) {
+        console.error("[WAIA] connection detail for health failed:", err?.message);
+      }
+
+      const health = waia.buildMetaHealth(sendingStatus, connection);
+      res.json({ health, refreshed, nextRefreshAt, rateLimited, retryAfterSeconds });
+    } catch (error: any) {
+      console.error("Get channel health error:", error);
+      const status = error?.status === 404 ? 404 : 502;
+      res.status(status).json({ error: waia.friendlyError(error) });
+    }
+  });
+
   // ============================================================================
   // WAIA (Meta) TEMPLATES
   // ============================================================================

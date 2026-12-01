@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { storage } from "./storage";
+import type { WaiaMetaHealth, WaiaHealthTone } from "@shared/waia-health";
 
 /**
  * Low-level WAIA Connect API client. Credentials resolve from the `settings`
@@ -195,6 +196,182 @@ export async function disconnectConnection(cfg: WaiaClient, idOrExternalId: stri
     apiKey: cfg.apiKey,
     baseUrl: cfg.baseUrl,
   });
+}
+
+/**
+ * Meta health of the number: `GET /v1/connections/{id}/sending-status`.
+ * Reading this does not call Meta — it returns the last read.
+ */
+export async function getSendingStatus(cfg: WaiaClient, idOrExternalId: string) {
+  return request(`/connections/${encodeURIComponent(idOrExternalId)}/sending-status`, {
+    apiKey: cfg.apiKey,
+    baseUrl: cfg.baseUrl,
+  });
+}
+
+/**
+ * Re-read the number's health from Meta (same as "Refresh status" in the WAIA
+ * panel). Allowed once per number every 10 minutes; before that WAIA answers
+ * 429 RATE_LIMITED.
+ */
+export async function refreshSendingStatus(cfg: WaiaClient, idOrExternalId: string) {
+  return request(`/connections/${encodeURIComponent(idOrExternalId)}/sending-status/refresh`, {
+    method: "POST",
+    apiKey: cfg.apiKey,
+    baseUrl: cfg.baseUrl,
+  });
+}
+
+const TIER_DAILY_LIMITS: Record<string, number | "unlimited"> = {
+  TIER_250: 250,
+  TIER_1K: 1000,
+  TIER_2K: 2000,
+  TIER_10K: 10000,
+  TIER_100K: 100000,
+  TIER_UNLIMITED: "unlimited",
+};
+
+function qualityMeta(rating: string): { label: string; tone: WaiaHealthTone } {
+  switch (String(rating || "").toUpperCase()) {
+    case "GREEN":
+      return { label: "High", tone: "success" };
+    case "YELLOW":
+      return { label: "Medium", tone: "warning" };
+    case "RED":
+      return { label: "Low", tone: "error" };
+    default:
+      return { label: "Unknown", tone: "muted" };
+  }
+}
+
+function verificationMeta(verification: any): { status: string; raw: string | null; label: string; tone: WaiaHealthTone } {
+  const status = String(verification?.status || "unknown").toLowerCase();
+  const raw = verification?.raw ?? null;
+  switch (status) {
+    case "verified":
+      return { status, raw, label: "Approved", tone: "success" };
+    case "pending":
+      return { status, raw, label: "In review", tone: "warning" };
+    case "not_verified":
+      return { status, raw, label: "Not verified", tone: "warning" };
+    default:
+      return { status: "unknown", raw, label: "Unknown", tone: "muted" };
+  }
+}
+
+function displayNameMeta(rawStatus: string, approvalPending: boolean | null): { status: string; label: string; tone: WaiaHealthTone } {
+  const status = String(rawStatus || "unknown");
+  const upper = status.toUpperCase();
+  if (approvalPending === true) return { status, label: "In review", tone: "warning" };
+  switch (upper) {
+    case "APPROVED":
+      return { status, label: "Approved", tone: "success" };
+    case "PENDING_REVIEW":
+      return { status, label: "In review", tone: "warning" };
+    // Meta considers this name usable without a review.
+    case "AVAILABLE_WITHOUT_REVIEW":
+      return { status, label: "Ready (no review)", tone: "success" };
+    case "DECLINED":
+      return { status, label: "Rejected", tone: "error" };
+    case "EXPIRED":
+      return { status, label: "Expired", tone: "error" };
+    case "NONE":
+    case "NON_EXISTS":
+      return { status, label: "Not set", tone: "muted" };
+    case "UNKNOWN":
+      return { status, label: "Unknown", tone: "muted" };
+    default:
+      return { status, label: status.replace(/_/g, " "), tone: "muted" };
+  }
+}
+
+function paymentMeta(payment: any): { status: string; label: string; tone: WaiaHealthTone } {
+  const status = String(payment?.status || "unknown").toLowerCase();
+  switch (status) {
+    case "ok":
+      return { status, label: "OK", tone: "success" };
+    case "missing":
+      return { status, label: "Missing", tone: "error" };
+    default:
+      return { status: "unknown", label: "Unknown", tone: "muted" };
+  }
+}
+
+/**
+ * Build the normalized Meta-health view from the sending-status payload and
+ * the connection view (`GET /v1/connections/{id}`).
+ */
+export function buildMetaHealth(sendingStatus: any, connection: any): WaiaMetaHealth {
+  const ss = sendingStatus?.sendingStatus ?? sendingStatus ?? {};
+  const conn = connection?.connection ?? connection ?? {};
+
+  const quality = qualityMeta(ss.qualityRating || conn.qualityRating);
+  const verification = verificationMeta(ss.businessVerification);
+
+  const tier = String(ss.messagingLimit?.tier || "unknown").toUpperCase();
+  let dailyLimit: number | "unlimited" | "unknown" = ss.messagingLimit?.dailyLimit ?? "unknown";
+  if (dailyLimit !== "unlimited" && typeof dailyLimit !== "number") {
+    dailyLimit = TIER_DAILY_LIMITS[tier] ?? "unknown";
+  }
+  const messagingLabel =
+    dailyLimit === "unlimited"
+      ? "Unlimited"
+      : typeof dailyLimit === "number"
+        ? `${dailyLimit.toLocaleString("en-US")} / day`
+        : "Unknown";
+
+  const rawApprovalPending = conn.displayNameApprovalPending;
+  const approvalPending = typeof rawApprovalPending === "boolean" ? rawApprovalPending : null;
+  const displayName = displayNameMeta(conn.nameStatus || ss.nameStatus, approvalPending);
+
+  const payment = paymentMeta(ss.payment);
+  const businessId = ss.businessPortfolio?.id || null;
+  const wabaId = conn.wabaId || null;
+  const bizQuery = businessId ? `?business_id=${businessId}` : "";
+  const wabaQuery = wabaId ? `?waba_id=${wabaId}` : "";
+
+  return {
+    connectionStatus: String(ss.connectionStatus || conn.metaStatus || "unknown"),
+    canSend: String(ss.canSend || "unknown"),
+    canSendReason: ss.canSendReason ?? null,
+    qualityRating: String(ss.qualityRating || conn.qualityRating || "unknown"),
+    qualityLabel: quality.label,
+    qualityTone: quality.tone,
+    messagingLimit: {
+      tier,
+      dailyLimit,
+      label: messagingLabel,
+    },
+    businessVerification: verification,
+    displayName: {
+      status: displayName.status,
+      approvalPending,
+      label: displayName.label,
+      tone: displayName.tone,
+    },
+    accountReviewStatus: String(ss.accountReviewStatus || "unknown"),
+    payment: {
+      status: payment.status,
+      owner: ss.payment?.owner ?? null,
+      label: payment.label,
+      tone: payment.tone,
+      recentRejection: ss.payment?.recentRejection ?? null,
+    },
+    reasonCodes: Array.isArray(ss.reasonCodes) ? ss.reasonCodes : [],
+    lastSendError: ss.lastSendError ?? null,
+    readAt: ss.readAt ?? ss.statusReadAt ?? null,
+    wabaId,
+    links: {
+      paymentSettings:
+        ss.links?.paymentSettings ||
+        `https://business.facebook.com/billing_hub/payment_settings${bizQuery}`,
+      businessVerification:
+        ss.links?.businessVerification ||
+        `https://business.facebook.com/settings/security${bizQuery}`,
+      templates: `https://business.facebook.com/wa/manage/message-templates/${wabaQuery}`,
+      numbers: "https://business.facebook.com/wa/manage/phone-numbers",
+    },
+  };
 }
 
 // ---- Hosted onboarding ----------------------------------------------------

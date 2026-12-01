@@ -11,6 +11,7 @@ import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { Plus, QrCode, Trash2, Radio, Calendar, CheckCircle2, Copy, Check, RefreshCw, LogOut, Smartphone } from "lucide-react";
 import { StatusBadge } from "@/components/status-badge";
+import { WaiaMetaStatus } from "@/components/waia-meta-status";
 import { Badge } from "@/components/ui/badge";
 import type { Channel } from "@shared/schema";
 import { Link } from "wouter";
@@ -662,34 +663,37 @@ export default function Channels() {
 
                 {/* WAIA (Coexistence) Channel Details */}
                 {channel.provider === "waia" && (
-                  <div className="space-y-2 pt-2 border-t">
-                    <h4 className="text-xs font-semibold text-muted-foreground uppercase">Connection</h4>
-                    <div className="grid gap-1.5 text-xs">
-                      <div className="flex justify-between">
-                        <span className="text-muted-foreground">Connection ID:</span>
-                        <span className="font-mono" data-testid="text-waia-connection-id">
-                          {channel.waiaConnectionId || "Connecting…"}
-                        </span>
-                      </div>
-                      {channel.waiaStatus && (
+                  <>
+                    <div className="space-y-2 pt-2 border-t">
+                      <h4 className="text-xs font-semibold text-muted-foreground uppercase">Connection</h4>
+                      <div className="grid gap-1.5 text-xs">
                         <div className="flex justify-between">
-                          <span className="text-muted-foreground">Status:</span>
-                          <span className="font-mono" data-testid="text-waia-status">{channel.waiaStatus}</span>
+                          <span className="text-muted-foreground">Connection ID:</span>
+                          <span className="font-mono" data-testid="text-waia-connection-id">
+                            {channel.waiaConnectionId || "Connecting…"}
+                          </span>
                         </div>
-                      )}
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="w-full mt-1"
-                        onClick={() => refreshWaiaMutation.mutate(channel.id)}
-                        disabled={refreshWaiaMutation.isPending}
-                        data-testid={`button-refresh-waia-${channel.id}`}
-                      >
-                        <RefreshCw className="h-4 w-4 mr-2" />
-                        Refresh Status
-                      </Button>
+                        {channel.waiaStatus && (
+                          <div className="flex justify-between">
+                            <span className="text-muted-foreground">Status:</span>
+                            <span className="font-mono" data-testid="text-waia-status">{channel.waiaStatus}</span>
+                          </div>
+                        )}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="w-full mt-1"
+                          onClick={() => refreshWaiaMutation.mutate(channel.id)}
+                          disabled={refreshWaiaMutation.isPending}
+                          data-testid={`button-refresh-waia-${channel.id}`}
+                        >
+                          <RefreshCw className="h-4 w-4 mr-2" />
+                          Refresh Status
+                        </Button>
+                      </div>
                     </div>
-                  </div>
+                    <WaiaMetaStatus channelId={channel.id} connectionId={channel.waiaConnectionId} />
+                  </>
                 )}
               </CardContent>
               <CardFooter className="flex gap-2">

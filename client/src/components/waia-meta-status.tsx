@@ -1,0 +1,233 @@
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ExternalLink, RefreshCw } from "lucide-react";
+import type { ReactNode } from "react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { apiRequest } from "@/lib/queryClient";
+import type { WaiaHealthTone, WaiaMetaHealth } from "@shared/waia-health";
+
+interface HealthResponse {
+  health: WaiaMetaHealth;
+  refreshed: boolean | null;
+  nextRefreshAt: string | null;
+  rateLimited: boolean;
+  retryAfterSeconds: number | null;
+}
+
+const toneClass: Record<WaiaHealthTone, string> = {
+  success: "bg-success/10 text-success border-success/20",
+  warning: "bg-warning/10 text-warning border-warning/20",
+  error: "bg-error/10 text-error border-error/20",
+  muted: "bg-muted/50 text-muted-foreground border-muted",
+};
+
+function toneForCanSend(canSend: string): WaiaHealthTone {
+  switch (canSend) {
+    case "available":
+      return "success";
+    case "limited":
+      return "warning";
+    case "blocked":
+      return "error";
+    default:
+      return "muted";
+  }
+}
+
+function Row({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-2">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="text-right">{children}</span>
+    </div>
+  );
+}
+
+export function WaiaMetaStatus({
+  channelId,
+  connectionId,
+}: {
+  channelId: number;
+  connectionId?: string | null;
+}) {
+  const queryClient = useQueryClient();
+  const queryKey = [`/api/channels/${channelId}/health`];
+
+  const { data, isLoading, isError, error } = useQuery<HealthResponse>({
+    queryKey,
+    enabled: !!connectionId,
+  });
+
+  const refreshMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("GET", `/api/channels/${channelId}/health?refresh=true`);
+      return (await res.json()) as HealthResponse;
+    },
+    onSuccess: (result) => {
+      queryClient.setQueryData(queryKey, result);
+    },
+  });
+
+  const health = data?.health;
+  const errorMessage =
+    (error as any)?.message || "Could not load Meta status.";
+
+  return (
+    <div className="space-y-2 pt-2 border-t" data-testid={`waia-meta-status-${channelId}`}>
+      <div className="flex items-center justify-between gap-2">
+        <h4 className="text-xs font-semibold text-muted-foreground uppercase">Meta Status</h4>
+        <Button
+          variant="ghost"
+          size="sm"
+          className="h-7 px-2 text-xs"
+          onClick={() => refreshMutation.mutate()}
+          disabled={!connectionId || refreshMutation.isPending}
+          data-testid={`button-refresh-meta-${channelId}`}
+        >
+          <RefreshCw className={`h-3 w-3 mr-1 ${refreshMutation.isPending ? "animate-spin" : ""}`} />
+          Refresh
+        </Button>
+      </div>
+
+      {refreshMutation.isError && (
+        <p className="text-xs text-error">
+          {(refreshMutation.error as any)?.message || "Could not refresh Meta status."}
+        </p>
+      )}
+      {data?.rateLimited && (
+        <p className="text-xs text-muted-foreground">
+          Refreshed recently — Meta can be re-read once every 10 minutes.
+          {data.retryAfterSeconds ? ` Try again in ${data.retryAfterSeconds}s.` : ""}
+        </p>
+      )}
+      {data?.refreshed === false && !data?.rateLimited && (
+        <p className="text-xs text-muted-foreground">Meta did not answer the refresh; showing the last read.</p>
+      )}
+
+      {!connectionId ? (
+        <p className="text-xs text-muted-foreground">Meta status is available after the signup completes.</p>
+      ) : isLoading ? (
+        <p className="text-xs text-muted-foreground">Loading Meta status…</p>
+      ) : isError ? (
+        <div className="space-y-1">
+          <p className="text-xs text-error">{errorMessage}</p>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 px-2 text-xs"
+            onClick={() => refreshMutation.mutate()}
+            disabled={refreshMutation.isPending}
+          >
+            Try again
+          </Button>
+        </div>
+      ) : health ? (
+        <div className="grid gap-1.5 text-xs">
+          <Row label="Quality">
+            <Badge variant="outline" className={toneClass[health.qualityTone]} data-testid={`badge-quality-${channelId}`}>
+              {health.qualityLabel}
+            </Badge>
+          </Row>
+          <Row label="Messaging Limit">
+            <span className="font-medium" data-testid={`text-messaging-limit-${channelId}`}>
+              {health.messagingLimit.label}
+            </span>
+          </Row>
+          <Row label="Business Verification">
+            <Badge
+              variant="outline"
+              className={toneClass[health.businessVerification.tone]}
+              data-testid={`badge-business-verification-${channelId}`}
+            >
+              {health.businessVerification.label}
+            </Badge>
+          </Row>
+          <Row label="Display Name">
+            <Badge
+              variant="outline"
+              className={toneClass[health.displayName.tone]}
+              data-testid={`badge-display-name-${channelId}`}
+            >
+              {health.displayName.label}
+            </Badge>
+          </Row>
+          <Row label="Sending">
+            <Badge
+              variant="outline"
+              className={toneClass[toneForCanSend(health.canSend)]}
+              data-testid={`badge-can-send-${channelId}`}
+            >
+              {health.canSend}
+            </Badge>
+          </Row>
+          {health.payment.status === "missing" && (
+            <p className="text-error" data-testid={`text-payment-missing-${channelId}`}>
+              Meta payment method missing — send failures are likely until it is added.
+            </p>
+          )}
+          {health.readAt && (
+            <p className="text-[11px] text-muted-foreground">
+              Last read: {new Date(health.readAt).toLocaleString()}
+            </p>
+          )}
+        </div>
+      ) : null}
+
+      {health && (
+        <div className="pt-1">
+          <h5 className="text-xs font-semibold text-muted-foreground uppercase mb-1">Shortcuts to Meta</h5>
+          <ul className="grid gap-1 text-xs" data-testid={`waia-meta-links-${channelId}`}>
+            <li>
+              <a
+                href={health.links.paymentSettings}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+                data-testid={`link-meta-payment-${channelId}`}
+              >
+                <ExternalLink className="h-3 w-3" />
+                Add Card in Meta
+              </a>
+            </li>
+            <li>
+              <a
+                href={health.links.businessVerification}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+                data-testid={`link-meta-verify-${channelId}`}
+              >
+                <ExternalLink className="h-3 w-3" />
+                Verify in Meta
+              </a>
+            </li>
+            <li>
+              <a
+                href={health.links.templates}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+                data-testid={`link-meta-templates-${channelId}`}
+              >
+                <ExternalLink className="h-3 w-3" />
+                Templates in Meta
+              </a>
+            </li>
+            <li>
+              <a
+                href={health.links.numbers}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-primary hover:underline"
+                data-testid={`link-meta-numbers-${channelId}`}
+              >
+                <ExternalLink className="h-3 w-3" />
+                Numbers and Display Name
+              </a>
+            </li>
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -19,6 +19,7 @@ const {
   messageStatusFromWaia,
   messageFailureReason,
   MESSAGE_STATUS_RANK,
+  buildMetaHealth,
 } = await import("../waia");
 const { featureEnabled } = await import("../features");
 
@@ -416,6 +417,92 @@ test("messageFailureReason surfaces the provider's specific reason", () => {
 
   // Nothing useful → generic text, never an empty string.
   assert.equal(messageFailureReason({}), "The message was rejected by the provider.");
+});
+
+test("buildMetaHealth normalizes quality, limit, verification, name and links", () => {
+  const sendingStatus = {
+    sendingStatus: {
+      connectionStatus: "connected",
+      canSend: "limited",
+      canSendReason: "meta_health",
+      qualityRating: "GREEN",
+      messagingLimit: { tier: "TIER_250", dailyLimit: 250 },
+      businessVerification: { status: "pending", raw: "pending" },
+      nameStatus: "AVAILABLE_WITHOUT_REVIEW",
+      accountReviewStatus: "APPROVED",
+      payment: { status: "missing", owner: null, recentRejection: { code: 131042, since: "2026-11-30T16:51:40.000Z" } },
+      reasonCodes: [131042, 141010],
+      readAt: "2026-12-01T06:30:04.000Z",
+      businessPortfolio: { id: "2362057041195173" },
+      links: {
+        paymentSettings: "https://business.facebook.com/billing_hub/payment_settings?business_id=2362057041195173",
+        businessVerification: "https://business.facebook.com/settings/security?business_id=2362057041195173",
+      },
+    },
+  };
+  const connection = {
+    connection: {
+      nameStatus: "AVAILABLE_WITHOUT_REVIEW",
+      displayNameApprovalPending: false,
+      qualityRating: "GREEN",
+      wabaId: "1850730686237632",
+    },
+  };
+
+  const h = buildMetaHealth(sendingStatus, connection);
+  assert.equal(h.qualityLabel, "High");
+  assert.equal(h.qualityTone, "success");
+  assert.equal(h.messagingLimit.tier, "TIER_250");
+  assert.equal(h.messagingLimit.dailyLimit, 250);
+  assert.equal(h.messagingLimit.label, "250 / day");
+  assert.equal(h.businessVerification.label, "In review");
+  assert.equal(h.businessVerification.tone, "warning");
+  assert.equal(h.displayName.label, "Ready (no review)");
+  assert.equal(h.displayName.tone, "success");
+  assert.equal(h.payment.label, "Missing");
+  assert.equal(h.payment.tone, "error");
+  assert.equal(h.wabaId, "1850730686237632");
+  assert.match(h.links.paymentSettings, /business_id=2362057041195173/);
+  assert.match(h.links.businessVerification, /business_id=2362057041195173/);
+  assert.match(h.links.templates, /waba_id=1850730686237632/);
+  assert.equal(h.links.numbers, "https://business.facebook.com/wa/manage/phone-numbers");
+});
+
+test("buildMetaHealth maps quality tones and falls back for missing limits/links", () => {
+  const yellow = buildMetaHealth({ qualityRating: "YELLOW", messagingLimit: { tier: "TIER_1K", dailyLimit: "unknown" } }, null);
+  assert.equal(yellow.qualityLabel, "Medium");
+  assert.equal(yellow.qualityTone, "warning");
+  // dailyLimit unknown → derive from the tier.
+  assert.equal(yellow.messagingLimit.dailyLimit, 1000);
+  assert.equal(yellow.messagingLimit.label, "1,000 / day");
+
+  const red = buildMetaHealth({ qualityRating: "RED", messagingLimit: { tier: "TIER_UNLIMITED", dailyLimit: "unlimited" } }, null);
+  assert.equal(red.qualityLabel, "Low");
+  assert.equal(red.qualityTone, "error");
+  assert.equal(red.messagingLimit.label, "Unlimited");
+
+  const unknown = buildMetaHealth({}, null);
+  assert.equal(unknown.qualityLabel, "Unknown");
+  assert.equal(unknown.qualityTone, "muted");
+  assert.equal(unknown.messagingLimit.label, "Unknown");
+  assert.equal(unknown.businessVerification.label, "Unknown");
+  assert.equal(unknown.displayName.label, "Unknown");
+  // Fallback links still work without a business id.
+  assert.equal(unknown.links.paymentSettings, "https://business.facebook.com/billing_hub/payment_settings");
+});
+
+test("buildMetaHealth treats displayNameApprovalPending as in review and DECLINED as rejected", () => {
+  const pending = buildMetaHealth({}, { connection: { nameStatus: "APPROVED", displayNameApprovalPending: true } });
+  assert.equal(pending.displayName.label, "In review");
+  assert.equal(pending.displayName.tone, "warning");
+
+  const declined = buildMetaHealth({}, { connection: { nameStatus: "DECLINED", displayNameApprovalPending: false } });
+  assert.equal(declined.displayName.label, "Rejected");
+  assert.equal(declined.displayName.tone, "error");
+
+  const approved = buildMetaHealth({}, { connection: { nameStatus: "APPROVED", displayNameApprovalPending: false } });
+  assert.equal(approved.displayName.label, "Approved");
+  assert.equal(approved.displayName.tone, "success");
 });
 
 test("maskSecret masks an API key and webhook secret for the admin GET response", () => {  assert.equal(maskSecret("wc_live_abcdefghijklmnopqrstuvwxyz1234", "wc_"), "wc_****...1234");
