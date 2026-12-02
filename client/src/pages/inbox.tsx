@@ -1,0 +1,458 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { format, isToday } from "date-fns";
+import { Check, Copy, MessageSquare, RefreshCw, Search, Send } from "lucide-react";
+import { Link } from "wouter";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+import { useToast } from "@/hooks/use-toast";
+import { apiRequest } from "@/lib/queryClient";
+import { cn } from "@/lib/utils";
+
+type InboxChannel = {
+  id: number;
+  label: string;
+  phone: string;
+  provider: "whapi" | "waia";
+  status: string;
+  authStatus: string;
+  expiresAt: string | null;
+};
+
+type Conversation = {
+  channelId: number;
+  channelLabel: string;
+  contactPhone: string;
+  contactName: string | null;
+  lastMessage: string;
+  lastDirection: "in" | "out";
+  lastMessageAt: string;
+  unreadCount: number;
+};
+
+type InboxMessage = {
+  id: number;
+  channelId: number;
+  contactPhone: string;
+  contactName: string | null;
+  direction: "in" | "out";
+  content: string;
+  messageType: string;
+  createdAt: string;
+  readAt: string | null;
+};
+
+type MessagesResponse = { messages: InboxMessage[]; hasMore: boolean };
+
+const CHATS_POLL_MS = 7000;
+const MESSAGES_POLL_MS = 5000;
+
+async function getJson<T>(url: string): Promise<T> {
+  const res = await fetch(url, { credentials: "include" });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error((data as any).error || res.statusText);
+  }
+  return (await res.json()) as T;
+}
+
+function displayName(conversation: { contactName: string | null; contactPhone: string }): string {
+  return conversation.contactName?.trim() || `+${conversation.contactPhone}`;
+}
+
+function conversationTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  return isToday(date) ? format(date, "HH:mm") : format(date, "MMM d");
+}
+
+export default function Inbox() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+  const [selectedChannelId, setSelectedChannelId] = useState<number | null>(null);
+  const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
+  const [draft, setDraft] = useState("");
+  const [search, setSearch] = useState("");
+  const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const bottomRef = useRef<HTMLDivElement>(null);
+
+  const { data: channels = [] } = useQuery<InboxChannel[]>({
+    queryKey: ["/api/channels"],
+  });
+
+  const whapiChannels = useMemo(
+    () => channels.filter((channel) => channel.provider === "whapi"),
+    [channels]
+  );
+
+  useEffect(() => {
+    if (selectedChannelId === null && whapiChannels.length > 0) {
+      setSelectedChannelId(whapiChannels[0].id);
+    }
+  }, [whapiChannels, selectedChannelId]);
+
+  const { data: chatsData, isLoading: chatsLoading, refetch: refetchChats } = useQuery<{
+    chats: Conversation[];
+  }>({
+    queryKey: ["/api/chats", selectedChannelId],
+    queryFn: () => getJson(`/api/chats?channelId=${selectedChannelId}`),
+    enabled: selectedChannelId !== null,
+    refetchInterval: selectedChannelId !== null ? CHATS_POLL_MS : false,
+  });
+
+  const conversations = chatsData?.chats ?? [];
+
+  const filteredConversations = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    if (!term) return conversations;
+    return conversations.filter((conversation) => {
+      const name = displayName(conversation).toLowerCase();
+      return name.includes(term) || conversation.contactPhone.includes(term);
+    });
+  }, [conversations, search]);
+
+  const messagesKey = ["/api/chats", selectedPhone, "messages", selectedChannelId] as const;
+
+  const { data: messagesData, isLoading: messagesLoading } = useQuery<MessagesResponse>({
+    queryKey: messagesKey,
+    queryFn: () =>
+      getJson(
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/messages?channelId=${selectedChannelId}&limit=100`
+      ),
+    enabled: selectedPhone !== null && selectedChannelId !== null,
+    refetchInterval: selectedPhone !== null ? MESSAGES_POLL_MS : false,
+  });
+
+  const messages = messagesData?.messages ?? [];
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [selectedPhone, messages.length]);
+
+  const sendMutation = useMutation({
+    mutationFn: async (payload: { phone: string; channelId: number; body: string }) => {
+      const res = await apiRequest(
+        "POST",
+        `/api/chats/${encodeURIComponent(payload.phone)}/send`,
+        { channelId: payload.channelId, body: payload.body }
+      );
+      const data = (await res.json()) as { success: boolean; message: InboxMessage };
+      return data.message;
+    },
+    onMutate: async (payload) => {
+      const key = ["/api/chats", payload.phone, "messages", payload.channelId];
+      await queryClient.cancelQueries({ queryKey: key });
+      const previous = queryClient.getQueryData<MessagesResponse>(key);
+
+      const optimistic: InboxMessage = {
+        id: -Date.now(),
+        channelId: payload.channelId,
+        contactPhone: payload.phone,
+        contactName: null,
+        direction: "out",
+        content: payload.body,
+        messageType: "text",
+        createdAt: new Date().toISOString(),
+        readAt: new Date().toISOString(),
+      };
+
+      queryClient.setQueryData<MessagesResponse>(key, (old) => ({
+        messages: [...(old?.messages ?? []), optimistic],
+        hasMore: old?.hasMore ?? false,
+      }));
+
+      return { previous, key };
+    },
+    onSuccess: (saved, payload) => {
+      const key = ["/api/chats", payload.phone, "messages", payload.channelId];
+      queryClient.setQueryData<MessagesResponse>(key, (old) => ({
+        messages: [...(old?.messages ?? []).filter((message) => message.id > 0), saved],
+        hasMore: old?.hasMore ?? false,
+      }));
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+    },
+    onError: (error: any, payload, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(context.key, context.previous);
+      }
+      setDraft(payload.body);
+      toast({
+        title: "Message not sent",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const selectedConversation = conversations.find(
+    (conversation) => conversation.contactPhone === selectedPhone
+  );
+
+  const handleSend = () => {
+    const body = draft.trim();
+    if (!body || !selectedPhone || !selectedChannelId || sendMutation.isPending) return;
+    setDraft("");
+    sendMutation.mutate({ phone: selectedPhone, channelId: selectedChannelId, body });
+  };
+
+  const webhookUrl =
+    typeof window !== "undefined" ? `${window.location.origin}/webhooks/whapi` : "/webhooks/whapi";
+
+  const copyWebhook = async () => {
+    try {
+      await navigator.clipboard.writeText(webhookUrl);
+      setCopiedWebhook(true);
+      setTimeout(() => setCopiedWebhook(false), 2000);
+    } catch {
+      toast({
+        title: "Copy failed",
+        description: "Select the URL and copy it manually.",
+        variant: "destructive",
+      });
+    }
+  };
+
+  return (
+    <div className="flex h-[calc(100vh-7rem)] min-h-[520px] gap-4">
+      {/* Conversation list */}
+      <Card className="flex w-80 shrink-0 flex-col overflow-hidden">
+        <div className="space-y-2 border-b p-3">
+          <div className="flex items-center justify-between">
+            <h1 className="flex items-center gap-2 text-lg font-semibold">
+              <MessageSquare className="h-5 w-5" />
+              Inbox
+            </h1>
+            <div className="flex items-center gap-1">
+              <Badge variant="secondary">{conversations.length}</Badge>
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => refetchChats()}
+                aria-label="Refresh conversations"
+              >
+                <RefreshCw className="h-4 w-4" />
+              </Button>
+            </div>
+          </div>
+
+          {whapiChannels.length > 0 && (
+            <Select
+              value={selectedChannelId ? String(selectedChannelId) : undefined}
+              onValueChange={(value) => {
+                setSelectedChannelId(Number(value));
+                setSelectedPhone(null);
+                setDraft("");
+              }}
+            >
+              <SelectTrigger data-testid="select-inbox-channel">
+                <SelectValue placeholder="Select a channel" />
+              </SelectTrigger>
+              <SelectContent>
+                {whapiChannels.map((channel) => (
+                  <SelectItem key={channel.id} value={String(channel.id)}>
+                    {channel.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+
+          <div className="relative">
+            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search conversations"
+              className="pl-8"
+              data-testid="input-inbox-search"
+            />
+          </div>
+        </div>
+
+        <ScrollArea className="flex-1">
+          {whapiChannels.length === 0 ? (
+            <div className="space-y-2 p-4 text-sm text-muted-foreground">
+              <p>No QR channels yet.</p>
+              <Link href="/channels" className="text-primary underline underline-offset-2">
+                Create a channel
+              </Link>
+            </div>
+          ) : chatsLoading ? (
+            <p className="p-4 text-sm text-muted-foreground">Loading conversations…</p>
+          ) : filteredConversations.length === 0 ? (
+            <p className="p-4 text-sm text-muted-foreground">
+              No conversations yet. New incoming messages will appear here.
+            </p>
+          ) : (
+            filteredConversations.map((conversation) => {
+              const active = conversation.contactPhone === selectedPhone;
+              return (
+                <button
+                  key={`${conversation.channelId}-${conversation.contactPhone}`}
+                  type="button"
+                  onClick={() => setSelectedPhone(conversation.contactPhone)}
+                  className={cn(
+                    "w-full border-b px-3 py-3 text-left transition-colors hover:bg-accent",
+                    active && "bg-accent"
+                  )}
+                  data-testid={`chat-conversation-${conversation.contactPhone}`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate text-sm font-medium">
+                      {displayName(conversation)}
+                    </span>
+                    <span className="shrink-0 text-[10px] text-muted-foreground">
+                      {conversationTime(conversation.lastMessageAt)}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex items-center justify-between gap-2">
+                    <span className="truncate text-xs text-muted-foreground">
+                      {conversation.lastDirection === "out" ? "You: " : ""}
+                      {conversation.lastMessage}
+                    </span>
+                    {conversation.unreadCount > 0 && (
+                      <Badge className="h-5 min-w-5 shrink-0 justify-center px-1 text-[10px]">
+                        {conversation.unreadCount}
+                      </Badge>
+                    )}
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </ScrollArea>
+
+        <div className="space-y-1 border-t p-2 text-[10px] text-muted-foreground">
+          <div className="flex items-center gap-1">
+            <span className="shrink-0">WHAPI webhook:</span>
+            <code className="truncate">{webhookUrl}</code>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-6 w-6 shrink-0"
+              onClick={copyWebhook}
+              aria-label="Copy webhook URL"
+            >
+              {copiedWebhook ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            </Button>
+          </div>
+          <p>Add this URL in the channel's WHAPI settings for the “messages” event.</p>
+        </div>
+      </Card>
+
+      {/* Chat window */}
+      <Card className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {!selectedPhone ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground">
+            <MessageSquare className="h-10 w-10" />
+            <p className="text-sm">Select a conversation to view messages.</p>
+          </div>
+        ) : (
+          <>
+            <div className="flex items-center justify-between gap-3 border-b p-3">
+              <div className="min-w-0">
+                <p className="truncate font-medium">
+                  {selectedConversation
+                    ? displayName(selectedConversation)
+                    : `+${selectedPhone}`}
+                </p>
+                <p className="text-xs text-muted-foreground">+{selectedPhone}</p>
+              </div>
+              <Badge variant="outline" className="shrink-0">
+                QR
+              </Badge>
+            </div>
+
+            <div className="flex-1 overflow-y-auto bg-muted/20 p-4">
+              {messagesLoading ? (
+                <p className="text-sm text-muted-foreground">Loading messages…</p>
+              ) : messages.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No messages yet. Say hello.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {messages.map((message) => {
+                    const outbound = message.direction === "out";
+                    return (
+                      <div
+                        key={message.id}
+                        className={cn("flex", outbound ? "justify-end" : "justify-start")}
+                        data-testid={`chat-message-${message.id}`}
+                      >
+                        <div
+                          className={cn(
+                            "max-w-[78%] rounded-lg px-3 py-2 text-sm shadow-sm",
+                            outbound
+                              ? "rounded-br-none bg-primary text-primary-foreground"
+                              : "rounded-bl-none border bg-background"
+                          )}
+                        >
+                          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+                          <p
+                            className={cn(
+                              "mt-1 text-right text-[10px]",
+                              outbound
+                                ? "text-primary-foreground/70"
+                                : "text-muted-foreground"
+                            )}
+                          >
+                            {format(new Date(message.createdAt), "HH:mm")}
+                          </p>
+                        </div>
+                      </div>
+                    );
+                  })}
+                  <div ref={bottomRef} />
+                </div>
+              )}
+            </div>
+
+            <form
+              className="flex items-end gap-2 border-t p-3"
+              onSubmit={(event) => {
+                event.preventDefault();
+                handleSend();
+              }}
+            >
+              <Textarea
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" && !event.shiftKey) {
+                    event.preventDefault();
+                    handleSend();
+                  }
+                }}
+                placeholder="Type a message…"
+                rows={1}
+                className="max-h-32 min-h-[40px] resize-none"
+                data-testid="textarea-inbox-message"
+              />
+              <Button
+                type="submit"
+                size="icon"
+                disabled={!draft.trim() || sendMutation.isPending}
+                aria-label="Send message"
+                data-testid="button-inbox-send"
+              >
+                <Send className="h-4 w-4" />
+              </Button>
+            </form>
+          </>
+        )}
+      </Card>
+    </div>
+  );
+}

@@ -8,6 +8,7 @@ import { hashPassword, comparePassword, generateToken, requireAuth, requireAdmin
 import { generateToken as generateShareToken, hashToken as hashShareToken, assignSlot, serializeShareLink, timingEqualizeCompare, projectBooking, filterBookingsByConfig, buildCsvHeader, buildCsvRow, getShareBookingsForLink, enrichBookingsForUser } from "./share-links";
 import { createWebChatLink, rotateWebChatLink, serializeWebChatLink } from "./chat-links";
 import { registerApiV1Routes } from "./api-v1";
+import { registerInboxRoutes } from "./inbox";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
@@ -15291,4 +15292,7 @@ export function registerRoutes(app: Express) {
 
   // White-label REST API: API key management + /api/v1/messages/send.
   registerApiV1Routes(app);
+
+  // WHAPI Inbox: webhook receiver + conversation APIs.
+  registerInboxRoutes(app);
 }

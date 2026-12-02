@@ -92,6 +92,12 @@ export function AppSidebar() {
       pageKey: "channels",
     },
     {
+      title: "Inbox",
+      url: "/inbox",
+      icon: MessageSquare,
+      pageKey: "channels",
+    },
+    {
       title: "Safety Meter",
       url: "/safety-meter",
       icon: ShieldCheck,

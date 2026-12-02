@@ -24,6 +24,7 @@ export const channelDaysSourceEnum = pgEnum("channel_days_source", ["ADMIN_MANUA
 export const workflowExecutionStatusEnum = pgEnum("workflow_execution_status", ["SUCCESS", "ERROR"]);
 export const incomingMessageTypeEnum = pgEnum("incoming_message_type", ["text", "button_reply", "other"]);
 export const lastReplyTypeEnum = pgEnum("last_reply_type", ["text", "buttons_reply", "list_reply", "other"]);
+export const chatDirectionEnum = pgEnum("chat_direction", ["in", "out"]);
 export const planRequestStatusEnum = pgEnum("plan_request_status", ["PENDING", "REVIEWED", "CONTACTED", "CONVERTED", "REJECTED"]);
 export const bulkLogLevelEnum = pgEnum("bulk_log_level", ["info", "warn", "error"]);
 export const bulkLogCategoryEnum = pgEnum("bulk_log_category", ["send", "webhook", "status", "reply", "error"]);
@@ -80,6 +81,7 @@ export const usersRelations = relations(users, ({ many, one }) => ({
   mediaUploads: many(mediaUploads),
   subscribers: many(subscribers),
   apiKeys: many(apiKeys),
+  chatMessages: many(chatMessages),
 }));
 
 // White-label REST API keys. Only the SHA-256 hash is stored; `keyPrefix` and
@@ -428,6 +430,7 @@ export const channelsRelations = relations(channels, ({ one, many }) => ({
   }),
   jobs: many(jobs),
   daysLedger: many(channelDaysLedger),
+  chatMessages: many(chatMessages),
 }));
 
 // Templates table
@@ -558,6 +561,42 @@ export const messagesRelations = relations(messages, ({ one }) => ({
     fields: [messages.jobId],
     references: [jobs.id],
   }),
+}));
+
+// Inbox chat messages (WHAPI first). Separate from `messages`, which is tied to
+// a campaign `job`; this table stores 1:1 conversation history in both
+// directions and is the source of truth for the Inbox page.
+export const chatMessages = pgTable("chat_messages", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  channelId: integer("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+  provider: providerEnum("provider").notNull().default("whapi"),
+  providerMessageId: text("provider_message_id"),
+  contactPhone: text("contact_phone").notNull(), // digits only, from chat_id
+  contactName: text("contact_name"),
+  direction: chatDirectionEnum("direction").notNull(),
+  content: text("content").notNull().default(""),
+  messageType: varchar("message_type", { length: 50 }).notNull().default("text"),
+  // Inbound messages start unread; opening the chat stamps this.
+  readAt: timestamp("read_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  historyIdx: index("chat_messages_history_idx").on(
+    table.channelId,
+    table.contactPhone,
+    table.createdAt
+  ),
+  dedupeIdx: uniqueIndex("chat_messages_provider_idx").on(
+    table.channelId,
+    table.providerMessageId
+  ),
+  userIdx: index("chat_messages_user_idx").on(table.userId),
+}));
+
+export const chatMessagesRelations = relations(chatMessages, ({ one }) => ({
+  user: one(users, { fields: [chatMessages.userId], references: [users.id] }),
+  channel: one(channels, { fields: [chatMessages.channelId], references: [channels.id] }),
 }));
 
 // Workflows table (for Chatbot)
@@ -1600,6 +1639,8 @@ export const insertMessageSchema = createInsertSchema(messages, {
   buttons: z.array(buttonSchema).default([]), // Validate and normalize buttons
 });
 
+export const insertChatMessageSchema = createInsertSchema(chatMessages);
+
 export const insertWorkflowSchema = createInsertSchema(workflows, {
   name: z.string().min(1),
 });
@@ -1801,6 +1842,8 @@ export type Job = typeof jobs.$inferSelect;
 export type InsertJob = z.infer<typeof insertJobSchema>;
 export type Message = typeof messages.$inferSelect;
 export type InsertMessage = z.infer<typeof insertMessageSchema>;
+export type ChatMessage = typeof chatMessages.$inferSelect;
+export type InsertChatMessage = z.infer<typeof insertChatMessageSchema>;
 export type Workflow = typeof workflows.$inferSelect;
 export type InsertWorkflow = z.infer<typeof insertWorkflowSchema>;
 export type ConversationState = typeof conversationStates.$inferSelect;
