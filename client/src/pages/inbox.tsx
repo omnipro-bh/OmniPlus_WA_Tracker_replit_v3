@@ -9,7 +9,6 @@ import {
   History,
   Loader2,
   MessageSquare,
-  RefreshCw,
   Search,
   Send,
 } from "lucide-react";
@@ -167,6 +166,7 @@ export default function Inbox() {
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  const [messageLimit, setMessageLimit] = useState(100);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const { data: channels = [] } = useQuery<InboxChannel[]>({
@@ -184,7 +184,7 @@ export default function Inbox() {
     }
   }, [whapiChannels, selectedChannelId]);
 
-  const { data: chatsData, isLoading: chatsLoading, refetch: refetchChats } = useQuery<{
+  const { data: chatsData, isLoading: chatsLoading } = useQuery<{
     chats: Conversation[];
   }>({
     queryKey: ["/api/chats", selectedChannelId],
@@ -204,19 +204,30 @@ export default function Inbox() {
     });
   }, [conversations, search]);
 
-  const messagesKey = ["/api/chats", selectedPhone, "messages", selectedChannelId] as const;
+  const messagesKey = [
+    "/api/chats",
+    selectedPhone,
+    "messages",
+    selectedChannelId,
+    messageLimit,
+  ] as const;
 
   const { data: messagesData, isLoading: messagesLoading } = useQuery<MessagesResponse>({
     queryKey: messagesKey,
     queryFn: () =>
       getJson(
-        `/api/chats/${encodeURIComponent(selectedPhone!)}/messages?channelId=${selectedChannelId}&limit=100`
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/messages?channelId=${selectedChannelId}&limit=${messageLimit}`
       ),
     enabled: selectedPhone !== null && selectedChannelId !== null,
     refetchInterval: selectedPhone !== null ? MESSAGES_POLL_MS : false,
   });
 
   const messages = messagesData?.messages ?? [];
+
+  // Reset the loaded-window size whenever the open chat changes.
+  useEffect(() => {
+    setMessageLimit(100);
+  }, [selectedPhone]);
 
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -233,9 +244,8 @@ export default function Inbox() {
       return data.message;
     },
     onMutate: async (payload) => {
-      const key = ["/api/chats", payload.phone, "messages", payload.channelId];
-      await queryClient.cancelQueries({ queryKey: key });
-      const previous = queryClient.getQueryData<MessagesResponse>(key);
+      await queryClient.cancelQueries({ queryKey: messagesKey });
+      const previous = queryClient.getQueryData<MessagesResponse>(messagesKey);
 
       const optimistic: InboxMessage = {
         id: -Date.now(),
@@ -256,16 +266,15 @@ export default function Inbox() {
         readAt: new Date().toISOString(),
       };
 
-      queryClient.setQueryData<MessagesResponse>(key, (old) => ({
+      queryClient.setQueryData<MessagesResponse>(messagesKey, (old) => ({
         messages: [...(old?.messages ?? []), optimistic],
         hasMore: old?.hasMore ?? false,
       }));
 
-      return { previous, key };
+      return { previous };
     },
-    onSuccess: (saved, payload) => {
-      const key = ["/api/chats", payload.phone, "messages", payload.channelId];
-      queryClient.setQueryData<MessagesResponse>(key, (old) => ({
+    onSuccess: (saved) => {
+      queryClient.setQueryData<MessagesResponse>(messagesKey, (old) => ({
         messages: [...(old?.messages ?? []).filter((message) => message.id > 0), saved],
         hasMore: old?.hasMore ?? false,
       }));
@@ -273,7 +282,7 @@ export default function Inbox() {
     },
     onError: (error: any, payload, context) => {
       if (context?.previous) {
-        queryClient.setQueryData(context.key, context.previous);
+        queryClient.setQueryData(messagesKey, context.previous);
       }
       setDraft(payload.body);
       toast({
@@ -293,13 +302,6 @@ export default function Inbox() {
     if (!body || !selectedPhone || !selectedChannelId || sendMutation.isPending) return;
     setDraft("");
     sendMutation.mutate({ phone: selectedPhone, channelId: selectedChannelId, body });
-  };
-
-  const handleRefresh = () => {
-    refetchChats();
-    if (selectedPhone) {
-      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
-    }
   };
 
   const syncMutation = useMutation({
@@ -334,6 +336,41 @@ export default function Inbox() {
   const handleSyncHistory = () => {
     if (!selectedChannelId || syncMutation.isPending) return;
     syncMutation.mutate(selectedChannelId);
+  };
+
+  // Fetch older messages for the open chat: backfill its history from WHAPI,
+  // then widen the message window so the newly-synced rows appear.
+  const loadMoreMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest(
+        "POST",
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/sync`,
+        { channelId: selectedChannelId }
+      );
+      return (await res.json()) as { success: boolean; messages: number };
+    },
+    onSuccess: (result) => {
+      setMessageLimit((limit) => limit + 100);
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      if (result.messages > 0) {
+        toast({
+          title: "Older messages loaded",
+          description: `${result.messages} message${result.messages === 1 ? "" : "s"} fetched.`,
+        });
+      }
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Load failed",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const handleLoadMore = () => {
+    if (!selectedPhone || !selectedChannelId || loadMoreMutation.isPending) return;
+    loadMoreMutation.mutate();
   };
 
   const webhookUrl =
@@ -380,14 +417,6 @@ export default function Inbox() {
                   <History className="h-3.5 w-3.5" />
                 )}
                 Sync
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={handleRefresh}
-                aria-label="Refresh conversations"
-              >
-                <RefreshCw className="h-4 w-4" />
               </Button>
             </div>
           </div>
@@ -515,9 +544,25 @@ export default function Inbox() {
                 </p>
                 <p className="text-xs text-muted-foreground">+{selectedPhone}</p>
               </div>
-              <Badge variant="outline" className="shrink-0">
-                QR
-              </Badge>
+              <div className="flex shrink-0 items-center gap-1">
+                <Badge variant="outline">QR</Badge>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1 px-2 text-xs"
+                  onClick={handleLoadMore}
+                  disabled={loadMoreMutation.isPending || !messagesData?.hasMore}
+                  title="Fetch older messages for this chat from WHAPI"
+                  data-testid="button-inbox-load-more"
+                >
+                  {loadMoreMutation.isPending ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <History className="h-3.5 w-3.5" />
+                  )}
+                  Load More
+                </Button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto bg-muted/20 p-4">

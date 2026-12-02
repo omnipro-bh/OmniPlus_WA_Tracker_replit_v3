@@ -116,6 +116,8 @@ test("inboxTimestampDate converts Unix seconds and falls back safely", () => {
   assert.equal(inboxTimestampDate(1712995245).toISOString(), "2024-04-13T08:00:45.000Z");
   assert.ok(inboxTimestampDate(undefined) instanceof Date);
   assert.ok(inboxTimestampDate("nope") instanceof Date);
+  // Millisecond timestamps are tolerated instead of producing a far-future date.
+  assert.equal(inboxTimestampDate(1712995245000).toISOString(), "2024-04-13T08:00:45.000Z");
 });
 
 test("toIsoTimestamp treats naive SQL timestamps as UTC", () => {

@@ -9,7 +9,7 @@ import * as messaging from "./messaging";
 import { fetchWhapiMedia } from "./whapi";
 import { requireAuth, type AuthRequest } from "./auth";
 import { isSubscriptionExempt } from "./demo-account";
-import { buildChatMessageRow, syncChannelHistory } from "./inbox-sync";
+import { buildChatMessageRow, syncChannelHistory, syncChatHistory } from "./inbox-sync";
 import {
   normalizeInboxPhone,
   toIsoTimestamp,
@@ -33,7 +33,9 @@ import {
 
 const MAX_MESSAGE_LENGTH = 4096;
 const DEFAULT_PAGE_SIZE = 50;
-const MAX_PAGE_SIZE = 200;
+// "Load More" widens the window past the default; cap it so a single request
+// never pulls an unbounded number of rows.
+const MAX_PAGE_SIZE = 1000;
 // WHAPI media ids look like "abc123-1a2b-3c4d"; the pattern also blocks path tricks.
 const MEDIA_ID_PATTERN = /^[A-Za-z0-9]+-[0-9a-fA-F-]+$/;
 
@@ -332,6 +334,44 @@ export function registerInboxRoutes(app: Express) {
       });
     }
   });
+
+  // Per-chat "Load More": backfill one conversation's older history from WHAPI.
+  app.post(
+    "/api/chats/:contactPhone/sync",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.body?.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+        if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+          return res
+            .status(400)
+            .json({ error: "Inbox sync currently supports QR (WHAPI) channels only." });
+        }
+
+        const result = await syncChatHistory(channel, phone);
+        res.json({ success: true, ...result });
+      } catch (error: any) {
+        console.error("[Inbox] Chat sync error:", error);
+        res.status(502).json({
+          error: error?.message || "Failed to sync chat history from WHAPI",
+        });
+      }
+    }
+  );
 
   app.get(
     "/api/chats/:contactPhone/messages",

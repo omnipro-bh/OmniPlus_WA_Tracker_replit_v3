@@ -1,4 +1,4 @@
-import { and, desc, eq, isNotNull, max, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, max, min, sql } from "drizzle-orm";
 import { db } from "./db";
 import { channels, chatContacts, chatMessages } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
@@ -33,6 +33,9 @@ const CHATS_PER_RUN = 30;
 const FIRST_SYNC_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
 // Re-read a minute before the newest stored message to avoid clock skew gaps.
 const SYNC_OVERLAP_SECONDS = 60;
+// Hard safety cap: never walk more than this many pages (10k messages) per chat
+// per phase. Real conversations finish well before this.
+const MAX_HISTORY_PAGES = 100;
 
 export interface InboxSyncResult {
   channelId: number;
@@ -127,36 +130,28 @@ async function syncChannelChats(channel: Channel): Promise<number> {
   return rows.length;
 }
 
-/** Pull one chat's messages newer than what we already store. */
-async function syncChatMessages(channel: Channel, phone: string): Promise<number> {
-  const token = channel.whapiChannelToken;
-  if (!token) return 0;
+function toUnixSeconds(value: unknown): number | null {
+  if (!value) return null;
+  const date = value instanceof Date ? value : new Date(value as any);
+  const seconds = Math.floor(date.getTime() / 1000);
+  return Number.isFinite(seconds) ? seconds : null;
+}
 
-  const [newest] = await db
-    .select({ newestAt: max(chatMessages.createdAt) })
-    .from(chatMessages)
-    .where(and(eq(chatMessages.channelId, channel.id), eq(chatMessages.contactPhone, phone)));
-
-  const nowSeconds = Math.floor(Date.now() / 1000);
-  const newestSeconds = newest?.newestAt ? Math.floor(new Date(newest.newestAt).getTime() / 1000) : null;
-  const timeFrom =
-    newestSeconds !== null
-      ? Math.max(newestSeconds - SYNC_OVERLAP_SECONDS, 0)
-      : nowSeconds - FIRST_SYNC_LOOKBACK_SECONDS;
-
-  const remote = await listWhapiChatMessages(token, `${phone}@s.whatsapp.net`, {
-    count: MESSAGES_PER_CHAT,
-    timeFrom,
-  });
-
-  // Backfilled history is stored as read: it is not new traffic, and counting it
-  // as unread would inflate every badge.
+/**
+ * Insert a page of messages. New rows are inserted; rows that already exist have
+ * their media fields backfilled (older rows predate the media columns and were
+ * stored with no media). Returns the number of NEW rows.
+ */
+async function upsertChatMessages(
+  channel: Channel,
+  phone: string,
+  messages: any[]
+): Promise<number> {
   const readAt = new Date();
-  const rows = remote.flatMap((message: any) => {
+  const rows = messages.flatMap((message: any) => {
     const row = buildChatMessageRow(channel, phone, message, { readAt });
     return row ? [row] : [];
   });
-
   if (rows.length === 0) return 0;
 
   const inserted = await db
@@ -167,7 +162,110 @@ async function syncChatMessages(channel: Channel, phone: string): Promise<number
     })
     .returning({ id: chatMessages.id });
 
+  // Backfill media/caption for rows that already existed but were stored before
+  // the media columns landed. COALESCE never overwrites non-null data.
+  const mediaRows = rows.filter(
+    (row) => row.mediaId || row.mediaUrl || row.caption || row.mediaMimeType || row.mediaFileName
+  );
+  if (mediaRows.length > 0) {
+    await db
+      .insert(chatMessages)
+      .values(mediaRows)
+      .onConflictDoUpdate({
+        target: [chatMessages.channelId, chatMessages.providerMessageId],
+        set: {
+          mediaId: sql`COALESCE(${chatMessages.mediaId}, excluded.media_id)`,
+          mediaUrl: sql`COALESCE(${chatMessages.mediaUrl}, excluded.media_url)`,
+          mediaType: sql`COALESCE(${chatMessages.mediaType}, excluded.media_type)`,
+          mediaMimeType: sql`COALESCE(${chatMessages.mediaMimeType}, excluded.media_mime_type)`,
+          mediaFileName: sql`COALESCE(${chatMessages.mediaFileName}, excluded.media_file_name)`,
+          caption: sql`COALESCE(${chatMessages.caption}, excluded.caption)`,
+          updatedAt: new Date(),
+        },
+      });
+  }
+
   return inserted.length;
+}
+
+/**
+ * Sync one chat's full history.
+ *
+ * Two phases, both newest-first:
+ *  1. Forward — messages newer than the newest we store (or the last 30 days on
+ *     a first run), paged via `offset`.
+ *  2. Backward — messages older than the oldest we store, paged via `time_to`
+ *     until the page comes back short/empty (the beginning of the chat).
+ *
+ * Both phases re-read the same dedupe index, so repeats are cheap: once the
+ * backfill has reached the beginning, the backward phase returns an empty page
+ * immediately and the forward phase only pulls genuinely new messages.
+ */
+async function syncChatMessages(channel: Channel, phone: string): Promise<number> {
+  const token = channel.whapiChannelToken;
+  if (!token) return 0;
+
+  const [bounds] = await db
+    .select({ newestAt: max(chatMessages.createdAt), oldestAt: min(chatMessages.createdAt) })
+    .from(chatMessages)
+    .where(and(eq(chatMessages.channelId, channel.id), eq(chatMessages.contactPhone, phone)));
+
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const newestSeconds = toUnixSeconds(bounds?.newestAt);
+  const oldestSeconds = toUnixSeconds(bounds?.oldestAt);
+
+  let inserted = 0;
+
+  // Phase 1 — forward (new messages).
+  const forwardFrom =
+    newestSeconds !== null
+      ? Math.max(newestSeconds - SYNC_OVERLAP_SECONDS, 0)
+      : nowSeconds - FIRST_SYNC_LOOKBACK_SECONDS;
+  for (
+    let offset = 0;
+    offset < MAX_HISTORY_PAGES * MESSAGES_PER_CHAT;
+    offset += MESSAGES_PER_CHAT
+  ) {
+    const page = await listWhapiChatMessages(token, `${phone}@s.whatsapp.net`, {
+      count: MESSAGES_PER_CHAT,
+      offset,
+      timeFrom: forwardFrom,
+    });
+    if (page.length === 0) break;
+    inserted += await upsertChatMessages(channel, phone, page);
+    if (page.length < MESSAGES_PER_CHAT) break;
+  }
+
+  // Phase 2 — backward (older history), until the beginning of the chat.
+  let backTo = oldestSeconds !== null ? oldestSeconds - 1 : forwardFrom - 1;
+  for (let i = 0; i < MAX_HISTORY_PAGES; i++) {
+    const page = await listWhapiChatMessages(token, `${phone}@s.whatsapp.net`, {
+      count: MESSAGES_PER_CHAT,
+      timeTo: backTo,
+    });
+    if (page.length === 0) break;
+    inserted += await upsertChatMessages(channel, phone, page);
+
+    const pageOldest = Math.min(
+      ...page
+        .map((message: any) => Number(message?.timestamp))
+        .filter((value: number) => Number.isFinite(value) && value > 0)
+    );
+    if (!Number.isFinite(pageOldest) || pageOldest <= 0) break;
+    backTo = pageOldest - 1;
+    if (page.length < MESSAGES_PER_CHAT) break;
+  }
+
+  return inserted;
+}
+
+/** Sync a single chat's history (used by the "Load More" button). */
+export async function syncChatHistory(
+  channel: Channel,
+  phone: string
+): Promise<{ channelId: number; messages: number }> {
+  const messages = await syncChatMessages(channel, phone);
+  return { channelId: channel.id, messages };
 }
 
 /**

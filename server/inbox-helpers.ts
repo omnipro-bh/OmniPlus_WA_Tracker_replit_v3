@@ -266,11 +266,16 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
   }
 }
 
-/** WHAPI timestamps are Unix seconds; fall back to now for bad values. */
+/**
+ * WHAPI timestamps are Unix seconds; fall back to now for bad values. Tolerates
+ * millisecond timestamps (>= 1e12) defensively so a unit change can never make
+ * a message show a bogus far-future date.
+ */
 export function inboxTimestampDate(timestamp: unknown): Date {
-  const seconds = Number(timestamp);
-  if (Number.isFinite(seconds) && seconds > 0) {
-    const date = new Date(seconds * 1000);
+  const value = Number(timestamp);
+  if (Number.isFinite(value) && value > 0) {
+    const ms = value < 1e12 ? value * 1000 : value;
+    const date = new Date(ms);
     if (!Number.isNaN(date.getTime())) return date;
   }
   return new Date();
