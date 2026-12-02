@@ -5,6 +5,7 @@ import {
   extractInboxContent,
   inboxTimestampDate,
   normalizeInboxPhone,
+  toIsoTimestamp,
 } from "./inbox-helpers";
 
 test("normalizeInboxPhone extracts digits from private chat ids", () => {
@@ -66,4 +67,14 @@ test("inboxTimestampDate converts Unix seconds and falls back safely", () => {
   assert.equal(inboxTimestampDate(1712995245).toISOString(), "2024-04-13T08:00:45.000Z");
   assert.ok(inboxTimestampDate(undefined) instanceof Date);
   assert.ok(inboxTimestampDate("nope") instanceof Date);
+});
+
+test("toIsoTimestamp treats naive SQL timestamps as UTC", () => {
+  assert.equal(toIsoTimestamp("2026-12-02 08:11:28"), "2026-12-02T08:11:28.000Z");
+  assert.equal(toIsoTimestamp("2026-12-02 08:11:28.766"), "2026-12-02T08:11:28.766Z");
+  assert.equal(toIsoTimestamp(new Date("2026-12-02T08:11:28Z")), "2026-12-02T08:11:28.000Z");
+  assert.equal(toIsoTimestamp("2026-12-02T08:11:28.000Z"), "2026-12-02T08:11:28.000Z");
+  assert.equal(toIsoTimestamp(null), null);
+  assert.equal(toIsoTimestamp(""), null);
+  assert.equal(toIsoTimestamp("not-a-date"), null);
 });

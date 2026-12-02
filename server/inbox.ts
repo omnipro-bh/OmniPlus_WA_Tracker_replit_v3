@@ -11,6 +11,7 @@ import {
   extractInboxContent,
   inboxTimestampDate,
   normalizeInboxPhone,
+  toIsoTimestamp,
   type WhapiInboxMessage,
 } from "./inbox-helpers";
 
@@ -190,7 +191,12 @@ export function registerInboxRoutes(app: Express) {
       `);
 
       const rows = ((result as any).rows ?? []) as Array<Record<string, unknown>>;
-      res.json({ chats: rows });
+      res.json({
+        chats: rows.map((row) => ({
+          ...row,
+          lastMessageAt: toIsoTimestamp(row.lastMessageAt),
+        })),
+      });
     } catch (error: any) {
       console.error("[Inbox] List chats error:", error);
       res.status(500).json({ error: "Failed to load conversations" });

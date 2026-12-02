@@ -161,3 +161,21 @@ export function inboxTimestampDate(timestamp: unknown): Date {
   }
   return new Date();
 }
+
+/**
+ * Raw `db.execute` rows bypass the pg driver's date parser, so timestamp
+ * columns arrive as naive "YYYY-MM-DD HH:mm:ss" strings. The columns store UTC
+ * (the container runs Etc/UTC and drizzle's timestamp mapping assumes UTC), so
+ * mark the value as UTC before parsing; otherwise the browser treats it as
+ * local time and every conversation clock is shifted.
+ */
+export function toIsoTimestamp(value: unknown): string | null {
+  if (value instanceof Date) return value.toISOString();
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  const candidate = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(\.\d+)?$/.test(raw)
+    ? `${raw.replace(" ", "T")}Z`
+    : raw;
+  const date = new Date(candidate);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
