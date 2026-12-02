@@ -75,6 +75,12 @@ export interface WhapiInboxMessage {
     }>;
   };
   buttons?: Array<{ type?: string; text?: string; id?: string }>;
+  context?: {
+    quoted_id?: string;
+    quoted_type?: string;
+    quoted_content?: Record<string, unknown>;
+    quoted_author?: unknown;
+  };
   action?: { type?: string; emoji?: string };
   system?: { body?: string };
 }
@@ -157,6 +163,11 @@ export interface InboxPayload {
     title: string;
     rows: Array<{ id: string; title: string; description: string | null }>;
   }> | null;
+  quoted: {
+    id: string;
+    type: string;
+    text: string;
+  } | null;
 }
 
 // Message type → payload key holding the media descriptor.
@@ -424,41 +435,62 @@ function hsmHeaderText(hsm: WhapiInboxMessage["hsm"]): string | null {
   return null;
 }
 
+// Quoted message preview from `context.quoted_content` (a MessageContent union).
+function quotedPayload(message: WhapiInboxMessage): InboxPayload["quoted"] {
+  const ctx = message.context;
+  const content = ctx?.quoted_content as Record<string, unknown> | undefined;
+  const quotedId = firstText(ctx?.quoted_id);
+  if (!quotedId && !content) return null;
+
+  const text = firstText(
+    (content?.text as Record<string, unknown> | undefined)?.body,
+    content?.body,
+    textOf((content?.header as Record<string, unknown> | undefined)?.text),
+    content?.header,
+    content?.caption,
+    content?.label
+  );
+
+  return {
+    id: quotedId,
+    type: firstText(ctx?.quoted_type) || "text",
+    text: text || "[Quoted message]",
+  };
+}
+
 /**
  * Extract the structured rich-message payload (header, footer, buttons, list
- * sections) for template/interactive/list messages. Null for other types.
+ * sections, quoted reply) for template/interactive/list/quote messages. Null
+ * when there is nothing structured to render.
  */
 export function extractInboxPayload(message: WhapiInboxMessage): InboxPayload | null {
   const type = String(message.type ?? "").toLowerCase();
+  const quoted = quotedPayload(message);
+
+  let header: string | null = null;
+  let footer: string | null = null;
+  let buttons: InboxPayload["buttons"] = null;
+  let sections: InboxPayload["sections"] = null;
 
   if (type === "hsm" || type === "template") {
-    return {
-      header: hsmHeaderText(message.hsm) || firstText(message.template?.header?.text) || null,
-      footer: firstText(message.hsm?.footer, (message.template as any)?.footer) || null,
-      buttons: normalizeButtons(message.hsm?.buttons ?? (message.template as any)?.buttons),
-      sections: null,
-    };
+    header = hsmHeaderText(message.hsm) || firstText(message.template?.header?.text) || null;
+    footer = firstText(message.hsm?.footer, (message.template as any)?.footer) || null;
+    buttons = normalizeButtons(message.hsm?.buttons ?? (message.template as any)?.buttons);
+  } else if (type === "interactive") {
+    header = firstText(message.interactive?.header) || null;
+    footer = firstText(message.interactive?.footer) || null;
+    buttons = normalizeButtons(message.interactive?.buttons);
+  } else if (type === "list") {
+    header = firstText(message.list?.header) || null;
+    footer = firstText(message.list?.footer) || null;
+    sections = normalizeSections((message.list as any)?.sections);
   }
 
-  if (type === "interactive") {
-    return {
-      header: firstText(message.interactive?.header) || null,
-      footer: firstText(message.interactive?.footer) || null,
-      buttons: normalizeButtons(message.interactive?.buttons),
-      sections: null,
-    };
+  if (!header && !footer && !buttons && !sections && !quoted) {
+    return null;
   }
 
-  if (type === "list") {
-    return {
-      header: firstText(message.list?.header) || null,
-      footer: firstText(message.list?.footer) || null,
-      buttons: null,
-      sections: normalizeSections((message.list as any)?.sections),
-    };
-  }
-
-  return null;
+  return { header, footer, buttons, sections, quoted };
 }
 
 /**

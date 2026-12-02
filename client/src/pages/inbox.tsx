@@ -59,6 +59,11 @@ type InboxPayload = {
     title: string;
     rows: Array<{ id: string; title: string; description: string | null }>;
   }> | null;
+  quoted: {
+    id: string;
+    type: string;
+    text: string;
+  } | null;
 };
 
 type InboxMessage = {
@@ -603,6 +608,20 @@ export default function Inbox() {
                           )}
                         >
                           <MediaAttachment message={message} />
+                          {message.payload?.quoted && (
+                            <div
+                              className={cn(
+                                "mb-1 border-l-2 pl-2 text-xs",
+                                outbound
+                                  ? "border-primary-foreground/50 text-primary-foreground/80"
+                                  : "border-muted-foreground/40 text-muted-foreground"
+                              )}
+                            >
+                              <p className="line-clamp-2 whitespace-pre-wrap break-words">
+                                {message.payload.quoted.text}
+                              </p>
+                            </div>
+                          )}
                           {message.payload?.header && (
                             <p
                               className={cn(

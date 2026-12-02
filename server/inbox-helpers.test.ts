@@ -204,6 +204,7 @@ test("extractInboxPayload retains header, footer, buttons and sections", () => {
         { id: "ButtonsV3:btn3", text: "Cancel" },
       ],
       sections: null,
+      quoted: null,
     }
   );
 
@@ -212,7 +213,7 @@ test("extractInboxPayload retains header, footer, buttons and sections", () => {
       type: "hsm",
       hsm: { header: { type: "text", text: { body: "order" } }, body: "Your order 2233 is ready" },
     }),
-    { header: "order", footer: null, buttons: null, sections: null }
+    { header: "order", footer: null, buttons: null, sections: null, quoted: null }
   );
 
   assert.deepEqual(
@@ -246,11 +247,57 @@ test("extractInboxPayload retains header, footer, buttons and sections", () => {
           ],
         },
       ],
+      quoted: null,
     }
   );
 
   // Non-rich types have no payload.
   assert.equal(extractInboxPayload({ type: "text", text: { body: "hi" } }), null);
+});
+
+test("extractInboxPayload captures quoted replies", () => {
+  assert.deepEqual(
+    extractInboxPayload({
+      type: "reply",
+      reply: { type: "buttons_reply", buttons_reply: { title: "Subscribe" } },
+      context: {
+        quoted_id: "zotd4buagcM9ig",
+        quoted_type: "hsm",
+        quoted_content: {
+          header: { type: "text", text: { body: "Whatsapp Solutions" } },
+          body: "Hi, we have provide whatsapp solution",
+          footer: "Omni Plus",
+        },
+      },
+    }),
+    {
+      header: null,
+      footer: null,
+      buttons: null,
+      sections: null,
+      quoted: {
+        id: "zotd4buagcM9ig",
+        type: "hsm",
+        text: "Hi, we have provide whatsapp solution",
+      },
+    }
+  );
+
+  // A quoted text message previews its body.
+  assert.deepEqual(
+    extractInboxPayload({
+      type: "text",
+      text: { body: "please call me" },
+      context: { quoted_id: "abc", quoted_type: "text", quoted_content: { text: { body: "hello there" } } },
+    }),
+    {
+      header: null,
+      footer: null,
+      buttons: null,
+      sections: null,
+      quoted: { id: "abc", type: "text", text: "hello there" },
+    }
+  );
 });
 
 test("inboxTimestampDate converts Unix seconds and falls back safely", () => {
