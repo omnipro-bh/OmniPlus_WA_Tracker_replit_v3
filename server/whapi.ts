@@ -57,7 +57,7 @@ export async function listWhapiChatMessages(
   channelToken: string,
   chatId: string,
   options: { count?: number; offset?: number; timeFrom?: number; timeTo?: number } = {}
-): Promise<any[]> {
+): Promise<{ messages: any[]; total: number }> {
   const count = Math.min(Math.max(options.count ?? 100, 1), 500);
   const offset = Math.max(options.offset ?? 0, 0);
   const params = new URLSearchParams({ count: String(count), offset: String(offset) });
@@ -76,7 +76,12 @@ export async function listWhapiChatMessages(
     `/messages/list/${encodedChatId}?${params.toString()}`,
     channelToken
   );
-  return Array.isArray(data?.messages) ? data.messages : [];
+  return {
+    messages: Array.isArray(data?.messages) ? data.messages : [],
+    // WHAPI reports the total number of messages in the chat (not just the
+    // requested page) — the sync uses this to page by offset to the beginning.
+    total: Number(data?.total) || 0,
+  };
 }
 
 /**

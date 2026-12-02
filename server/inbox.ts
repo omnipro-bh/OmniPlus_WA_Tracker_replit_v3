@@ -1,6 +1,6 @@
 import type { Express, Request, Response } from "express";
 import { Readable } from "node:stream";
-import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "./db";
 import { chatContacts, chatMessages, channels } from "@shared/schema";
 import type { Channel } from "@shared/schema";
@@ -389,20 +389,21 @@ export function registerInboxRoutes(app: Express) {
           Math.max(parseInt(String(req.query.limit ?? ""), 10) || DEFAULT_PAGE_SIZE, 1),
           MAX_PAGE_SIZE
         );
-        const beforeId = parseOptionalId(req.query.before);
 
         const conditions = [
           eq(chatMessages.userId, userId),
           eq(chatMessages.contactPhone, phone),
         ];
         if (channelId) conditions.push(eq(chatMessages.channelId, channelId));
-        if (beforeId) conditions.push(lt(chatMessages.id, beforeId));
 
         const rows = await db
           .select()
           .from(chatMessages)
           .where(and(...conditions))
-          .orderBy(desc(chatMessages.id))
+          // Order by message time, not insertion id: the sync backfill inserts
+          // older history after live webhook rows, so id order is not
+          // chronological. id breaks ties for a stable order.
+          .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id))
           .limit(limit + 1);
 
         const hasMore = rows.length > limit;
