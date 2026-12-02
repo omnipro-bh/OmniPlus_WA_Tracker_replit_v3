@@ -44,11 +44,19 @@ export interface WhapiInboxMessage {
   contact_list?: unknown;
   poll?: { title?: string };
   order?: { title?: string; order_id?: string };
-  template?: { body?: string; name?: string; header?: { text?: string } };
+  template?: {
+    body?: string;
+    name?: string;
+    footer?: string;
+    header?: { text?: string };
+    buttons?: Array<{ type?: string; text?: string; id?: string }>;
+  };
   hsm?: {
     body?: string;
     name?: string;
+    footer?: string;
     header?: { type?: string; text?: string | { body?: string } };
+    buttons?: Array<{ type?: string; text?: string; id?: string }>;
   };
   interactive?: {
     body?: string | { text?: string };
@@ -56,7 +64,16 @@ export interface WhapiInboxMessage {
     footer?: string;
     buttons?: Array<{ type?: string; text?: string; id?: string }>;
   };
-  list?: { body?: string; label?: string; header?: string; footer?: string };
+  list?: {
+    body?: string;
+    label?: string;
+    header?: string;
+    footer?: string;
+    sections?: Array<{
+      title?: string;
+      rows?: Array<{ id?: string; title?: string; description?: string }>;
+    }>;
+  };
   buttons?: Array<{ type?: string; text?: string; id?: string }>;
   action?: { type?: string; emoji?: string };
   system?: { body?: string };
@@ -129,6 +146,17 @@ export interface InboxContent {
   messageType: string;
   caption: string | null;
   media: InboxMedia | null;
+}
+
+/** Structured rich-message payload kept in the `chat_messages.payload` column. */
+export interface InboxPayload {
+  header: string | null;
+  footer: string | null;
+  buttons: Array<{ id: string; text: string }> | null;
+  sections: Array<{
+    title: string;
+    rows: Array<{ id: string; title: string; description: string | null }>;
+  }> | null;
 }
 
 // Message type → payload key holding the media descriptor.
@@ -348,6 +376,89 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
     default:
       return null;
   }
+}
+
+function normalizeButtons(buttons: unknown): InboxPayload["buttons"] {
+  if (!Array.isArray(buttons)) return null;
+  const normalized: Array<{ id: string; text: string }> = [];
+  for (const button of buttons) {
+    const record = button as Record<string, unknown> | null;
+    const text = firstText(record?.text, record?.title);
+    if (!text) continue;
+    normalized.push({ id: String(record?.id ?? "").trim(), text });
+  }
+  return normalized.length > 0 ? normalized : null;
+}
+
+function normalizeSections(sections: unknown): InboxPayload["sections"] {
+  if (!Array.isArray(sections)) return null;
+  const normalized: NonNullable<InboxPayload["sections"]> = [];
+  for (const section of sections) {
+    const record = section as Record<string, unknown> | null;
+    const title = firstText(record?.title);
+    const rows: Array<{ id: string; title: string; description: string | null }> = [];
+    if (Array.isArray(record?.rows)) {
+      for (const row of record.rows as Array<unknown>) {
+        const rowRecord = row as Record<string, unknown> | null;
+        const rowTitle = firstText(rowRecord?.title);
+        if (!rowTitle) continue;
+        rows.push({
+          id: String(rowRecord?.id ?? "").trim(),
+          title: rowTitle,
+          description: firstText(rowRecord?.description) || null,
+        });
+      }
+    }
+    if (title || rows.length > 0) normalized.push({ title, rows });
+  }
+  return normalized.length > 0 ? normalized : null;
+}
+
+// hsm headers are `{ type, text: { body } }` (or `text` as a plain string).
+function hsmHeaderText(hsm: WhapiInboxMessage["hsm"]): string | null {
+  const text = hsm?.header?.text;
+  if (typeof text === "string") return text.trim() || null;
+  if (text && typeof text === "object" && typeof text.body === "string") {
+    return text.body.trim() || null;
+  }
+  return null;
+}
+
+/**
+ * Extract the structured rich-message payload (header, footer, buttons, list
+ * sections) for template/interactive/list messages. Null for other types.
+ */
+export function extractInboxPayload(message: WhapiInboxMessage): InboxPayload | null {
+  const type = String(message.type ?? "").toLowerCase();
+
+  if (type === "hsm" || type === "template") {
+    return {
+      header: hsmHeaderText(message.hsm) || firstText(message.template?.header?.text) || null,
+      footer: firstText(message.hsm?.footer, (message.template as any)?.footer) || null,
+      buttons: normalizeButtons(message.hsm?.buttons ?? (message.template as any)?.buttons),
+      sections: null,
+    };
+  }
+
+  if (type === "interactive") {
+    return {
+      header: firstText(message.interactive?.header) || null,
+      footer: firstText(message.interactive?.footer) || null,
+      buttons: normalizeButtons(message.interactive?.buttons),
+      sections: null,
+    };
+  }
+
+  if (type === "list") {
+    return {
+      header: firstText(message.list?.header) || null,
+      footer: firstText(message.list?.footer) || null,
+      buttons: null,
+      sections: normalizeSections((message.list as any)?.sections),
+    };
+  }
+
+  return null;
 }
 
 /**

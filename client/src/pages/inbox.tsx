@@ -51,6 +51,16 @@ type Conversation = {
   unreadCount: number;
 };
 
+type InboxPayload = {
+  header: string | null;
+  footer: string | null;
+  buttons: Array<{ id: string; text: string }> | null;
+  sections: Array<{
+    title: string;
+    rows: Array<{ id: string; title: string; description: string | null }>;
+  }> | null;
+};
+
 type InboxMessage = {
   id: number;
   channelId: number;
@@ -65,6 +75,7 @@ type InboxMessage = {
   mediaMimeType: string | null;
   mediaFileName: string | null;
   caption: string | null;
+  payload: InboxPayload | null;
   status: string | null;
   createdAt: string;
   readAt: string | null;
@@ -261,6 +272,7 @@ export default function Inbox() {
         mediaMimeType: null,
         mediaFileName: null,
         caption: null,
+        payload: null,
         status: "pending",
         createdAt: new Date().toISOString(),
         readAt: new Date().toISOString(),
@@ -591,8 +603,86 @@ export default function Inbox() {
                           )}
                         >
                           <MediaAttachment message={message} />
+                          {message.payload?.header && (
+                            <p
+                              className={cn(
+                                "mb-0.5 font-semibold",
+                                outbound ? "text-primary-foreground" : "text-foreground"
+                              )}
+                            >
+                              {message.payload.header}
+                            </p>
+                          )}
                           {message.content && !MEDIA_PLACEHOLDER.test(message.content) && (
                             <p className="whitespace-pre-wrap break-words">{message.content}</p>
+                          )}
+                          {message.payload?.buttons && message.payload.buttons.length > 0 && (
+                            <div className="mt-2 flex flex-wrap gap-1.5">
+                              {message.payload.buttons.map((button, index) => (
+                                <span
+                                  key={`${button.id}-${index}`}
+                                  className={cn(
+                                    "rounded-md border px-2.5 py-1 text-xs",
+                                    outbound
+                                      ? "border-primary-foreground/40 text-primary-foreground"
+                                      : "border-border bg-muted/40"
+                                  )}
+                                >
+                                  {button.text}
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          {message.payload?.sections && message.payload.sections.length > 0 && (
+                            <div className="mt-2 space-y-2">
+                              {message.payload.sections.map((section, sectionIndex) => (
+                                <div key={sectionIndex}>
+                                  {section.title && (
+                                    <p
+                                      className={cn(
+                                        "text-xs font-medium",
+                                        outbound ? "text-primary-foreground/90" : "text-muted-foreground"
+                                      )}
+                                    >
+                                      {section.title}
+                                    </p>
+                                  )}
+                                  <ul className="mt-1 space-y-1">
+                                    {section.rows.map((row, rowIndex) => (
+                                      <li
+                                        key={rowIndex}
+                                        className={cn(
+                                          "flex items-center justify-between gap-2 rounded-md border px-2 py-1",
+                                          outbound ? "border-primary-foreground/30" : "border-border"
+                                        )}
+                                      >
+                                        <span className="text-xs font-medium">{row.title}</span>
+                                        {row.description && (
+                                          <span
+                                            className={cn(
+                                              "text-[10px]",
+                                              outbound ? "text-primary-foreground/70" : "text-muted-foreground"
+                                            )}
+                                          >
+                                            {row.description}
+                                          </span>
+                                        )}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {message.payload?.footer && (
+                            <p
+                              className={cn(
+                                "mt-1.5 text-[10px]",
+                                outbound ? "text-primary-foreground/60" : "text-muted-foreground"
+                              )}
+                            >
+                              {message.payload.footer}
+                            </p>
                           )}
                           <p
                             className={cn(

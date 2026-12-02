@@ -5,6 +5,7 @@ import type { Channel, InsertChatMessage } from "@shared/schema";
 import { listWhapiChatMessages, listWhapiChats } from "./whapi";
 import {
   extractInboxContent,
+  extractInboxPayload,
   inboxTimestampDate,
   normalizeInboxPhone,
   secondsToIso,
@@ -74,6 +75,8 @@ export function buildChatMessageRow(
     mediaMimeType: extracted.media?.mimeType ?? null,
     mediaFileName: extracted.media?.fileName ?? null,
     caption: extracted.caption,
+    // Structured header/footer/buttons/sections for template/interactive/list.
+    payload: extractInboxPayload(message),
     status: fromMe ? String(message?.status ?? "").slice(0, 20) || null : null,
     readAt: options.readAt ?? null,
     createdAt: inboxTimestampDate(message?.timestamp),
@@ -151,18 +154,24 @@ async function upsertChatMessages(
     })
     .returning({ id: chatMessages.id });
 
-  // Backfill media/caption for rows that already existed but were stored before
-  // the media columns landed. COALESCE never overwrites non-null data. Only run
-  // when this page produced new rows: once a chat is fully synced the backfill
-  // has nothing to do, so we avoid re-writing every media row on each cycle.
+  // Backfill media/rich-payload for rows that already existed but were stored
+  // before those columns landed. COALESCE never overwrites non-null data. Only
+  // run when this page produced new rows: once a chat is fully synced the
+  // backfill has nothing to do, so we avoid re-writing rows on each cycle.
   if (inserted.length > 0) {
-    const mediaRows = rows.filter(
-      (row) => row.mediaId || row.mediaUrl || row.caption || row.mediaMimeType || row.mediaFileName
+    const backfillRows = rows.filter(
+      (row) =>
+        row.mediaId ||
+        row.mediaUrl ||
+        row.caption ||
+        row.mediaMimeType ||
+        row.mediaFileName ||
+        row.payload
     );
-    if (mediaRows.length > 0) {
+    if (backfillRows.length > 0) {
       await db
         .insert(chatMessages)
-        .values(mediaRows)
+        .values(backfillRows)
         .onConflictDoUpdate({
           target: [chatMessages.channelId, chatMessages.providerMessageId],
           set: {
@@ -172,6 +181,7 @@ async function upsertChatMessages(
             mediaMimeType: sql`COALESCE(${chatMessages.mediaMimeType}, excluded.media_mime_type)`,
             mediaFileName: sql`COALESCE(${chatMessages.mediaFileName}, excluded.media_file_name)`,
             caption: sql`COALESCE(${chatMessages.caption}, excluded.caption)`,
+            payload: sql`COALESCE(${chatMessages.payload}, excluded.payload)`,
             updatedAt: new Date(),
           },
         });

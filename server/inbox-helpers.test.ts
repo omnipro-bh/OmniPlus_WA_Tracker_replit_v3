@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   extractInboxContent,
+  extractInboxPayload,
   inboxTimestampDate,
   normalizeInboxPhone,
   secondsToIso,
@@ -177,6 +178,79 @@ test("extractInboxContent handles templates, interactive buttons and lists", () 
     extractInboxContent({ type: "text", from_me: true, text: { body: "Hi from mobile" } }),
     { content: "Hi from mobile", messageType: "text", caption: null, media: null }
   );
+});
+
+test("extractInboxPayload retains header, footer, buttons and sections", () => {
+  assert.deepEqual(
+    extractInboxPayload({
+      type: "interactive",
+      interactive: {
+        header: "Parent?Teacher Meeting",
+        body: "Dear parent…",
+        footer: "OMNI School",
+        buttons: [
+          { type: "quick_reply", text: "Confirm", id: "ButtonsV3:btn1" },
+          { type: "quick_reply", text: "Reschedule", id: "ButtonsV3:btn2" },
+          { type: "quick_reply", text: "Cancel", id: "ButtonsV3:btn3" },
+        ],
+      },
+    }),
+    {
+      header: "Parent?Teacher Meeting",
+      footer: "OMNI School",
+      buttons: [
+        { id: "ButtonsV3:btn1", text: "Confirm" },
+        { id: "ButtonsV3:btn2", text: "Reschedule" },
+        { id: "ButtonsV3:btn3", text: "Cancel" },
+      ],
+      sections: null,
+    }
+  );
+
+  assert.deepEqual(
+    extractInboxPayload({
+      type: "hsm",
+      hsm: { header: { type: "text", text: { body: "order" } }, body: "Your order 2233 is ready" },
+    }),
+    { header: "order", footer: null, buttons: null, sections: null }
+  );
+
+  assert.deepEqual(
+    extractInboxPayload({
+      type: "list",
+      list: {
+        header: "AL FARIS MOTORS",
+        body: "Please choose…",
+        footer: null,
+        sections: [
+          {
+            title: "MAIN MENU",
+            rows: [
+              { id: "ListV3:row_service_en", title: "Service Department", description: "Inquiries" },
+              { id: "ListV3:row_spare_en", title: "Spare Parts", description: "Order parts" },
+            ],
+          },
+        ],
+      },
+    }),
+    {
+      header: "AL FARIS MOTORS",
+      footer: null,
+      buttons: null,
+      sections: [
+        {
+          title: "MAIN MENU",
+          rows: [
+            { id: "ListV3:row_service_en", title: "Service Department", description: "Inquiries" },
+            { id: "ListV3:row_spare_en", title: "Spare Parts", description: "Order parts" },
+          ],
+        },
+      ],
+    }
+  );
+
+  // Non-rich types have no payload.
+  assert.equal(extractInboxPayload({ type: "text", text: { body: "hi" } }), null);
 });
 
 test("inboxTimestampDate converts Unix seconds and falls back safely", () => {

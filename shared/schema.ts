@@ -588,6 +588,9 @@ export const chatMessages = pgTable("chat_messages", {
   caption: text("caption"),
   // Outbound delivery state from WHAPI statuses (sent/delivered/read/…).
   status: varchar("status", { length: 20 }),
+  // Structured rich-message payload (header, footer, buttons, list sections) for
+  // template/interactive/list messages, kept alongside the flattened `content`.
+  payload: jsonb("payload"),
   // Inbound messages start unread; opening the chat stamps this.
   readAt: timestamp("read_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
