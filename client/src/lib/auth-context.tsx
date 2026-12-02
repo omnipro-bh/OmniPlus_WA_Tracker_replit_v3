@@ -8,6 +8,7 @@ type UserWithDetails = User & {
   channelsUsed: number;
   channelsLimit: number;
   allowedChannelTypes?: string[];
+  apiAccess?: boolean;
   messagesSentToday: number;
 };
 

@@ -7,6 +7,7 @@ import * as schema from "@shared/schema";
 import { hashPassword, comparePassword, generateToken, requireAuth, requireAdmin, signShareSession, requireShareSession, signChatSession, verifyChatSession, requireChatSession, clearChatSessionCookie, chatSessionCookieOptions, CHAT_SESSION_COOKIE, type AuthRequest, type ShareRequest, type ChatRequest } from "./auth";
 import { generateToken as generateShareToken, hashToken as hashShareToken, assignSlot, serializeShareLink, timingEqualizeCompare, projectBooking, filterBookingsByConfig, buildCsvHeader, buildCsvRow, getShareBookingsForLink, enrichBookingsForUser } from "./share-links";
 import { createWebChatLink, rotateWebChatLink, serializeWebChatLink } from "./chat-links";
+import { registerApiV1Routes } from "./api-v1";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
@@ -870,6 +871,7 @@ export function registerRoutes(app: Express) {
         channelsUsed,
         channelsLimit,
         allowedChannelTypes: normalizeAllowedChannelTypes(currentPlan?.allowedChannelTypes),
+        apiAccess: !!currentPlan?.apiAccess,
         messagesSentToday,
         features: {
           coexistence: featureEnabled(user, currentPlan, "coexistence"),
@@ -11169,6 +11171,7 @@ export function registerRoutes(app: Express) {
         bulkMessagesLimit: original.bulkMessagesLimit,
         channelsLimit: original.channelsLimit,
         allowedChannelTypes: normalizeAllowedChannelTypes(original.allowedChannelTypes),
+        apiAccess: original.apiAccess,
         chatbotsLimit: original.chatbotsLimit,
         phonebookLimit: original.phonebookLimit,
         maxImageSizeMB: original.maxImageSizeMB,
@@ -15285,4 +15288,7 @@ export function registerRoutes(app: Express) {
       res.status(500).json({ error: "Failed to reset password" });
     }
   });
+
+  // White-label REST API: API key management + /api/v1/messages/send.
+  registerApiV1Routes(app);
 }

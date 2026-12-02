@@ -2026,6 +2026,7 @@ export default function Admin() {
     bulkMessagesLimit: "5000",
     channelsLimit: "5",
     allowedChannelTypes: ["whapi"] as ("whapi" | "waia")[],
+    apiAccess: false,
     chatbotsLimit: "10",
     captureSequenceLimit: "10",
     bookingSchedulerLimit: "10",
@@ -2477,6 +2478,7 @@ export default function Admin() {
       bulkMessagesLimit: "",
       channelsLimit: "",
       allowedChannelTypes: ["whapi"] as ("whapi" | "waia")[],
+      apiAccess: false,
       chatbotsLimit: "",
       captureSequenceLimit: "",
       bookingSchedulerLimit: "",
@@ -2588,6 +2590,7 @@ export default function Admin() {
       bulkMessagesLimit: String(plan.bulkMessagesLimit),
       channelsLimit: String(plan.channelsLimit),
       allowedChannelTypes: normalizeAllowedChannelTypes((plan as any).allowedChannelTypes) as ("whapi" | "waia")[],
+      apiAccess: (plan as any).apiAccess === true,
       chatbotsLimit: String(plan.chatbotsLimit || ""),
       captureSequenceLimit: String((plan as any).captureSequenceLimit || ""),
       bookingSchedulerLimit: String((plan as any).bookingSchedulerLimit || ""),
@@ -2781,6 +2784,7 @@ export default function Admin() {
       bulkMessagesLimit,
       channelsLimit,
       allowedChannelTypes: planForm.allowedChannelTypes,
+      apiAccess: planForm.apiAccess,
       chatbotsLimit,
       phonebookLimit,
       captureSequenceLimit,
@@ -3478,6 +3482,10 @@ export default function Admin() {
                                 {normalizeAllowedChannelTypes((plan as any).allowedChannelTypes)
                                   .map((t) => (t === "whapi" ? "QR" : "Coexistence"))
                                   .join(" + ")}
+                              </div>
+                              <div className="text-xs" data-testid={`plan-api-${plan.id}`}>
+                                <span className="text-muted-foreground">API:</span>{" "}
+                                {(plan as any).apiAccess ? "Enabled" : "—"}
                               </div>
                             </div>
                           </td>
@@ -4455,6 +4463,28 @@ export default function Admin() {
                     )}
                     <p className="text-xs text-muted-foreground">
                       Applies when a channel is created. Existing channels keep working if you change this later.
+                    </p>
+                  </div>
+                </div>
+
+                {/* White-label API access */}
+                <div className="space-y-2">
+                  <Label>White-Label REST API</Label>
+                  <div className="flex flex-col gap-2 rounded-md border p-3">
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id="allow-api-access"
+                        checked={planForm.apiAccess}
+                        onCheckedChange={(checked) => setPlanForm({ ...planForm, apiAccess: checked === true })}
+                        data-testid="checkbox-allow-api-access"
+                      />
+                      <Label htmlFor="allow-api-access" className="cursor-pointer">
+                        Allow API Access
+                      </Label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Lets subscribers generate API keys and send messages from their own systems
+                      through the platform's REST API.
                     </p>
                   </div>
                 </div>

@@ -234,6 +234,13 @@ export interface IStorage {
   getSetting(key: string): Promise<Setting | undefined>;
   setSetting(key: string, value: string | null): Promise<Setting>;
   getSettingsByPrefix(prefix: string): Promise<Setting[]>;
+
+  // White-label REST API keys
+  getApiKeysForUser(userId: number): Promise<schema.ApiKey[]>;
+  getApiKeyByHash(keyHash: string): Promise<schema.ApiKey | undefined>;
+  createApiKey(key: schema.InsertApiKey): Promise<schema.ApiKey>;
+  deleteApiKey(id: number, userId: number): Promise<boolean>;
+  touchApiKey(id: number): Promise<void>;
   
   // Balance Transactions
   createBalanceTransaction(transaction: Omit<schema.InsertBalanceTransaction, "createdAt">): Promise<schema.BalanceTransaction>;
@@ -1012,6 +1019,43 @@ export class DatabaseStorage implements IStorage {
       .select()
       .from(schema.settings)
       .where(like(schema.settings.key, `${prefix}%`));
+  }
+
+  // White-label REST API keys
+  async getApiKeysForUser(userId: number): Promise<schema.ApiKey[]> {
+    return await db
+      .select()
+      .from(schema.apiKeys)
+      .where(eq(schema.apiKeys.userId, userId))
+      .orderBy(desc(schema.apiKeys.createdAt));
+  }
+
+  async getApiKeyByHash(keyHash: string): Promise<schema.ApiKey | undefined> {
+    const [key] = await db
+      .select()
+      .from(schema.apiKeys)
+      .where(eq(schema.apiKeys.key, keyHash));
+    return key || undefined;
+  }
+
+  async createApiKey(key: schema.InsertApiKey): Promise<schema.ApiKey> {
+    const [created] = await db.insert(schema.apiKeys).values(key).returning();
+    return created;
+  }
+
+  async deleteApiKey(id: number, userId: number): Promise<boolean> {
+    const deleted = await db
+      .delete(schema.apiKeys)
+      .where(and(eq(schema.apiKeys.id, id), eq(schema.apiKeys.userId, userId)))
+      .returning({ id: schema.apiKeys.id });
+    return deleted.length > 0;
+  }
+
+  async touchApiKey(id: number): Promise<void> {
+    await db
+      .update(schema.apiKeys)
+      .set({ lastUsedAt: new Date() })
+      .where(eq(schema.apiKeys.id, id));
   }
 
   // Balance Transactions

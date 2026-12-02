@@ -17,8 +17,32 @@ import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Lock, XCircle, Calendar, Clock } from "lucide-react";
+import { Lock, XCircle, Calendar, Clock, KeyRound, Copy, Check, ShieldAlert, ExternalLink } from "lucide-react";
 import { format } from "date-fns";
+import { Link } from "wouter";
+
+type ApiKeyRow = {
+  id: number;
+  name: string;
+  masked: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+};
+
+type ApiKeysResponse = {
+  apiAccess: boolean;
+  keys: ApiKeyRow[];
+};
+
+const CURL_EXAMPLE = `curl -X POST "https://wt.omniplus-bh.com/api/v1/messages/send" \\
+  -H "Authorization: Bearer omni_live_your_key_here" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "channelId": 12,
+    "to": "97333123456",
+    "type": "text",
+    "body": "Hello from our CRM"
+  }'`;
 
 export default function Settings() {
   const { toast } = useToast();
@@ -28,6 +52,74 @@ export default function Settings() {
     confirmPassword: "",
   });
   const [isCancelDialogOpen, setIsCancelDialogOpen] = useState(false);
+  const [newKeyName, setNewKeyName] = useState("");
+  const [generatedKey, setGeneratedKey] = useState<string | null>(null);
+  const [keyCopied, setKeyCopied] = useState(false);
+  const [revokeKeyId, setRevokeKeyId] = useState<number | null>(null);
+
+  const { data: apiKeysData } = useQuery<ApiKeysResponse>({
+    queryKey: ["/api/api-keys"],
+  });
+  const apiAccess = apiKeysData?.apiAccess ?? false;
+  const apiKeys = apiKeysData?.keys ?? [];
+
+  const createApiKeyMutation = useMutation({
+    mutationFn: async (name: string) => {
+      const res = await apiRequest("POST", "/api/api-keys", { name });
+      return (await res.json()) as { key: string; masked: string; name: string };
+    },
+    onSuccess: (data) => {
+      setGeneratedKey(data.key);
+      setKeyCopied(false);
+      setNewKeyName("");
+      queryClient.invalidateQueries({ queryKey: ["/api/api-keys"] });
+      toast({
+        title: "API key created",
+        description: "Copy it now — it will not be shown again.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not create API key",
+        description: error.error || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const revokeApiKeyMutation = useMutation({
+    mutationFn: async (id: number) => {
+      await apiRequest("DELETE", `/api/api-keys/${id}`);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/api-keys"] });
+      toast({
+        title: "API key revoked",
+        description: "Requests using this key will now be rejected.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not revoke API key",
+        description: error.error || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const copyGeneratedKey = async () => {
+    if (!generatedKey) return;
+    try {
+      await navigator.clipboard.writeText(generatedKey);
+      setKeyCopied(true);
+    } catch {
+      toast({
+        title: "Copy failed",
+        description: "Select the key and copy it manually.",
+        variant: "destructive",
+      });
+    }
+  };
 
   const resetPasswordMutation = useMutation({
     mutationFn: async (data: { newPassword: string }) => {
@@ -158,6 +250,170 @@ export default function Settings() {
         </CardContent>
       </Card>
 
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <KeyRound className="h-5 w-5" />
+            API Access
+          </CardTitle>
+          <CardDescription>
+            Send WhatsApp messages from your CRM, ERP or any external system using a secure API key.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-5">
+          {!apiKeysData ? (
+            <p className="text-sm text-muted-foreground">Loading API access…</p>
+          ) : !apiAccess ? (
+            <div className="flex flex-col items-start gap-3 rounded-lg border border-dashed p-4">
+              <div className="flex items-center gap-2 text-sm font-medium">
+                <ShieldAlert className="h-4 w-4 text-muted-foreground" />
+                API access is not included in your current plan.
+              </div>
+              <p className="text-sm text-muted-foreground">
+                Upgrade to a plan with API access to generate keys and send messages
+                from your own software.
+              </p>
+              <Link href="/pricing">
+                <Button data-testid="button-upgrade-api-access">
+                  Upgrade Plan
+                  <ExternalLink className="ml-2 h-4 w-4" />
+                </Button>
+              </Link>
+            </div>
+          ) : (
+            <>
+              <div className="space-y-2">
+                <Label htmlFor="api-key-name">Key name</Label>
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <Input
+                    id="api-key-name"
+                    value={newKeyName}
+                    onChange={(e) => setNewKeyName(e.target.value)}
+                    placeholder="e.g. CRM production"
+                    maxLength={80}
+                    data-testid="input-api-key-name"
+                  />
+                  <Button
+                    onClick={() => createApiKeyMutation.mutate(newKeyName.trim() || "API key")}
+                    disabled={createApiKeyMutation.isPending || apiKeys.length >= 10}
+                    data-testid="button-generate-api-key"
+                  >
+                    {createApiKeyMutation.isPending ? "Generating…" : "Generate New API Key"}
+                  </Button>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Up to 10 active keys. The key is shown once, at creation.
+                </p>
+              </div>
+
+              {generatedKey && (
+                <div className="space-y-2 rounded-lg border border-primary/40 bg-muted/50 p-3">
+                  <p className="text-sm font-medium">Your new API key</p>
+                  <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                    <code
+                      className="flex-1 break-all rounded bg-background px-2 py-1.5 font-mono text-xs"
+                      data-testid="text-generated-api-key"
+                    >
+                      {generatedKey}
+                    </code>
+                    <Button variant="outline" size="sm" onClick={copyGeneratedKey}>
+                      {keyCopied ? (
+                        <>
+                          <Check className="mr-2 h-4 w-4" /> Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="mr-2 h-4 w-4" /> Copy
+                        </>
+                      )}
+                    </Button>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    Store it somewhere safe. For security, it cannot be displayed again.
+                  </p>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <Label>Active keys</Label>
+                {apiKeys.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">
+                    No API keys yet. Generate one to start sending.
+                  </p>
+                ) : (
+                  <div className="divide-y rounded-md border">
+                    {apiKeys.map((key) => (
+                      <div
+                        key={key.id}
+                        className="flex flex-col gap-2 p-3 sm:flex-row sm:items-center sm:justify-between"
+                        data-testid={`row-api-key-${key.id}`}
+                      >
+                        <div className="space-y-0.5">
+                          <p className="text-sm font-medium">{key.name}</p>
+                          <code className="font-mono text-xs text-muted-foreground">
+                            {key.masked}
+                          </code>
+                          <p className="text-xs text-muted-foreground">
+                            Created {format(new Date(key.createdAt), "MMM dd, yyyy")}
+                            {" · "}
+                            {key.lastUsedAt
+                              ? `Last used ${format(new Date(key.lastUsedAt), "MMM dd, yyyy HH:mm")}`
+                              : "Never used"}
+                          </p>
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setRevokeKeyId(key.id)}
+                          data-testid={`button-revoke-api-key-${key.id}`}
+                        >
+                          Revoke
+                        </Button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-2">
+                <Label>API documentation</Label>
+                <p className="text-sm text-muted-foreground">
+                  Send a message with a single authenticated request. Use{" "}
+                  <code className="font-mono text-xs">type: "template"</code> for
+                  business-initiated messages (Coexistence channels), or{" "}
+                  <code className="font-mono text-xs">type: "text"</code> for replies.
+                </p>
+                <pre className="overflow-x-auto rounded-md bg-muted p-3 text-xs leading-relaxed">
+                  <code>{CURL_EXAMPLE}</code>
+                </pre>
+                <details className="rounded-md border p-3 text-sm">
+                  <summary className="cursor-pointer font-medium">
+                    Template message payload
+                  </summary>
+                  <pre className="mt-2 overflow-x-auto text-xs leading-relaxed">
+                    <code>{`{
+  "channelId": 12,
+  "to": "97333123456",
+  "type": "template",
+  "templateName": "order_update",
+  "language": "en",
+  "parameters": ["Ahmed", "ORD-1024"]
+}`}</code>
+                  </pre>
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Template messages require an approved Meta template on a Coexistence channel.
+                  </p>
+                </details>
+                <p className="text-xs text-muted-foreground">
+                  Full reference: <code className="font-mono">docs/API.md</code> in the
+                  project repository.
+                </p>
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
       {user?.currentSubscription?.status === "ACTIVE" && (
         <Card>
           <CardHeader>
@@ -216,6 +472,36 @@ export default function Settings() {
           </CardContent>
         </Card>
       )}
+
+      <AlertDialog
+        open={revokeKeyId !== null}
+        onOpenChange={(open) => {
+          if (!open) setRevokeKeyId(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Revoke API key?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Any external system using this key will immediately stop working.
+              This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep Key</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (revokeKeyId !== null) revokeApiKeyMutation.mutate(revokeKeyId);
+                setRevokeKeyId(null);
+              }}
+              className="bg-destructive text-destructive-foreground hover-elevate"
+              data-testid="button-revoke-api-key-confirm"
+            >
+              Revoke Key
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog open={isCancelDialogOpen} onOpenChange={setIsCancelDialogOpen}>
         <AlertDialogContent>

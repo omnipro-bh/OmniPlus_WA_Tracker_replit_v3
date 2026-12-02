@@ -79,6 +79,30 @@ export const usersRelations = relations(users, ({ many, one }) => ({
   phonebooks: many(phonebooks),
   mediaUploads: many(mediaUploads),
   subscribers: many(subscribers),
+  apiKeys: many(apiKeys),
+}));
+
+// White-label REST API keys. Only the SHA-256 hash is stored; `keyPrefix` and
+// `lastFour` exist so the UI can show a masked identifier after creation.
+export const apiKeys = pgTable("api_keys", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  key: text("key").notNull(), // SHA-256 hex of the raw key
+  keyPrefix: text("key_prefix").notNull(), // e.g. "omni_live_ab12"
+  lastFour: text("last_four").notNull(), // e.g. "9f3c"
+  name: text("name").notNull(),
+  lastUsedAt: timestamp("last_used_at"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => ({
+  keyIdx: uniqueIndex("api_keys_key_idx").on(table.key),
+  userIdx: index("api_keys_user_idx").on(table.userId),
+}));
+
+export const apiKeysRelations = relations(apiKeys, ({ one }) => ({
+  user: one(users, {
+    fields: [apiKeys.userId],
+    references: [users.id],
+  }),
 }));
 
 // Plans table
@@ -105,6 +129,8 @@ export const plans = pgTable("plans", {
   // Which channel types this plan may create: ["whapi"], ["waia"] or both.
   // Missing/empty is treated as ["whapi"] (the original transport).
   allowedChannelTypes: jsonb("allowed_channel_types").notNull().default(["whapi"]),
+  // White-label REST API (/api/v1/messages/send).
+  apiAccess: boolean("api_access").notNull().default(false),
   chatbotsLimit: integer("chatbots_limit").notNull().default(-1),
   phonebookLimit: integer("phonebook_limit").notNull().default(-1), // Max contacts per phonebook (-1 = unlimited)
   captureSequenceLimit: integer("capture_sequence_limit").notNull().default(-1), // Max capture sequences user can create (-1 = unlimited)
@@ -1493,6 +1519,7 @@ export const insertUserSchema = createInsertSchema(users, {
 });
 
 export const insertPlanSchema = createInsertSchema(plans);
+export const insertApiKeySchema = createInsertSchema(apiKeys);
 
 export const insertSubscriptionSchema = createInsertSchema(subscriptions);
 
@@ -1754,6 +1781,8 @@ export const insertBookingCustomFieldValueSchema = createInsertSchema(bookingCus
 // TypeScript types
 export type User = typeof users.$inferSelect;
 export type InsertUser = z.infer<typeof insertUserSchema>;
+export type ApiKey = typeof apiKeys.$inferSelect;
+export type InsertApiKey = z.infer<typeof insertApiKeySchema>;
 export type Plan = typeof plans.$inferSelect;
 export type InsertPlan = z.infer<typeof insertPlanSchema>;
 export type Subscription = typeof subscriptions.$inferSelect;
