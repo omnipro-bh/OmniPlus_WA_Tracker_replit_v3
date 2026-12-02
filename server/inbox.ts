@@ -10,7 +10,7 @@ import type { Channel, InsertChatMessage } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
 import { fetchWhapiMedia } from "./whapi";
-import { requireAuth, type AuthRequest } from "./auth";
+import { effectiveUserId, requireAuth, type AuthRequest } from "./auth";
 import { isSubscriptionExempt } from "./demo-account";
 import { buildChatMessageRow, syncChannelHistory, syncChatHistory } from "./inbox-sync";
 import { UPLOADS_ROOT, UPLOADS_URL_PREFIX } from "./uploads";
@@ -45,10 +45,6 @@ const MEDIA_ID_PATTERN = /^[A-Za-z0-9]+-[0-9a-fA-F-]+$/;
 
 function providerMessageIdOf(result: any): string | null {
   return result?.id || result?.message?.id || result?.messages?.[0]?.id || null;
-}
-
-function effectiveUserId(req: AuthRequest): number {
-  return req.impersonatedUser?.id || req.userId!;
 }
 
 function parseOptionalId(value: unknown): number | null {

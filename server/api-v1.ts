@@ -2,7 +2,7 @@ import type { Express, NextFunction, Request, Response } from "express";
 import crypto from "crypto";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
-import { requireAuth, type AuthRequest } from "./auth";
+import { requireAuth, requireOwner, type AuthRequest } from "./auth";
 import { isSubscriptionExempt } from "./demo-account";
 import { friendlyError } from "./waia";
 import {
@@ -96,7 +96,7 @@ export function registerApiV1Routes(app: Express) {
   // API key management (session-authenticated, used by Settings → API Access)
   // ---------------------------------------------------------------------------
 
-  app.get("/api/api-keys", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.get("/api/api-keys", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const effectiveUserId = req.impersonatedUser?.id || req.userId!;
       const apiAccess = await userHasApiAccess(effectiveUserId);
@@ -119,7 +119,7 @@ export function registerApiV1Routes(app: Express) {
     }
   });
 
-  app.post("/api/api-keys", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post("/api/api-keys", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const effectiveUserId = req.impersonatedUser?.id || req.userId!;
 
@@ -173,7 +173,7 @@ export function registerApiV1Routes(app: Express) {
     }
   });
 
-  app.delete("/api/api-keys/:id", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.delete("/api/api-keys/:id", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const effectiveUserId = req.impersonatedUser?.id || req.userId!;
       const id = parseInt(req.params.id, 10);

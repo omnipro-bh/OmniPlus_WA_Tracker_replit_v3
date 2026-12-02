@@ -2027,6 +2027,8 @@ export default function Admin() {
     channelsLimit: "5",
     allowedChannelTypes: ["whapi"] as ("whapi" | "waia")[],
     apiAccess: false,
+    inboxAccess: false,
+    agentLimit: "5",
     chatbotsLimit: "10",
     captureSequenceLimit: "10",
     bookingSchedulerLimit: "10",
@@ -2479,6 +2481,8 @@ export default function Admin() {
       channelsLimit: "",
       allowedChannelTypes: ["whapi"] as ("whapi" | "waia")[],
       apiAccess: false,
+      inboxAccess: false,
+      agentLimit: "",
       chatbotsLimit: "",
       captureSequenceLimit: "",
       bookingSchedulerLimit: "",
@@ -2591,6 +2595,8 @@ export default function Admin() {
       channelsLimit: String(plan.channelsLimit),
       allowedChannelTypes: normalizeAllowedChannelTypes((plan as any).allowedChannelTypes) as ("whapi" | "waia")[],
       apiAccess: (plan as any).apiAccess === true,
+      inboxAccess: (plan as any).inboxAccess === true,
+      agentLimit: String((plan as any).agentLimit ?? ""),
       chatbotsLimit: String(plan.chatbotsLimit || ""),
       captureSequenceLimit: String((plan as any).captureSequenceLimit || ""),
       bookingSchedulerLimit: String((plan as any).bookingSchedulerLimit || ""),
@@ -2785,6 +2791,8 @@ export default function Admin() {
       channelsLimit,
       allowedChannelTypes: planForm.allowedChannelTypes,
       apiAccess: planForm.apiAccess,
+      inboxAccess: planForm.inboxAccess,
+      agentLimit: parseInt(planForm.agentLimit || "0", 10) || 0,
       chatbotsLimit,
       phonebookLimit,
       captureSequenceLimit,
@@ -4486,6 +4494,46 @@ export default function Admin() {
                       Lets subscribers generate API keys and send messages from their own systems
                       through the platform's REST API.
                     </p>
+                  </div>
+                </div>
+
+                {/* Inbox + Team (sub-users) */}
+                <div className="space-y-2">
+                  <Label>Unified Inbox &amp; Team</Label>
+                  <div className="space-y-3 rounded-md border p-3">
+                    <div className="flex items-center gap-2">
+                      <Checkbox
+                        id="allow-inbox-access"
+                        checked={planForm.inboxAccess}
+                        onCheckedChange={(checked) =>
+                          setPlanForm({ ...planForm, inboxAccess: checked === true })
+                        }
+                        data-testid="checkbox-allow-inbox-access"
+                      />
+                      <Label htmlFor="allow-inbox-access" className="cursor-pointer">
+                        Allow Inbox Access
+                      </Label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Enables the two-panel Inbox for this plan.
+                    </p>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="plan-agent-limit">Team members (agents)</Label>
+                      <Input
+                        id="plan-agent-limit"
+                        type="number"
+                        min={0}
+                        placeholder="0"
+                        value={planForm.agentLimit}
+                        onChange={(e) =>
+                          setPlanForm({ ...planForm, agentLimit: e.target.value })
+                        }
+                        data-testid="input-plan-agent-limit"
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        0 = no sub-users. E.g. 5 allows the owner to add five agents.
+                      </p>
+                    </div>
                   </div>
                 </div>
 

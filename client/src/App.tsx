@@ -6,7 +6,7 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import { AuthProvider } from "@/lib/auth-context";
 import { DashboardLayout } from "@/components/dashboard-layout";
-import { ProtectedRoute } from "@/components/protected-route";
+import { ProtectedRoute, OwnerRoute } from "@/components/protected-route";
 import { AdminRoute } from "@/components/admin-route";
 import { ChatWidget } from "@/components/chat-widget";
 import NotFound from "@/pages/not-found";
@@ -44,6 +44,7 @@ import AdminBalances from "@/pages/admin-balances";
 import WHAPISettings from "@/pages/whapi-settings";
 import CoexistenceSettings from "@/pages/admin-waia-settings";
 import Settings from "@/pages/settings";
+import SettingsTeam from "@/pages/settings-team";
 import SafetyMeter from "@/pages/safety-meter";
 
 function Router() {
@@ -71,14 +72,14 @@ function Router() {
       </Route>
       <Route path="/channels">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="channels">
+          <ProtectedRoute requiredKey="channels" blockAgents>
             <Channels />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>
       <Route path="/inbox">
         <DashboardLayout fullWidth>
-          <ProtectedRoute requiredKey="channels">
+          <ProtectedRoute requiredKey="inbox">
             <Inbox />
           </ProtectedRoute>
         </DashboardLayout>
@@ -214,7 +215,7 @@ function Router() {
       </Route>
       <Route path="/pricing">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="pricing">
+          <ProtectedRoute requiredKey="pricing" blockAgents>
             <Pricing />
           </ProtectedRoute>
         </DashboardLayout>
@@ -249,9 +250,16 @@ function Router() {
       </Route>
       <Route path="/settings">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="settings">
+          <ProtectedRoute requiredKey="settings" blockAgents>
             <Settings />
           </ProtectedRoute>
+        </DashboardLayout>
+      </Route>
+      <Route path="/settings/team">
+        <DashboardLayout>
+          <OwnerRoute>
+            <SettingsTeam />
+          </OwnerRoute>
         </DashboardLayout>
       </Route>
 

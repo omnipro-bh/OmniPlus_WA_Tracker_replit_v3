@@ -5,7 +5,7 @@ import { createInsertSchema, createSelectSchema } from "drizzle-zod";
 import { z } from "zod";
 
 // Enums
-export const userRoleEnum = pgEnum("user_role", ["user", "admin"]);
+export const userRoleEnum = pgEnum("user_role", ["user", "admin", "agent"]);
 export const userStatusEnum = pgEnum("user_status", ["active", "suspended", "expired", "banned"]);
 export const channelStatusEnum = pgEnum("channel_status", ["PENDING", "ACTIVE", "PAUSED"]);
 export const authStatusEnum = pgEnum("auth_status", ["PENDING", "AUTHORIZED"]);
@@ -50,6 +50,12 @@ export const users = pgTable("users", {
   email: text("email").notNull().unique(),
   passwordHash: text("password_hash").notNull(),
   role: userRoleEnum("role").notNull().default("user"),
+  // Sub-user linkage: null = top-level account (owner); set = agent linked to
+  // the owner's account. Agents share the owner's data via effectiveUserId().
+  parentUserId: integer("parent_user_id"),
+  // Bumped on every login so a previously issued JWT becomes invalid (single
+  // active session per user).
+  sessionVersion: integer("session_version").notNull().default(0),
   daysBalance: integer("days_balance").notNull().default(0), // DEPRECATED: Use channel_days_ledger instead
   status: userStatusEnum("status").notNull().default("active"),
   whapiToken: text("whapi_token"), // Per-user WHAPI token if needed
@@ -82,6 +88,12 @@ export const usersRelations = relations(users, ({ many, one }) => ({
   subscribers: many(subscribers),
   apiKeys: many(apiKeys),
   chatMessages: many(chatMessages),
+  parent: one(users, {
+    fields: [users.parentUserId],
+    references: [users.id],
+    relationName: "parentUser",
+  }),
+  agents: many(users, { relationName: "parentUser" }),
 }));
 
 // White-label REST API keys. Only the SHA-256 hash is stored; `keyPrefix` and
@@ -133,6 +145,9 @@ export const plans = pgTable("plans", {
   allowedChannelTypes: jsonb("allowed_channel_types").notNull().default(["whapi"]),
   // White-label REST API (/api/v1/messages/send).
   apiAccess: boolean("api_access").notNull().default(false),
+  // Unified Inbox + team (sub-users) gating.
+  inboxAccess: boolean("inbox_access").notNull().default(false),
+  agentLimit: integer("agent_limit").notNull().default(0),
   chatbotsLimit: integer("chatbots_limit").notNull().default(-1),
   phonebookLimit: integer("phonebook_limit").notNull().default(-1), // Max contacts per phonebook (-1 = unlimited)
   captureSequenceLimit: integer("capture_sequence_limit").notNull().default(-1), // Max capture sequences user can create (-1 = unlimited)

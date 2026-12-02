@@ -95,7 +95,7 @@ export function AppSidebar() {
       title: "Inbox",
       url: "/inbox",
       icon: MessageSquare,
-      pageKey: "channels",
+      pageKey: "inbox",
     },
     {
       title: "Safety Meter",
@@ -209,10 +209,22 @@ export function AppSidebar() {
 
   const effectivePageAccess = (user as any)?.effectivePageAccess || {};
   const isImpersonating = (user as any)?.impersonation?.isImpersonating;
+  const isAgent = (user as any)?.isAgent === true;
   
   const labelManagementAllowed = (user as any)?.labelManagementAllowed;
 
+  // Pages that sub-users (agents) must never see.
+  const AGENT_HIDDEN_PAGES = new Set([
+    "Channels",
+    "Settings",
+    "Pricing",
+    "Safety Meter",
+    "Label Logs",
+    "Meta Templates",
+  ]);
+
   const mainItems = allMainItems.filter(item => {
+    if (isAgent && AGENT_HIDDEN_PAGES.has(item.title)) return false;
     // Hide Label Logs when label management is not allowed for this user
     if (item.title === "Label Logs" && !labelManagementAllowed) return false;
     // Admins see all pages unless impersonating
@@ -220,6 +232,17 @@ export function AppSidebar() {
     if (!item.pageKey) return true;
     return effectivePageAccess[item.pageKey] === true;
   });
+
+  // Owner-only Team management, shown next to Settings.
+  if (!isAgent) {
+    const teamItem: NavItem = { title: "Team", url: "/settings/team", icon: Users };
+    const settingsIndex = mainItems.findIndex((item) => item.title === "Settings");
+    if (settingsIndex >= 0) {
+      mainItems.splice(settingsIndex + 1, 0, teamItem);
+    } else {
+      mainItems.push(teamItem);
+    }
+  }
 
   const adminItems: NavItem[] = user?.role === "admin" ? [
     {

@@ -9,6 +9,10 @@ type UserWithDetails = User & {
   channelsLimit: number;
   allowedChannelTypes?: string[];
   apiAccess?: boolean;
+  inboxAccess?: boolean;
+  agentLimit?: number;
+  isAgent?: boolean;
+  parentUserId?: number | null;
   messagesSentToday: number;
 };
 

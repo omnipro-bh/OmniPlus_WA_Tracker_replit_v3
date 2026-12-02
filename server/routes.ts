@@ -4,11 +4,12 @@ import { db } from "./db";
 import { eq, and, inArray, desc, asc, gte, sql } from "drizzle-orm";
 import { workflows, conversationStates, workflowExecutions, firstMessageFlags, users, messages, jobs, termsDocuments, sentMessages, CUSTOM_FIELDS_DEFAULT_LIMIT, CUSTOM_FIELDS_MAX_LIMIT } from "@shared/schema";
 import * as schema from "@shared/schema";
-import { hashPassword, comparePassword, generateToken, requireAuth, requireAdmin, signShareSession, requireShareSession, signChatSession, verifyChatSession, requireChatSession, clearChatSessionCookie, chatSessionCookieOptions, CHAT_SESSION_COOKIE, type AuthRequest, type ShareRequest, type ChatRequest } from "./auth";
+import { hashPassword, comparePassword, generateToken, requireAuth, requireAdmin, requireOwner, signShareSession, requireShareSession, signChatSession, verifyChatSession, requireChatSession, clearChatSessionCookie, chatSessionCookieOptions, CHAT_SESSION_COOKIE, type AuthRequest, type ShareRequest, type ChatRequest } from "./auth";
 import { generateToken as generateShareToken, hashToken as hashShareToken, assignSlot, serializeShareLink, timingEqualizeCompare, projectBooking, filterBookingsByConfig, buildCsvHeader, buildCsvRow, getShareBookingsForLink, enrichBookingsForUser } from "./share-links";
 import { createWebChatLink, rotateWebChatLink, serializeWebChatLink } from "./chat-links";
 import { registerApiV1Routes } from "./api-v1";
 import { registerInboxRoutes } from "./inbox";
+import { registerAgentRoutes } from "./agents";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
@@ -160,9 +161,10 @@ function buildWhatsAppBookingEngine(args: {
   };
 }
 
-// Helper function to get the effective user ID (handles impersonation)
+// Helper function to get the effective (tenant) user ID.
+// Handles impersonation and sub-users: an agent operates on their owner's data.
 function getEffectiveUserId(req: AuthRequest): number {
-  return req.impersonatedUser?.id || req.userId!;
+  return req.impersonatedUser?.id || req.user?.parentUserId || req.userId!;
 }
 
 // Helper: today's date in Asia/Bahrain as "YYYY-MM-DD"
@@ -727,15 +729,19 @@ export function registerRoutes(app: Express) {
         return res.status(401).json({ error: "Invalid credentials" });
       }
 
-      // Check if user is banned
-      if (user.status === "banned") {
+      // Check if user is banned or suspended
+      if (user.status === "banned" || user.status === "suspended") {
         return res.status(403).json({ 
           error: "Account suspended", 
           message: "Your account has been suspended. Please contact support for assistance." 
         });
       }
 
-      const token = generateToken(user.id);
+      // Single-session: bump sessionVersion so previously issued tokens die.
+      const sessionVersion = (user.sessionVersion ?? 0) + 1;
+      await storage.updateUser(user.id, { sessionVersion });
+
+      const token = generateToken(user.id, { sessionVersion });
       res.cookie("token", token, {
         httpOnly: true,
         secure: process.env.NODE_ENV === "production",
@@ -760,17 +766,20 @@ export function registerRoutes(app: Express) {
   // Get current user with enriched data
   app.get("/api/me", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
-      // Determine which user's data to return
-      // When impersonating: return impersonated user's data, with admin context
-      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
-      const effectiveUser = req.impersonatedUser || req.user!;
-      
-      const user = await storage.getUser(effectiveUserId);
+      // Determine which user's data to return.
+      // - Impersonating: the impersonated user's data (admin context).
+      // - Agent: the agent's identity, but the OWNER's plan/data (tenant).
+      // - Otherwise: the logged-in user.
+      const identityUser = req.impersonatedUser || req.user!;
+      const tenantUserId =
+        req.impersonatedUser?.id || req.user?.parentUserId || req.userId!;
+
+      const user = await storage.getUser(tenantUserId);
       if (!user) {
         return res.status(404).json({ error: "User not found" });
       }
 
-      // Get current subscription and plan for the effective user
+      // Get current subscription and plan for the tenant (owner) account
       const subscription = await storage.getActiveSubscriptionForUser(user.id);
       let currentPlan = null;
       let effectivePageAccess = null;
@@ -826,6 +835,12 @@ export function registerRoutes(app: Express) {
         (effectivePageAccess as any).labelLogs = true;
       }
 
+      // Plan-gated Inbox: expose as a synthetic page key so the sidebar and
+      // route guard can use the same access map.
+      if (effectivePageAccess) {
+        (effectivePageAccess as any).inbox = !!currentPlan?.inboxAccess;
+      }
+
       // Get channels count for the effective user
       const channels = await storage.getChannelsForUser(user.id);
       const channelsUsed = channels.length;
@@ -860,11 +875,22 @@ export function registerRoutes(app: Express) {
       
       const messagesSentToday = Number(todayJobs[0]?.totalMessages || 0);
 
-      const { passwordHash: _, ...userWithoutPassword } = user;
-      
-      // Build response - when impersonating, this contains the impersonated user's data
+      const { passwordHash: _, ...tenantWithoutPassword } = user;
+
+      // Build response. Identity fields come from the logged-in (or impersonated)
+      // user; plan/limits/overrides come from the tenant (owner) account.
       const response: any = {
-        ...userWithoutPassword,
+        ...tenantWithoutPassword,
+        id: identityUser.id,
+        name: identityUser.name,
+        email: identityUser.email,
+        role: identityUser.role,
+        status: identityUser.status,
+        createdAt: identityUser.createdAt,
+        isAgent: identityUser.role === "agent" || identityUser.parentUserId != null,
+        parentUserId: identityUser.parentUserId ?? null,
+        inboxAccess: !!currentPlan?.inboxAccess,
+        agentLimit: currentPlan?.agentLimit ?? 0,
         daysBalance: totalDaysRemaining,
         currentSubscription: subscription,
         currentPlan,
@@ -1389,7 +1415,7 @@ export function registerRoutes(app: Express) {
   });
 
   // Create channel
-  app.post("/api/channels", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post("/api/channels", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const effectiveUserId = getEffectiveUserId(req);
       // Validate request body
@@ -1489,7 +1515,7 @@ export function registerRoutes(app: Express) {
   // Step 1 — create the channel + onboarding link, return the hosted signup URL.
   // The result arrives on POST /webhooks/waia (connection.created), so no
   // browser callback endpoint is required.
-  app.post("/api/channels/connect/waia", requireAuth, requireFeature("coexistence"), async (req: AuthRequest, res: Response) => {
+  app.post("/api/channels/connect/waia", requireAuth, requireOwner, requireFeature("coexistence"), async (req: AuthRequest, res: Response) => {
     try {
       const { label, phone } = (req.body || {}) as { label?: string; phone?: string };
       if (!label || !phone) {
@@ -1580,7 +1606,7 @@ export function registerRoutes(app: Express) {
   // Refresh a Coexistence (WAIA) channel's connection status from WAIA.
   // Fallback for when the connection.created webhook was missed/disabled: pull
   // the live connection and sync the channel.
-  app.post("/api/channels/:id/refresh-waia", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post("/api/channels/:id/refresh-waia", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const channelId = parseInt(req.params.id);
       const channel = await storage.getChannel(channelId);
@@ -1708,7 +1734,7 @@ export function registerRoutes(app: Express) {
   // Force Meta to re-read the number's health. Same upstream call the health
   // endpoint makes with `?refresh=true`, exposed separately so the card can show
   // a "requested" confirmation. Meta allows one read per number every 10 min.
-  app.post("/api/channels/:id/refresh-waia-health", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post("/api/channels/:id/refresh-waia-health", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const channelId = parseInt(req.params.id);
       const effectiveUserId = getEffectiveUserId(req);
@@ -1936,7 +1962,7 @@ export function registerRoutes(app: Express) {
       const channel = await storage.getChannel(channelId);
 
       // Use effective user ID for impersonation support
-      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
+      const effectiveUserId = getEffectiveUserId(req);
       if (!channel || channel.userId !== effectiveUserId) {
         return res.status(404).json({ error: "Channel not found" });
       }
@@ -1976,13 +2002,13 @@ export function registerRoutes(app: Express) {
   });
 
   // Mark channel as authorized after QR scan
-  app.patch("/api/channels/:id/authorize", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.patch("/api/channels/:id/authorize", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const channelId = parseInt(req.params.id);
       const channel = await storage.getChannel(channelId);
 
       // Use effective user ID for impersonation support
-      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
+      const effectiveUserId = getEffectiveUserId(req);
       if (!channel || channel.userId !== effectiveUserId) {
         return res.status(404).json({ error: "Channel not found" });
       }
@@ -2051,13 +2077,13 @@ export function registerRoutes(app: Express) {
   });
 
   // Logout channel from WhatsApp
-  app.post("/api/channels/:id/logout", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post("/api/channels/:id/logout", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const channelId = parseInt(req.params.id);
       const channel = await storage.getChannel(channelId);
 
       // Use effective user ID for impersonation support
-      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
+      const effectiveUserId = getEffectiveUserId(req);
       if (!channel || channel.userId !== effectiveUserId) {
         return res.status(404).json({ error: "Channel not found" });
       }
@@ -2099,13 +2125,13 @@ export function registerRoutes(app: Express) {
   });
 
   // Extend channel (add days to activate/renew)
-  app.post("/api/channels/:id/extend", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post("/api/channels/:id/extend", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const channelId = parseInt(req.params.id);
       const channel = await storage.getChannel(channelId);
 
       // Use effective user ID for impersonation support
-      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
+      const effectiveUserId = getEffectiveUserId(req);
       if (!channel || channel.userId !== effectiveUserId) {
         return res.status(404).json({ error: "Channel not found" });
       }
@@ -2177,13 +2203,13 @@ export function registerRoutes(app: Express) {
   });
 
   // Delete channel
-  app.delete("/api/channels/:id", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.delete("/api/channels/:id", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const channelId = parseInt(req.params.id);
       const channel = await storage.getChannel(channelId);
 
       // Use effective user ID for impersonation support
-      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
+      const effectiveUserId = getEffectiveUserId(req);
       console.log(`[DELETE /api/channels/${channelId}] userId=${req.userId}, impersonatedId=${req.impersonatedUser?.id}, effectiveUserId=${effectiveUserId}, channel.userId=${channel?.userId}`);
       
       if (!channel || channel.userId !== effectiveUserId) {
@@ -2273,7 +2299,7 @@ export function registerRoutes(app: Express) {
       const channelId = parseInt(req.params.id);
 
       // Get channel - use effective user ID for impersonation support
-      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
+      const effectiveUserId = getEffectiveUserId(req);
       const channel = await storage.getChannel(channelId);
       if (!channel || channel.userId !== effectiveUserId) {
         return res.status(404).json({ error: "Channel not found" });
@@ -2337,12 +2363,12 @@ export function registerRoutes(app: Express) {
   });
 
   // Refresh/recalculate Safety Meter metrics for a channel
-  app.post("/api/channels/:id/safety-meter/refresh", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post("/api/channels/:id/safety-meter/refresh", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const channelId = parseInt(req.params.id);
 
       // Get channel - use effective user ID for impersonation support
-      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
+      const effectiveUserId = getEffectiveUserId(req);
       const channel = await storage.getChannel(channelId);
       if (!channel || channel.userId !== effectiveUserId) {
         return res.status(404).json({ error: "Channel not found" });
@@ -2443,7 +2469,7 @@ export function registerRoutes(app: Express) {
       }
 
       // Verify channel belongs to user and is active - use effective user ID for impersonation support
-      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
+      const effectiveUserId = getEffectiveUserId(req);
       const channel = await storage.getChannel(channelId);
       if (!channel || channel.userId !== effectiveUserId) {
         return res.status(404).json({ error: "Channel not found" });
@@ -2881,7 +2907,7 @@ export function registerRoutes(app: Express) {
       }
 
       // Check channel - use effective user ID for impersonation support
-      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
+      const effectiveUserId = getEffectiveUserId(req);
       const channel = await storage.getChannel(channelId);
       if (!channel || channel.userId !== effectiveUserId || channel.status !== "ACTIVE") {
         return res.status(403).json({ error: "Channel not available" });
@@ -10258,7 +10284,10 @@ export function registerRoutes(app: Express) {
       });
 
       // Generate new token with impersonation
-      const token = generateToken(req.userId!, targetUserId);
+      const token = generateToken(req.userId!, {
+        impersonatedUserId: targetUserId,
+        sessionVersion: req.user?.sessionVersion ?? 0,
+      });
       
       res.cookie("token", token, {
         httpOnly: true,
@@ -10299,7 +10328,7 @@ export function registerRoutes(app: Express) {
       });
 
       // Generate new token without impersonation (just admin)
-      const token = generateToken(req.userId!);
+      const token = generateToken(req.userId!, { sessionVersion: req.user?.sessionVersion ?? 0 });
       
       res.cookie("token", token, {
         httpOnly: true,
@@ -15226,7 +15255,7 @@ export function registerRoutes(app: Express) {
   // Cleanup: Removed duplicate delete route (previously at line 11357)
   
   // User: Cancel own subscription
-  app.post("/api/me/cancel-subscription", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post("/api/me/cancel-subscription", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const effectiveUserId = getEffectiveUserId(req);
       const subscription = await storage.getActiveSubscriptionForUser(effectiveUserId);
@@ -15258,7 +15287,9 @@ export function registerRoutes(app: Express) {
   // User: Reset password
   app.post("/api/me/reset-password", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
-      const effectiveUserId = getEffectiveUserId(req);
+      // Reset the caller's own password (or the impersonated user's), never the
+      // owner's tenant account when an agent is signed in.
+      const effectiveUserId = req.impersonatedUser?.id || req.userId!;
       
       const validation = z.object({
         newPassword: z.string().min(6, "Password must be at least 6 characters"),
@@ -15295,4 +15326,7 @@ export function registerRoutes(app: Express) {
 
   // WHAPI Inbox: webhook receiver + conversation APIs.
   registerInboxRoutes(app);
+
+  // Team management: owner-scoped agent (sub-user) CRUD.
+  registerAgentRoutes(app);
 }

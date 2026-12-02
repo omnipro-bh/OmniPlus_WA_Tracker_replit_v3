@@ -7,20 +7,44 @@ interface ProtectedRouteProps {
   children: React.ReactNode;
   requiredKey: string;
   fallbackPath?: string;
+  /** Agents (sub-users) are redirected away from this page. */
+  blockAgents?: boolean;
 }
 
-export function ProtectedRoute({ children, requiredKey, fallbackPath = "/pricing" }: ProtectedRouteProps) {
+function LoadingScreen() {
+  return (
+    <div className="flex items-center justify-center h-screen">
+      <div className="text-center">
+        <div className="text-lg">Loading...</div>
+      </div>
+    </div>
+  );
+}
+
+export function ProtectedRoute({
+  children,
+  requiredKey,
+  fallbackPath = "/pricing",
+  blockAgents = false,
+}: ProtectedRouteProps) {
   const { user, isLoading } = useAuth();
   const [, setLocation] = useLocation();
   const { toast } = useToast();
-  
+
   const isImpersonating = (user as any)?.impersonation?.isImpersonating;
+  const isAgent = (user as any)?.isAgent === true;
 
   useEffect(() => {
     if (isLoading) return;
-    
+
     if (!user) {
       setLocation("/login");
+      return;
+    }
+
+    // Sub-users (agents) cannot reach owner-only pages such as Settings/Channels.
+    if (blockAgents && isAgent) {
+      setLocation("/inbox");
       return;
     }
 
@@ -30,15 +54,16 @@ export function ProtectedRoute({ children, requiredKey, fallbackPath = "/pricing
     }
 
     const effectivePageAccess = (user as any)?.effectivePageAccess || {};
-    
+
     if (!effectivePageAccess[requiredKey]) {
       const accessiblePages = Object.entries(effectivePageAccess)
-        .filter(([key, value]) => value === true)
+        .filter(([, value]) => value === true)
         .map(([key]) => key);
-      
+
       const pageMap: Record<string, string> = {
         dashboard: "/dashboard",
         channels: "/channels",
+        inbox: "/inbox",
         safetyMeter: "/safety-meter",
         send: "/send",
         templates: "/templates",
@@ -53,12 +78,12 @@ export function ProtectedRoute({ children, requiredKey, fallbackPath = "/pricing
         pricing: "/pricing",
         settings: "/settings",
       };
-      
+
       // Find first accessible page, default to dashboard if nothing is accessible
-      const firstAccessiblePage = accessiblePages.length > 0 
+      const firstAccessiblePage = accessiblePages.length > 0
         ? pageMap[accessiblePages[0]] || "/dashboard"
         : "/dashboard";
-      
+
       toast({
         title: "Access Denied",
         description: "You don't have permission to access this page. Please upgrade your plan.",
@@ -66,19 +91,17 @@ export function ProtectedRoute({ children, requiredKey, fallbackPath = "/pricing
       });
       setLocation(firstAccessiblePage);
     }
-  }, [user, isLoading, requiredKey, fallbackPath, setLocation, toast]);
+  }, [user, isLoading, requiredKey, fallbackPath, setLocation, toast, blockAgents, isAgent, isImpersonating]);
 
   if (isLoading) {
-    return (
-      <div className="flex items-center justify-center h-screen">
-        <div className="text-center">
-          <div className="text-lg">Loading...</div>
-        </div>
-      </div>
-    );
+    return <LoadingScreen />;
   }
 
   if (!user) {
+    return null;
+  }
+
+  if (blockAgents && isAgent) {
     return null;
   }
 
@@ -88,6 +111,43 @@ export function ProtectedRoute({ children, requiredKey, fallbackPath = "/pricing
     if (!effectivePageAccess[requiredKey]) {
       return null;
     }
+  }
+
+  return <>{children}</>;
+}
+
+interface OwnerRouteProps {
+  children: React.ReactNode;
+  fallbackPath?: string;
+}
+
+/**
+ * Owner-only page. Agents (sub-users) are redirected to their inbox; plan
+ * gating is handled inside the page itself (upgrade prompt).
+ */
+export function OwnerRoute({ children, fallbackPath = "/inbox" }: OwnerRouteProps) {
+  const { user, isLoading } = useAuth();
+  const [, setLocation] = useLocation();
+
+  const isAgent = (user as any)?.isAgent === true;
+
+  useEffect(() => {
+    if (isLoading) return;
+    if (!user) {
+      setLocation("/login");
+      return;
+    }
+    if (isAgent) {
+      setLocation(fallbackPath);
+    }
+  }, [user, isLoading, isAgent, fallbackPath, setLocation]);
+
+  if (isLoading) {
+    return <LoadingScreen />;
+  }
+
+  if (!user || isAgent) {
+    return null;
   }
 
   return <>{children}</>;

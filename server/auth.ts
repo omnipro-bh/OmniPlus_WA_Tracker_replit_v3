@@ -53,17 +53,29 @@ export async function comparePassword(password: string, hash: string): Promise<b
   return bcrypt.compare(password, hash);
 }
 
-export function generateToken(userId: number, impersonatedUserId?: number): string {
-  const payload: { userId: number; impersonatedUserId?: number } = { userId };
-  if (impersonatedUserId) {
-    payload.impersonatedUserId = impersonatedUserId;
+export function generateToken(
+  userId: number,
+  options: { impersonatedUserId?: number; sessionVersion?: number } = {}
+): string {
+  const payload: { userId: number; impersonatedUserId?: number; sessionVersion: number } = {
+    userId,
+    sessionVersion: options.sessionVersion ?? 0,
+  };
+  if (options.impersonatedUserId) {
+    payload.impersonatedUserId = options.impersonatedUserId;
   }
   return jwt.sign(payload, JWT_SECRET, { expiresIn: "7d" });
 }
 
-export function verifyToken(token: string): { userId: number; impersonatedUserId?: number } | null {
+export function verifyToken(
+  token: string
+): { userId: number; impersonatedUserId?: number; sessionVersion?: number } | null {
   try {
-    return jwt.verify(token, JWT_SECRET) as { userId: number; impersonatedUserId?: number };
+    return jwt.verify(token, JWT_SECRET) as {
+      userId: number;
+      impersonatedUserId?: number;
+      sessionVersion?: number;
+    };
   } catch {
     return null;
   }
@@ -88,12 +100,21 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
     return res.status(401).json({ error: "User not found" });
   }
 
-  // Check if authenticated user is banned
-  if (authenticatedUser.status === "banned") {
+  // Check if authenticated user is banned or suspended
+  if (authenticatedUser.status === "banned" || authenticatedUser.status === "suspended") {
     res.clearCookie("token"); // Clear the authentication cookie
     return res.status(403).json({ 
       error: "Account suspended", 
       message: "Your account has been suspended. Please contact support for assistance." 
+    });
+  }
+
+  // Single-session enforcement: reject tokens signed before the latest login.
+  if ((payload.sessionVersion ?? 0) !== (authenticatedUser.sessionVersion ?? 0)) {
+    res.clearCookie("token");
+    return res.status(401).json({
+      error: "Session expired",
+      message: "You were logged in on another device. Please log in again.",
     });
   }
 
@@ -137,6 +158,23 @@ export async function requireAdmin(req: AuthRequest, res: Response, next: NextFu
     return res.status(403).json({ error: "Admin access required" });
   }
   next();
+}
+
+/**
+ * Owner (top-level account) only. Platform admins and users with no parentUserId
+ * pass; sub-user agents (parentUserId set) are rejected.
+ */
+export async function requireOwner(req: AuthRequest, res: Response, next: NextFunction) {
+  const user = req.user;
+  if (!user || (user.role !== "admin" && user.parentUserId != null)) {
+    return res.status(403).json({ error: "Owner access required" });
+  }
+  next();
+}
+
+/** Resolve the tenant id: agents operate on their owner's data. */
+export function effectiveUserId(req: AuthRequest): number {
+  return req.impersonatedUser?.id || req.user?.parentUserId || req.userId!;
 }
 
 // ---- Feature 3: share-link sessions ----
