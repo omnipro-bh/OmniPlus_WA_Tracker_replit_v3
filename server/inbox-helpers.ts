@@ -37,11 +37,12 @@ export interface WhapiInboxMessage {
   system?: { body?: string };
 }
 
-const UNSUPPORTED_CHAT_SUFFIXES = ["@g.us", "@newsletter", "@broadcast"];
+const UNSUPPORTED_CHAT_SUFFIXES = ["@g.us", "@newsletter", "@broadcast", "@lid"];
 
 /**
  * Turn a WHAPI `chat_id` ("97333123456@s.whatsapp.net") into digits only.
- * Returns null for groups, channels, status broadcasts and junk values.
+ * Returns null for groups, channels, status broadcasts, LID chats (privacy
+ * identifiers that are not phone numbers) and junk values.
  */
 export function normalizeInboxPhone(chatId: unknown): string | null {
   const raw = String(chatId ?? "").trim();
@@ -178,4 +179,97 @@ export function toIsoTimestamp(value: unknown): string | null {
     : raw;
   const date = new Date(candidate);
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/** WHAPI chat metadata is Unix seconds; null when absent/invalid. */
+export function secondsToIso(value: unknown): string | null {
+  const seconds = Number(value);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  const date = new Date(seconds * 1000);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
+}
+
+/** One row of the Inbox conversation list. */
+export interface InboxConversation {
+  channelId: number;
+  channelLabel: string;
+  contactPhone: string;
+  contactName: string | null;
+  lastMessage: string;
+  lastDirection: "in" | "out";
+  lastMessageAt: string | null;
+  unreadCount: number;
+}
+
+/** The subset of `GET /chats` we rely on. */
+export interface WhapiChatSummary {
+  id?: string;
+  name?: string;
+  timestamp?: number;
+  last_message?: WhapiInboxMessage;
+}
+
+function laterIso(a: string | null, b: string | null): boolean {
+  if (!b) return false;
+  if (!a) return true;
+  return b > a;
+}
+
+/**
+ * Merge DB conversations with WHAPI's chat list.
+ *
+ * The DB only knows chats that produced a webhook message (or a reply we sent),
+ * so the sidebar would stay empty on a freshly connected channel. WHAPI's
+ * `/chats` supplies the full contact list plus a `last_message` preview; the DB
+ * stays authoritative for unread counts and for anything newer than WHAPI's
+ * preview.
+ */
+export function mergeWhapiChats(
+  conversations: InboxConversation[],
+  remoteChats: WhapiChatSummary[],
+  channel: { id: number; label: string }
+): InboxConversation[] {
+  const merged = new Map<string, InboxConversation>();
+  for (const conversation of conversations) {
+    merged.set(conversation.contactPhone, { ...conversation });
+  }
+
+  for (const chat of remoteChats) {
+    const phone = normalizeInboxPhone(chat?.id);
+    if (!phone) continue;
+
+    const name = typeof chat.name === "string" ? chat.name.trim() : "";
+    const last = chat.last_message;
+    const extracted = last ? extractInboxContent(last) : null;
+    const remoteIso = secondsToIso(last?.timestamp ?? chat.timestamp);
+    const existing = merged.get(phone);
+
+    if (!existing) {
+      merged.set(phone, {
+        channelId: channel.id,
+        channelLabel: channel.label,
+        contactPhone: phone,
+        contactName: name || null,
+        lastMessage: extracted?.content ?? "",
+        lastDirection: last?.from_me === true ? "out" : "in",
+        lastMessageAt: remoteIso,
+        unreadCount: 0,
+      });
+      continue;
+    }
+
+    if (!existing.contactName && name) existing.contactName = name;
+    if (laterIso(existing.lastMessageAt, remoteIso)) {
+      existing.lastMessageAt = remoteIso;
+      existing.lastDirection = last?.from_me === true ? "out" : "in";
+      if (extracted?.content) existing.lastMessage = extracted.content;
+    }
+  }
+
+  return Array.from(merged.values()).sort((a, b) => {
+    if (a.lastMessageAt === b.lastMessageAt) return a.contactPhone.localeCompare(b.contactPhone);
+    if (!a.lastMessageAt) return 1;
+    if (!b.lastMessageAt) return -1;
+    return b.lastMessageAt.localeCompare(a.lastMessageAt);
+  });
 }

@@ -5,13 +5,16 @@ import { chatMessages, channels } from "@shared/schema";
 import type { Channel } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
+import { listWhapiChatMessages, listWhapiChats } from "./whapi";
 import { requireAuth, type AuthRequest } from "./auth";
 import { isSubscriptionExempt } from "./demo-account";
 import {
   extractInboxContent,
   inboxTimestampDate,
+  mergeWhapiChats,
   normalizeInboxPhone,
   toIsoTimestamp,
+  type InboxConversation,
   type WhapiInboxMessage,
 } from "./inbox-helpers";
 
@@ -97,6 +100,151 @@ export async function processWhapiInboxPayload(
   return { stored };
 }
 
+/** Conversations the DB already knows about (webhook + outbound rows). */
+async function loadDbConversations(
+  userId: number,
+  channelId: number | null
+): Promise<InboxConversation[]> {
+  const channelFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
+
+  const result = await db.execute(sql`
+    SELECT
+      t."channelId",
+      t."channelLabel",
+      t."contactPhone",
+      t."contactName",
+      t."lastMessage",
+      t."lastDirection",
+      t."lastMessageAt",
+      t."unreadCount"
+    FROM (
+      SELECT DISTINCT ON (m.channel_id, m.contact_phone)
+        m.channel_id AS "channelId",
+        c.label AS "channelLabel",
+        m.contact_phone AS "contactPhone",
+        COALESCE(
+          m.contact_name,
+          (
+            SELECT n.contact_name
+            FROM chat_messages n
+            WHERE n.channel_id = m.channel_id
+              AND n.contact_phone = m.contact_phone
+              AND n.contact_name IS NOT NULL
+            ORDER BY n.created_at DESC
+            LIMIT 1
+          )
+        ) AS "contactName",
+        m.content AS "lastMessage",
+        m.direction AS "lastDirection",
+        m.created_at AS "lastMessageAt",
+        (
+          SELECT COUNT(*)::int
+          FROM chat_messages u
+          WHERE u.channel_id = m.channel_id
+            AND u.contact_phone = m.contact_phone
+            AND u.direction = 'in'
+            AND u.read_at IS NULL
+        ) AS "unreadCount"
+      FROM chat_messages m
+      JOIN channels c ON c.id = m.channel_id
+      WHERE m.user_id = ${userId} ${channelFilter}
+      ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
+    ) t
+    ORDER BY t."lastMessageAt" DESC
+    LIMIT 200
+  `);
+
+  const rows = ((result as any).rows ?? []) as Array<Record<string, unknown>>;
+  return rows.map((row) => ({
+    channelId: Number(row.channelId),
+    channelLabel: String(row.channelLabel ?? ""),
+    contactPhone: String(row.contactPhone ?? ""),
+    contactName: (row.contactName as string | null) ?? null,
+    lastMessage: String(row.lastMessage ?? ""),
+    lastDirection: row.lastDirection === "out" ? "out" : "in",
+    lastMessageAt: toIsoTimestamp(row.lastMessageAt),
+    unreadCount: Number(row.unreadCount ?? 0),
+  }));
+}
+
+const CHAT_LIST_TTL_MS = 20_000;
+const MESSAGE_SYNC_TTL_MS = 15_000;
+const SYNC_MESSAGE_COUNT = 100;
+
+// Small in-process caches: the Inbox polls every 5-7s and each poll would
+// otherwise cost a WHAPI request per open conversation.
+const chatListCache = new Map<number, { at: number; chats: any[] }>();
+const messageSyncCache = new Map<string, number>();
+
+async function getWhapiChatsCached(channel: Channel, force = false): Promise<any[]> {
+  const cached = chatListCache.get(channel.id);
+  const now = Date.now();
+  if (!force && cached && now - cached.at < CHAT_LIST_TTL_MS) return cached.chats;
+
+  const chats = await listWhapiChats(channel.whapiChannelToken!, 100);
+  chatListCache.set(channel.id, { at: now, chats });
+  return chats;
+}
+
+/**
+ * Pull a chat's recent history from WHAPI and cache it in `chat_messages`.
+ *
+ * Backfilled rows are stored as already read: they are history, not new
+ * traffic, and counting them as unread would inflate every badge. Messages
+ * delivered by the webhook stay unread until the conversation is opened.
+ */
+async function syncWhapiMessages(
+  channel: Channel,
+  phone: string,
+  force = false
+): Promise<void> {
+  const token = channel.whapiChannelToken;
+  if (!token) return;
+
+  const cacheKey = `${channel.id}:${phone}`;
+  const now = Date.now();
+  if (!force && now - (messageSyncCache.get(cacheKey) ?? 0) < MESSAGE_SYNC_TTL_MS) return;
+  messageSyncCache.set(cacheKey, now);
+
+  const remote = await listWhapiChatMessages(token, `${phone}@s.whatsapp.net`, {
+    count: SYNC_MESSAGE_COUNT,
+  });
+
+  const readAt = new Date();
+  const rows = remote.flatMap((message: any) => {
+    const providerMessageId = String(message?.id ?? "").trim();
+    if (!providerMessageId) return [];
+    const extracted = extractInboxContent(message);
+    if (!extracted) return [];
+
+    const fromMe = message?.from_me === true;
+    return [
+      {
+        userId: channel.userId,
+        channelId: channel.id,
+        provider: "whapi" as const,
+        providerMessageId,
+        contactPhone: phone,
+        contactName: fromMe ? null : message?.from_name?.trim() || null,
+        direction: (fromMe ? "out" : "in") as "in" | "out",
+        content: extracted.content,
+        messageType: extracted.messageType.slice(0, 50),
+        readAt,
+        createdAt: inboxTimestampDate(message?.timestamp),
+      },
+    ];
+  });
+
+  if (rows.length === 0) return;
+
+  await db
+    .insert(chatMessages)
+    .values(rows)
+    .onConflictDoNothing({
+      target: [chatMessages.channelId, chatMessages.providerMessageId],
+    });
+}
+
 function parseOptionalId(value: unknown): number | null {
   const id = parseInt(String(value ?? ""), 10);
   return Number.isFinite(id) && id > 0 ? id : null;
@@ -141,62 +289,38 @@ export function registerInboxRoutes(app: Express) {
     try {
       const userId = effectiveUserId(req);
       const channelId = parseOptionalId(req.query.channelId);
-      const channelFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
+      const forceSync = req.query.sync === "1" || req.query.sync === "true";
 
-      const result = await db.execute(sql`
-        SELECT
-          t."channelId",
-          t."channelLabel",
-          t."contactPhone",
-          t."contactName",
-          t."lastMessage",
-          t."lastDirection",
-          t."lastMessageAt",
-          t."unreadCount"
-        FROM (
-          SELECT DISTINCT ON (m.channel_id, m.contact_phone)
-            m.channel_id AS "channelId",
-            c.label AS "channelLabel",
-            m.contact_phone AS "contactPhone",
-            COALESCE(
-              m.contact_name,
-              (
-                SELECT n.contact_name
-                FROM chat_messages n
-                WHERE n.channel_id = m.channel_id
-                  AND n.contact_phone = m.contact_phone
-                  AND n.contact_name IS NOT NULL
-                ORDER BY n.created_at DESC
-                LIMIT 1
-              )
-            ) AS "contactName",
-            m.content AS "lastMessage",
-            m.direction AS "lastDirection",
-            m.created_at AS "lastMessageAt",
-            (
-              SELECT COUNT(*)::int
-              FROM chat_messages u
-              WHERE u.channel_id = m.channel_id
-                AND u.contact_phone = m.contact_phone
-                AND u.direction = 'in'
-                AND u.read_at IS NULL
-            ) AS "unreadCount"
-          FROM chat_messages m
-          JOIN channels c ON c.id = m.channel_id
-          WHERE m.user_id = ${userId} ${channelFilter}
-          ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
-        ) t
-        ORDER BY t."lastMessageAt" DESC
-        LIMIT 200
-      `);
+      const conversations = await loadDbConversations(userId, channelId);
 
-      const rows = ((result as any).rows ?? []) as Array<Record<string, unknown>>;
-      res.json({
-        chats: rows.map((row) => ({
-          ...row,
-          lastMessageAt: toIsoTimestamp(row.lastMessageAt),
-        })),
-      });
+      // Merge WHAPI's own chat list so contacts with no webhook traffic yet
+      // still show up in the sidebar. Any WHAPI failure degrades to DB-only.
+      if (channelId) {
+        const channel = await storage.getChannel(channelId);
+        if (
+          channel &&
+          channel.userId === userId &&
+          channel.provider === "whapi" &&
+          channel.whapiChannelToken
+        ) {
+          try {
+            const remoteChats = await getWhapiChatsCached(channel, forceSync);
+            return res.json({
+              chats: mergeWhapiChats(conversations, remoteChats, {
+                id: channel.id,
+                label: channel.label,
+              }),
+            });
+          } catch (error: any) {
+            console.warn(
+              `[Inbox] WHAPI chat list failed for channel ${channel.id}:`,
+              error?.message || error
+            );
+          }
+        }
+      }
+
+      res.json({ chats: conversations });
     } catch (error: any) {
       console.error("[Inbox] List chats error:", error);
       res.status(500).json({ error: "Failed to load conversations" });
@@ -220,6 +344,31 @@ export function registerInboxRoutes(app: Express) {
           MAX_PAGE_SIZE
         );
         const beforeId = parseOptionalId(req.query.before);
+
+        // Cache the newest history from WHAPI before reading from the DB. The
+        // sync is best-effort: a WHAPI outage must not break the inbox.
+        if (channelId) {
+          const channel = await storage.getChannel(channelId);
+          if (
+            channel &&
+            channel.userId === userId &&
+            channel.provider === "whapi" &&
+            channel.whapiChannelToken
+          ) {
+            try {
+              await syncWhapiMessages(
+                channel,
+                phone,
+                req.query.sync === "1" || req.query.sync === "true"
+              );
+            } catch (error: any) {
+              console.warn(
+                `[Inbox] WHAPI history sync failed for ${phone}:`,
+                error?.message || error
+              );
+            }
+          }
+        }
 
         const conditions = [
           eq(chatMessages.userId, userId),

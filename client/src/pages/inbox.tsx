@@ -37,7 +37,7 @@ type Conversation = {
   contactName: string | null;
   lastMessage: string;
   lastDirection: "in" | "out";
-  lastMessageAt: string;
+  lastMessageAt: string | null;
   unreadCount: number;
 };
 
@@ -71,7 +71,8 @@ function displayName(conversation: { contactName: string | null; contactPhone: s
   return conversation.contactName?.trim() || `+${conversation.contactPhone}`;
 }
 
-function conversationTime(iso: string): string {
+function conversationTime(iso: string | null): string {
+  if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   return isToday(date) ? format(date, "HH:mm") : format(date, "MMM d");
@@ -85,6 +86,9 @@ export default function Inbox() {
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [copiedWebhook, setCopiedWebhook] = useState(false);
+  // Set by the refresh button: the next fetch bypasses the server's WHAPI cache.
+  const forceChatsSync = useRef(false);
+  const forceMessagesSync = useRef(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const { data: channels = [] } = useQuery<InboxChannel[]>({
@@ -106,7 +110,13 @@ export default function Inbox() {
     chats: Conversation[];
   }>({
     queryKey: ["/api/chats", selectedChannelId],
-    queryFn: () => getJson(`/api/chats?channelId=${selectedChannelId}`),
+    queryFn: () => {
+      const force = forceChatsSync.current;
+      forceChatsSync.current = false;
+      return getJson(
+        `/api/chats?channelId=${selectedChannelId}${force ? "&sync=1" : ""}`
+      );
+    },
     enabled: selectedChannelId !== null,
     refetchInterval: selectedChannelId !== null ? CHATS_POLL_MS : false,
   });
@@ -126,10 +136,13 @@ export default function Inbox() {
 
   const { data: messagesData, isLoading: messagesLoading } = useQuery<MessagesResponse>({
     queryKey: messagesKey,
-    queryFn: () =>
-      getJson(
-        `/api/chats/${encodeURIComponent(selectedPhone!)}/messages?channelId=${selectedChannelId}&limit=100`
-      ),
+    queryFn: () => {
+      const force = forceMessagesSync.current;
+      forceMessagesSync.current = false;
+      return getJson(
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/messages?channelId=${selectedChannelId}&limit=100${force ? "&sync=1" : ""}`
+      );
+    },
     enabled: selectedPhone !== null && selectedChannelId !== null,
     refetchInterval: selectedPhone !== null ? MESSAGES_POLL_MS : false,
   });
@@ -206,6 +219,15 @@ export default function Inbox() {
     sendMutation.mutate({ phone: selectedPhone, channelId: selectedChannelId, body });
   };
 
+  const handleRefresh = () => {
+    forceChatsSync.current = true;
+    forceMessagesSync.current = true;
+    refetchChats();
+    if (selectedPhone) {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+    }
+  };
+
   const webhookUrl =
     typeof window !== "undefined" ? `${window.location.origin}/webhooks/whapi` : "/webhooks/whapi";
 
@@ -238,7 +260,7 @@ export default function Inbox() {
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={() => refetchChats()}
+                onClick={handleRefresh}
                 aria-label="Refresh conversations"
               >
                 <RefreshCw className="h-4 w-4" />
@@ -319,7 +341,7 @@ export default function Inbox() {
                   <div className="mt-0.5 flex items-center justify-between gap-2">
                     <span className="truncate text-xs text-muted-foreground">
                       {conversation.lastDirection === "out" ? "You: " : ""}
-                      {conversation.lastMessage}
+                      {conversation.lastMessage || "No messages yet"}
                     </span>
                     {conversation.unreadCount > 0 && (
                       <Badge className="h-5 min-w-5 shrink-0 justify-center px-1 text-[10px]">

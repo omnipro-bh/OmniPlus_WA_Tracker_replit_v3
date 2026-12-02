@@ -3,6 +3,72 @@ import { storage } from "./storage";
 // Default WHAPI project ID (can be overridden in settings)
 const DEFAULT_WHAPI_PROJECT_ID = "HPN0HOhFfDL1GFg154Pl";
 
+// Channel-scoped API host (the partner/manager host is only used for channel
+// provisioning). Read endpoints below use the channel token, like the senders.
+const WHAPI_GATE_URL = "https://gate.whapi.cloud";
+
+function channelAuthHeader(channelToken: string): string {
+  return channelToken.startsWith("Bearer ") ? channelToken : `Bearer ${channelToken}`;
+}
+
+async function readWhapiJson(path: string, channelToken: string): Promise<any> {
+  const response = await fetch(`${WHAPI_GATE_URL}${path}`, {
+    headers: {
+      Authorization: channelAuthHeader(channelToken),
+      Accept: "application/json",
+    },
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    let errorData: any = {};
+    try {
+      errorData = JSON.parse(errorText);
+    } catch {
+      errorData = { rawError: errorText };
+    }
+    const message =
+      errorData?.error?.message ||
+      errorData?.error ||
+      errorData?.message ||
+      `WHAPI request failed (status ${response.status})`;
+    const error: any = new Error(
+      typeof message === "string" ? message : JSON.stringify(message)
+    );
+    error.status = response.status;
+    throw error;
+  }
+
+  return await response.json();
+}
+
+/**
+ * List the channel's chats, newest activity first. WHAPI mixes private
+ * contacts, groups, newsletters and LID-addressed chats in this response; the
+ * inbox filters them down with `normalizeInboxPhone`.
+ */
+export async function listWhapiChats(channelToken: string, count: number = 100): Promise<any[]> {
+  const data = await readWhapiJson(`/chats?count=${Math.min(Math.max(count, 1), 200)}`, channelToken);
+  return Array.isArray(data?.chats) ? data.chats : [];
+}
+
+/** Message history for one chat, newest first (WHAPI default ordering). */
+export async function listWhapiChatMessages(
+  channelToken: string,
+  chatId: string,
+  options: { count?: number; offset?: number } = {}
+): Promise<any[]> {
+  const count = Math.min(Math.max(options.count ?? 100, 1), 200);
+  const offset = Math.max(options.offset ?? 0, 0);
+  // Keep "@" readable in the path; WHAPI accepts both forms.
+  const encodedChatId = encodeURIComponent(chatId).replace(/%40/g, "@");
+  const data = await readWhapiJson(
+    `/messages/list/${encodedChatId}?count=${count}&offset=${offset}`,
+    channelToken
+  );
+  return Array.isArray(data?.messages) ? data.messages : [];
+}
+
 // WHAPI Configuration
 export async function getWhapiConfig() {
   const partnerToken = process.env.WHAPI_PARTNER_TOKEN || 
