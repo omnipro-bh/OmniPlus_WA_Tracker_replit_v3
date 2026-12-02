@@ -625,6 +625,9 @@ export const chatContacts = pgTable("chat_contacts", {
   contactName: text("contact_name"),
   lastMessageAt: timestamp("last_message_at"),
   lastSyncedAt: timestamp("last_synced_at").notNull().defaultNow(),
+  // When the full message history was last backfilled. NULL = never; the sync
+  // then walks back to the beginning once, then only pulls new messages.
+  historySyncedAt: timestamp("history_synced_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => ({

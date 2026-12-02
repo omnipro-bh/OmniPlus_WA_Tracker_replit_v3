@@ -329,7 +329,7 @@ export function registerInboxRoutes(app: Express) {
           .json({ error: "Inbox sync currently supports QR (WHAPI) channels only." });
       }
 
-      const result = await syncChannelHistory(channel);
+      const result = await syncChannelHistory(channel, { full: true });
       res.json({ success: true, ...result });
     } catch (error: any) {
       console.error("[Inbox] Sync error:", error);
@@ -366,7 +366,7 @@ export function registerInboxRoutes(app: Express) {
             .json({ error: "Inbox sync currently supports QR (WHAPI) channels only." });
         }
 
-        const result = await syncChatHistory(channel, phone);
+        const result = await syncChatHistory(channel, phone, { full: true });
         res.json({ success: true, ...result });
       } catch (error: any) {
         console.error("[Inbox] Chat sync error:", error);
