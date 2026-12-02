@@ -442,19 +442,21 @@ function quotedPayload(message: WhapiInboxMessage): InboxPayload["quoted"] {
   const quotedId = firstText(ctx?.quoted_id);
   if (!quotedId && !content) return null;
 
-  const text = firstText(
+  const headerText =
+    textOf((content?.header as Record<string, unknown> | undefined)?.text) ||
+    firstText(content?.header);
+  const bodyText = firstText(
     (content?.text as Record<string, unknown> | undefined)?.body,
     content?.body,
-    textOf((content?.header as Record<string, unknown> | undefined)?.text),
-    content?.header,
     content?.caption,
     content?.label
   );
+  const text = [headerText, bodyText].filter(Boolean).join("\n") || "[Quoted message]";
 
   return {
     id: quotedId,
     type: firstText(ctx?.quoted_type) || "text",
-    text: text || "[Quoted message]",
+    text,
   };
 }
 

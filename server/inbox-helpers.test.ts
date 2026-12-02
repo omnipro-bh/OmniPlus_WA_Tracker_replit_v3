@@ -278,7 +278,7 @@ test("extractInboxPayload captures quoted replies", () => {
       quoted: {
         id: "zotd4buagcM9ig",
         type: "hsm",
-        text: "Hi, we have provide whatsapp solution",
+        text: "Whatsapp Solutions\nHi, we have provide whatsapp solution",
       },
     }
   );
