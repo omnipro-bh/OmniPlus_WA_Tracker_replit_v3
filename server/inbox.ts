@@ -1,5 +1,5 @@
 import type { Express, Request, Response } from "express";
-import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
 import { db } from "./db";
 import { chatMessages, channels } from "@shared/schema";
 import type { Channel } from "@shared/schema";
@@ -301,6 +301,21 @@ export function registerInboxRoutes(app: Express) {
           body,
         });
 
+        // Keep the conversation's display name: outbound rows have no name of
+        // their own, so carry over the last name we learned from this contact.
+        const [knownContact] = await db
+          .select({ contactName: chatMessages.contactName })
+          .from(chatMessages)
+          .where(
+            and(
+              eq(chatMessages.channelId, channel.id),
+              eq(chatMessages.contactPhone, phone),
+              isNotNull(chatMessages.contactName)
+            )
+          )
+          .orderBy(desc(chatMessages.createdAt))
+          .limit(1);
+
         const [saved] = await db
           .insert(chatMessages)
           .values({
@@ -309,7 +324,7 @@ export function registerInboxRoutes(app: Express) {
             provider: "whapi",
             providerMessageId: providerMessageIdOf(result),
             contactPhone: phone,
-            contactName: null,
+            contactName: knownContact?.contactName ?? null,
             direction: "out",
             content: body,
             messageType: "text",
