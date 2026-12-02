@@ -3,10 +3,21 @@
  * they can be unit-tested with `node --test`.
  */
 
+export interface WhapiMediaFile {
+  id?: string;
+  link?: string;
+  mime_type?: string;
+  file_name?: string;
+  filename?: string;
+  caption?: string;
+  seconds?: number;
+}
+
 export interface WhapiInboxMessage {
   id?: string;
   from_me?: boolean;
   type?: string;
+  status?: string;
   chat_id?: string;
   chat_name?: string;
   from_name?: string;
@@ -19,12 +30,14 @@ export interface WhapiInboxMessage {
     buttons_reply?: { title?: string; id?: string };
     list_reply?: { title?: string; id?: string };
   };
-  image?: { caption?: string };
-  video?: { caption?: string };
-  document?: { caption?: string; file_name?: string; filename?: string };
-  sticker?: unknown;
-  audio?: unknown;
-  voice?: unknown;
+  image?: WhapiMediaFile;
+  video?: WhapiMediaFile;
+  short?: WhapiMediaFile;
+  gif?: WhapiMediaFile;
+  document?: WhapiMediaFile;
+  sticker?: WhapiMediaFile;
+  audio?: WhapiMediaFile;
+  voice?: WhapiMediaFile;
   location?: { latitude?: number; longitude?: number };
   live_location?: { caption?: string; latitude?: number; longitude?: number };
   contact?: { name?: string };
@@ -65,13 +78,89 @@ function firstText(...values: Array<unknown>): string {
 }
 
 /**
- * Extract a displayable line for a WHAPI message. Returns null for events that
- * should not appear in the inbox (reactions, system notices, unknown types).
+ * Extract a displayable line plus attachment details for a WHAPI message.
+ * Returns null for events that should not appear in the inbox (reactions,
+ * system notices, unknown types).
  */
-export function extractInboxContent(
-  message: WhapiInboxMessage
-): { content: string; messageType: string } | null {
+export interface InboxMedia {
+  id: string | null;
+  url: string | null;
+  mimeType: string | null;
+  fileName: string | null;
+  caption: string | null;
+}
+
+export interface InboxContent {
+  content: string;
+  messageType: string;
+  caption: string | null;
+  media: InboxMedia | null;
+}
+
+// Message type → payload key holding the media descriptor.
+const MEDIA_PAYLOAD_KEYS: Record<string, keyof WhapiInboxMessage> = {
+  image: "image",
+  video: "video",
+  short: "short",
+  gif: "gif",
+  audio: "audio",
+  voice: "voice",
+  document: "document",
+  documentwithcaption: "document",
+  sticker: "sticker",
+};
+
+function extractMedia(message: WhapiInboxMessage, messageType: string): InboxMedia | null {
+  const key = MEDIA_PAYLOAD_KEYS[messageType];
+  if (!key) return null;
+
+  const file = message[key] as WhapiMediaFile | undefined;
+  if (!file || typeof file !== "object") return null;
+
+  const media: InboxMedia = {
+    id: firstText(file.id) || null,
+    url: firstText(file.link) || null,
+    mimeType: firstText(file.mime_type) || null,
+    fileName: firstText(file.file_name, file.filename) || null,
+    caption: firstText(file.caption) || null,
+  };
+
+  return media.id || media.url ? media : null;
+}
+
+// Caption survives even when auto-download is off (no id/link yet); the caption
+// is still the message text.
+function extractMediaCaption(message: WhapiInboxMessage, messageType: string): string | null {
+  const key = MEDIA_PAYLOAD_KEYS[messageType];
+  if (!key) return null;
+  const file = message[key] as WhapiMediaFile | undefined;
+  if (!file || typeof file !== "object") return null;
+  return firstText(file.caption) || null;
+}
+
+// A media type with a filename but no id/link (e.g. a webhook preview) renders
+// as a document-style placeholder rather than a bare "[Image]".
+function mediaPlaceholder(
+  messageType: string,
+  caption: string | null,
+  fileName: string | null
+): string {
+  if (caption) return caption;
+  if (messageType === "document" || messageType === "documentwithcaption") {
+    return fileName ? `[Document] ${fileName}` : "[Document]";
+  }
+  if (messageType === "gif") return "[GIF]";
+  if (messageType === "voice") return "[Voice message]";
+  if (messageType === "audio") return "[Audio]";
+  if (messageType === "sticker") return "[Sticker]";
+  if (messageType === "video") return "[Video]";
+  return `[${messageType.charAt(0).toUpperCase()}${messageType.slice(1)}]`;
+}
+
+export function extractInboxContent(message: WhapiInboxMessage): InboxContent | null {
   const messageType = String(message.type ?? "text").toLowerCase();
+  const media = extractMedia(message, messageType);
+  const caption = media?.caption ?? extractMediaCaption(message, messageType);
 
   const direct = firstText(
     message.text?.body,
@@ -81,35 +170,40 @@ export function extractInboxContent(
     message.template?.body,
     message.interactive?.body?.text
   );
-  if (direct) return { content: direct, messageType };
+  if (direct) return { content: direct, messageType, caption: null, media };
+
+  // A media message: the caption is the text; a placeholder otherwise so the
+  // conversation list still has a preview line.
+  if (media) {
+    return {
+      content: mediaPlaceholder(messageType, caption, media.fileName),
+      messageType,
+      caption,
+      media,
+    };
+  }
 
   switch (messageType) {
     case "image":
     case "video":
+    case "gif":
+    case "voice":
+    case "audio":
+    case "sticker":
     case "document":
-    case "gif": {
-      const caption = firstText(
-        message.image?.caption,
-        message.video?.caption,
-        message.document?.caption
-      );
-      if (caption) return { content: caption, messageType };
-      if (messageType === "document") {
-        const name = firstText(message.document?.file_name, message.document?.filename);
-        return { content: name ? `[Document] ${name}` : "[Document]", messageType };
-      }
+    case "documentwithcaption": {
+      const fileName =
+        messageType === "document" || messageType === "documentwithcaption"
+          ? firstText(message.document?.file_name, message.document?.filename) || null
+          : null;
       return {
-        content: messageType === "gif" ? "[GIF]" : `[${messageType === "image" ? "Image" : "Video"}]`,
+        content: mediaPlaceholder(messageType, caption, fileName),
         messageType,
+        caption: caption ?? null,
+        media: null,
       };
     }
 
-    case "voice":
-      return { content: "[Voice message]", messageType };
-    case "audio":
-      return { content: "[Audio]", messageType };
-    case "sticker":
-      return { content: "[Sticker]", messageType };
     case "location": {
       const lat = message.location?.latitude;
       const lng = message.location?.longitude;
@@ -119,26 +213,45 @@ export function extractInboxContent(
             ? `[Location] ${lat}, ${lng}`
             : "[Location]",
         messageType,
+        caption: null,
+        media: null,
       };
     }
     case "live_location": {
       const caption = firstText(message.live_location?.caption);
-      return { content: caption ? `[Live location] ${caption}` : "[Live location]", messageType };
+      return {
+        content: caption ? `[Live location] ${caption}` : "[Live location]",
+        messageType,
+        caption: null,
+        media: null,
+      };
     }
     case "contact":
       return {
         content: message.contact?.name ? `[Contact] ${message.contact.name}` : "[Contact]",
         messageType,
+        caption: null,
+        media: null,
       };
     case "contact_list":
-      return { content: "[Contacts]", messageType };
+      return { content: "[Contacts]", messageType, caption: null, media: null };
     case "poll": {
       const title = firstText(message.poll?.title);
-      return { content: title ? `[Poll] ${title}` : "[Poll]", messageType };
+      return {
+        content: title ? `[Poll] ${title}` : "[Poll]",
+        messageType,
+        caption: null,
+        media: null,
+      };
     }
     case "order": {
       const title = firstText(message.order?.title, message.order?.order_id);
-      return { content: title ? `[Order] ${title}` : "[Order]", messageType };
+      return {
+        content: title ? `[Order] ${title}` : "[Order]",
+        messageType,
+        caption: null,
+        media: null,
+      };
     }
 
     // Reactions, system notices, calls and unknown events are not inbox rows.
@@ -201,75 +314,6 @@ export interface InboxConversation {
   unreadCount: number;
 }
 
-/** The subset of `GET /chats` we rely on. */
-export interface WhapiChatSummary {
-  id?: string;
-  name?: string;
-  timestamp?: number;
-  last_message?: WhapiInboxMessage;
-}
-
-function laterIso(a: string | null, b: string | null): boolean {
-  if (!b) return false;
-  if (!a) return true;
-  return b > a;
-}
-
-/**
- * Merge DB conversations with WHAPI's chat list.
- *
- * The DB only knows chats that produced a webhook message (or a reply we sent),
- * so the sidebar would stay empty on a freshly connected channel. WHAPI's
- * `/chats` supplies the full contact list plus a `last_message` preview; the DB
- * stays authoritative for unread counts and for anything newer than WHAPI's
- * preview.
- */
-export function mergeWhapiChats(
-  conversations: InboxConversation[],
-  remoteChats: WhapiChatSummary[],
-  channel: { id: number; label: string }
-): InboxConversation[] {
-  const merged = new Map<string, InboxConversation>();
-  for (const conversation of conversations) {
-    merged.set(conversation.contactPhone, { ...conversation });
-  }
-
-  for (const chat of remoteChats) {
-    const phone = normalizeInboxPhone(chat?.id);
-    if (!phone) continue;
-
-    const name = typeof chat.name === "string" ? chat.name.trim() : "";
-    const last = chat.last_message;
-    const extracted = last ? extractInboxContent(last) : null;
-    const remoteIso = secondsToIso(last?.timestamp ?? chat.timestamp);
-    const existing = merged.get(phone);
-
-    if (!existing) {
-      merged.set(phone, {
-        channelId: channel.id,
-        channelLabel: channel.label,
-        contactPhone: phone,
-        contactName: name || null,
-        lastMessage: extracted?.content ?? "",
-        lastDirection: last?.from_me === true ? "out" : "in",
-        lastMessageAt: remoteIso,
-        unreadCount: 0,
-      });
-      continue;
-    }
-
-    if (!existing.contactName && name) existing.contactName = name;
-    if (laterIso(existing.lastMessageAt, remoteIso)) {
-      existing.lastMessageAt = remoteIso;
-      existing.lastDirection = last?.from_me === true ? "out" : "in";
-      if (extracted?.content) existing.lastMessage = extracted.content;
-    }
-  }
-
-  return Array.from(merged.values()).sort((a, b) => {
-    if (a.lastMessageAt === b.lastMessageAt) return a.contactPhone.localeCompare(b.contactPhone);
-    if (!a.lastMessageAt) return 1;
-    if (!b.lastMessageAt) return -1;
-    return b.lastMessageAt.localeCompare(a.lastMessageAt);
-  });
-}
+// The conversation list is built in SQL (see loadDbConversations in
+// server/inbox.ts) from `chat_contacts` + `chat_messages`; there is no
+// in-memory merge with WHAPI any more.

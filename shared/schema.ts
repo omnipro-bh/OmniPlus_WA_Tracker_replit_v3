@@ -577,6 +577,17 @@ export const chatMessages = pgTable("chat_messages", {
   direction: chatDirectionEnum("direction").notNull(),
   content: text("content").notNull().default(""),
   messageType: varchar("message_type", { length: 50 }).notNull().default("text"),
+  // Media attachment (image/video/audio/voice/document/sticker). WHAPI sends a
+  // direct `link` when auto-download is on, otherwise only a media id that the
+  // /api/media/:mediaId proxy resolves.
+  mediaId: text("media_id"),
+  mediaUrl: text("media_url"),
+  mediaType: varchar("media_type", { length: 30 }),
+  mediaMimeType: text("media_mime_type"),
+  mediaFileName: text("media_file_name"),
+  caption: text("caption"),
+  // Outbound delivery state from WHAPI statuses (sent/delivered/read/…).
+  status: varchar("status", { length: 20 }),
   // Inbound messages start unread; opening the chat stamps this.
   readAt: timestamp("read_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -597,6 +608,33 @@ export const chatMessages = pgTable("chat_messages", {
 export const chatMessagesRelations = relations(chatMessages, ({ one }) => ({
   user: one(users, { fields: [chatMessages.userId], references: [users.id] }),
   channel: one(channels, { fields: [chatMessages.channelId], references: [channels.id] }),
+}));
+
+// Inbox chat list. One row per (channel, contact), upserted by the WHAPI sync
+// job so the sidebar shows the full contact list even for chats that never
+// produced a message we kept (e.g. reactions-only or media-only history).
+export const chatContacts = pgTable("chat_contacts", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  channelId: integer("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+  provider: providerEnum("provider").notNull().default("whapi"),
+  contactPhone: text("contact_phone").notNull(),
+  contactName: text("contact_name"),
+  lastMessageAt: timestamp("last_message_at"),
+  lastSyncedAt: timestamp("last_synced_at").notNull().defaultNow(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  contactIdx: uniqueIndex("chat_contacts_channel_phone_idx").on(
+    table.channelId,
+    table.contactPhone
+  ),
+  userIdx: index("chat_contacts_user_idx").on(table.userId),
+}));
+
+export const chatContactsRelations = relations(chatContacts, ({ one }) => ({
+  user: one(users, { fields: [chatContacts.userId], references: [users.id] }),
+  channel: one(channels, { fields: [chatContacts.channelId], references: [channels.id] }),
 }));
 
 // Workflows table (for Chatbot)
@@ -1844,6 +1882,7 @@ export type Message = typeof messages.$inferSelect;
 export type InsertMessage = z.infer<typeof insertMessageSchema>;
 export type ChatMessage = typeof chatMessages.$inferSelect;
 export type InsertChatMessage = z.infer<typeof insertChatMessageSchema>;
+export type ChatContact = typeof chatContacts.$inferSelect;
 export type Workflow = typeof workflows.$inferSelect;
 export type InsertWorkflow = z.infer<typeof insertWorkflowSchema>;
 export type ConversationState = typeof conversationStates.$inferSelect;

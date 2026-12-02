@@ -1,17 +1,16 @@
 import type { Express, Request, Response } from "express";
-import { and, desc, eq, isNotNull, isNull, lt, sql } from "drizzle-orm";
+import { Readable } from "node:stream";
+import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
 import { db } from "./db";
-import { chatMessages, channels } from "@shared/schema";
+import { chatContacts, chatMessages, channels } from "@shared/schema";
 import type { Channel } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
-import { listWhapiChatMessages, listWhapiChats } from "./whapi";
+import { fetchWhapiMedia } from "./whapi";
 import { requireAuth, type AuthRequest } from "./auth";
 import { isSubscriptionExempt } from "./demo-account";
+import { buildChatMessageRow, syncChannelHistory } from "./inbox-sync";
 import {
-  extractInboxContent,
-  inboxTimestampDate,
-  mergeWhapiChats,
   normalizeInboxPhone,
   toIsoTimestamp,
   type InboxConversation,
@@ -22,14 +21,21 @@ import {
  * WHAPI inbox: webhook ingestion + conversation APIs.
  *
  * Inbound rows land in `chat_messages` (separate from campaign `messages`,
- * which requires a job). Only WHAPI is supported for now; WAIA channels are
- * rejected by the send endpoint and never reach the webhook because their
- * payloads have no `channel_id`.
+ * which requires a job). `chat_contacts` holds the conversation list and is
+ * kept current by the webhook and the sync job (server/inbox-sync.ts). Reads are
+ * always served from the database — no WHAPI call in a request path except the
+ * media proxy.
+ *
+ * Only WHAPI is supported for now; WAIA channels are rejected by the send
+ * endpoint and never reach the webhook because their payloads have no
+ * `channel_id`.
  */
 
 const MAX_MESSAGE_LENGTH = 4096;
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 200;
+// WHAPI media ids look like "abc123-1a2b-3c4d"; the pattern also blocks path tricks.
+const MEDIA_ID_PATTERN = /^[A-Za-z0-9]+-[0-9a-fA-F-]+$/;
 
 function providerMessageIdOf(result: any): string | null {
   return result?.id || result?.message?.id || result?.messages?.[0]?.id || null;
@@ -39,15 +45,83 @@ function effectiveUserId(req: AuthRequest): number {
   return req.impersonatedUser?.id || req.userId!;
 }
 
-/** Store every new inbound message from a WHAPI webhook payload. */
+function parseOptionalId(value: unknown): number | null {
+  const id = parseInt(String(value ?? ""), 10);
+  return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+/** Keep the sidebar row in step with whatever the webhook just delivered. */
+async function touchChatContact(
+  channel: Channel,
+  phone: string,
+  options: { contactName?: string | null; lastMessageAt?: Date | null }
+): Promise<void> {
+  const now = new Date();
+  await db
+    .insert(chatContacts)
+    .values({
+      userId: channel.userId,
+      channelId: channel.id,
+      provider: "whapi",
+      contactPhone: phone,
+      contactName: options.contactName?.trim() || null,
+      lastMessageAt: options.lastMessageAt ?? null,
+      lastSyncedAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [chatContacts.channelId, chatContacts.contactPhone],
+      set: {
+        contactName: sql`COALESCE(excluded.contact_name, ${chatContacts.contactName})`,
+        // GREATEST returns NULL if either side is NULL, so COALESCE each side to
+        // the other first — keeps the newest non-NULL timestamp in every case.
+        lastMessageAt: sql`GREATEST(COALESCE(${chatContacts.lastMessageAt}, excluded.last_message_at), COALESCE(excluded.last_message_at, ${chatContacts.lastMessageAt}))`,
+        updatedAt: now,
+      },
+    });
+}
+
+/** Apply WHAPI delivery/read receipts to the outbound rows we stored. */
+async function applyWhapiStatuses(channel: Channel, statuses: any[]): Promise<number> {
+  let updated = 0;
+
+  for (const status of statuses) {
+    const providerMessageId = String(status?.id ?? "").trim();
+    const value = String(status?.status ?? "").trim();
+    if (!providerMessageId || !value) continue;
+
+    const rows = await db
+      .update(chatMessages)
+      .set({ status: value.slice(0, 20), updatedAt: new Date() })
+      .where(
+        and(
+          eq(chatMessages.channelId, channel.id),
+          eq(chatMessages.providerMessageId, providerMessageId)
+        )
+      )
+      .returning({ id: chatMessages.id });
+
+    updated += rows.length;
+  }
+
+  return updated;
+}
+
+/**
+ * Store every new message from a WHAPI webhook payload (text, media, stickers,
+ * locations, …) plus any delivery statuses that arrive with it.
+ */
 export async function processWhapiInboxPayload(
   payload: any
-): Promise<{ stored: number; reason?: string }> {
+): Promise<{ stored: number; statuses: number; reason?: string }> {
   const whapiChannelId = String(payload?.channel_id ?? "").trim();
   const messages: WhapiInboxMessage[] = Array.isArray(payload?.messages) ? payload.messages : [];
+  const statuses: any[] = Array.isArray(payload?.statuses) ? payload.statuses : [];
 
-  if (!whapiChannelId) return { stored: 0, reason: "missing_channel_id" };
-  if (messages.length === 0) return { stored: 0, reason: "no_messages" };
+  if (!whapiChannelId) return { stored: 0, statuses: 0, reason: "missing_channel_id" };
+  if (messages.length === 0 && statuses.length === 0) {
+    return { stored: 0, statuses: 0, reason: "no_messages" };
+  }
 
   const [channel] = await db
     .select()
@@ -57,86 +131,72 @@ export async function processWhapiInboxPayload(
 
   if (!channel || channel.provider !== "whapi") {
     console.warn(`[Inbox] WHAPI webhook for unknown channel: ${whapiChannelId}`);
-    return { stored: 0, reason: "unknown_channel" };
+    return { stored: 0, statuses: 0, reason: "unknown_channel" };
   }
 
   let stored = 0;
 
   for (const message of messages) {
+    // Outbound echoes are already stored by the send endpoint; their delivery
+    // state arrives through the `statuses` event instead.
     if (!message || message.from_me === true) continue;
 
     const phone = normalizeInboxPhone(message.chat_id);
     if (!phone) continue;
 
-    const providerMessageId = String(message.id ?? "").trim();
-    if (!providerMessageId) continue;
+    const row = buildChatMessageRow(channel, phone, message, { readAt: null });
+    if (!row) continue;
 
-    const extracted = extractInboxContent(message);
-    if (!extracted) continue;
+    if (!row.contactName) {
+      row.contactName = message.chat_name?.trim() || null;
+    }
 
     const inserted = await db
       .insert(chatMessages)
-      .values({
-        userId: channel.userId,
-        channelId: channel.id,
-        provider: "whapi",
-        providerMessageId,
-        contactPhone: phone,
-        contactName: message.from_name?.trim() || message.chat_name?.trim() || null,
-        direction: "in",
-        content: extracted.content,
-        messageType: extracted.messageType.slice(0, 50),
-        createdAt: inboxTimestampDate(message.timestamp),
-      })
+      .values(row)
       // Duplicate deliveries are ignored by the (channel, provider id) index.
       .onConflictDoNothing({
         target: [chatMessages.channelId, chatMessages.providerMessageId],
       })
       .returning({ id: chatMessages.id });
 
-    if (inserted.length > 0) stored += 1;
+    if (inserted.length > 0) {
+      stored += 1;
+      await touchChatContact(channel, phone, {
+        contactName: row.contactName ?? null,
+        lastMessageAt: row.createdAt ?? null,
+      });
+    }
   }
 
-  return { stored };
+  const statusUpdates = statuses.length > 0 ? await applyWhapiStatuses(channel, statuses) : 0;
+
+  return { stored, statuses: statusUpdates };
 }
 
-/** Conversations the DB already knows about (webhook + outbound rows). */
+/**
+ * Conversation list, read straight from the database.
+ *
+ * `chat_contacts` supplies the contact list (including chats whose messages we
+ * have not synced yet); `chat_messages` supplies the last message and unread
+ * count.
+ */
 async function loadDbConversations(
   userId: number,
   channelId: number | null
 ): Promise<InboxConversation[]> {
-  const channelFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
+  const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
+  const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
 
   const result = await db.execute(sql`
-    SELECT
-      t."channelId",
-      t."channelLabel",
-      t."contactPhone",
-      t."contactName",
-      t."lastMessage",
-      t."lastDirection",
-      t."lastMessageAt",
-      t."unreadCount"
-    FROM (
+    WITH last AS (
       SELECT DISTINCT ON (m.channel_id, m.contact_phone)
-        m.channel_id AS "channelId",
-        c.label AS "channelLabel",
-        m.contact_phone AS "contactPhone",
-        COALESCE(
-          m.contact_name,
-          (
-            SELECT n.contact_name
-            FROM chat_messages n
-            WHERE n.channel_id = m.channel_id
-              AND n.contact_phone = m.contact_phone
-              AND n.contact_name IS NOT NULL
-            ORDER BY n.created_at DESC
-            LIMIT 1
-          )
-        ) AS "contactName",
-        m.content AS "lastMessage",
-        m.direction AS "lastDirection",
-        m.created_at AS "lastMessageAt",
+        m.channel_id,
+        m.contact_phone,
+        m.contact_name,
+        m.content,
+        m.direction,
+        m.created_at,
         (
           SELECT COUNT(*)::int
           FROM chat_messages u
@@ -144,13 +204,43 @@ async function loadDbConversations(
             AND u.contact_phone = m.contact_phone
             AND u.direction = 'in'
             AND u.read_at IS NULL
-        ) AS "unreadCount"
+        ) AS unread_count
       FROM chat_messages m
-      JOIN channels c ON c.id = m.channel_id
-      WHERE m.user_id = ${userId} ${channelFilter}
+      WHERE m.user_id = ${userId} ${messageFilter}
       ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
-    ) t
-    ORDER BY t."lastMessageAt" DESC
+    ),
+    contacts AS (
+      SELECT ct.*
+      FROM chat_contacts ct
+      WHERE ct.user_id = ${userId} ${contactFilter}
+    )
+    SELECT
+      COALESCE(l.channel_id, ct.channel_id) AS "channelId",
+      ch.label AS "channelLabel",
+      COALESCE(l.contact_phone, ct.contact_phone) AS "contactPhone",
+      COALESCE(
+        ct.contact_name,
+        l.contact_name,
+        (
+          SELECT n.contact_name
+          FROM chat_messages n
+          WHERE n.channel_id = COALESCE(l.channel_id, ct.channel_id)
+            AND n.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
+            AND n.contact_name IS NOT NULL
+          ORDER BY n.created_at DESC
+          LIMIT 1
+        )
+      ) AS "contactName",
+      COALESCE(l.content, '') AS "lastMessage",
+      COALESCE(l.direction, 'in') AS "lastDirection",
+      COALESCE(l.created_at, ct.last_message_at) AS "lastMessageAt",
+      COALESCE(l.unread_count, 0) AS "unreadCount"
+    FROM contacts ct
+    FULL OUTER JOIN last l
+      ON l.channel_id = ct.channel_id
+     AND l.contact_phone = ct.contact_phone
+    JOIN channels ch ON ch.id = COALESCE(l.channel_id, ct.channel_id)
+    ORDER BY COALESCE(l.created_at, ct.last_message_at) DESC NULLS LAST
     LIMIT 200
   `);
 
@@ -165,89 +255,6 @@ async function loadDbConversations(
     lastMessageAt: toIsoTimestamp(row.lastMessageAt),
     unreadCount: Number(row.unreadCount ?? 0),
   }));
-}
-
-const CHAT_LIST_TTL_MS = 20_000;
-const MESSAGE_SYNC_TTL_MS = 15_000;
-const SYNC_MESSAGE_COUNT = 100;
-
-// Small in-process caches: the Inbox polls every 5-7s and each poll would
-// otherwise cost a WHAPI request per open conversation.
-const chatListCache = new Map<number, { at: number; chats: any[] }>();
-const messageSyncCache = new Map<string, number>();
-
-async function getWhapiChatsCached(channel: Channel, force = false): Promise<any[]> {
-  const cached = chatListCache.get(channel.id);
-  const now = Date.now();
-  if (!force && cached && now - cached.at < CHAT_LIST_TTL_MS) return cached.chats;
-
-  const chats = await listWhapiChats(channel.whapiChannelToken!, 100);
-  chatListCache.set(channel.id, { at: now, chats });
-  return chats;
-}
-
-/**
- * Pull a chat's recent history from WHAPI and cache it in `chat_messages`.
- *
- * Backfilled rows are stored as already read: they are history, not new
- * traffic, and counting them as unread would inflate every badge. Messages
- * delivered by the webhook stay unread until the conversation is opened.
- */
-async function syncWhapiMessages(
-  channel: Channel,
-  phone: string,
-  force = false
-): Promise<void> {
-  const token = channel.whapiChannelToken;
-  if (!token) return;
-
-  const cacheKey = `${channel.id}:${phone}`;
-  const now = Date.now();
-  if (!force && now - (messageSyncCache.get(cacheKey) ?? 0) < MESSAGE_SYNC_TTL_MS) return;
-  messageSyncCache.set(cacheKey, now);
-
-  const remote = await listWhapiChatMessages(token, `${phone}@s.whatsapp.net`, {
-    count: SYNC_MESSAGE_COUNT,
-  });
-
-  const readAt = new Date();
-  const rows = remote.flatMap((message: any) => {
-    const providerMessageId = String(message?.id ?? "").trim();
-    if (!providerMessageId) return [];
-    const extracted = extractInboxContent(message);
-    if (!extracted) return [];
-
-    const fromMe = message?.from_me === true;
-    return [
-      {
-        userId: channel.userId,
-        channelId: channel.id,
-        provider: "whapi" as const,
-        providerMessageId,
-        contactPhone: phone,
-        contactName: fromMe ? null : message?.from_name?.trim() || null,
-        direction: (fromMe ? "out" : "in") as "in" | "out",
-        content: extracted.content,
-        messageType: extracted.messageType.slice(0, 50),
-        readAt,
-        createdAt: inboxTimestampDate(message?.timestamp),
-      },
-    ];
-  });
-
-  if (rows.length === 0) return;
-
-  await db
-    .insert(chatMessages)
-    .values(rows)
-    .onConflictDoNothing({
-      target: [chatMessages.channelId, chatMessages.providerMessageId],
-    });
-}
-
-function parseOptionalId(value: unknown): number | null {
-  const id = parseInt(String(value ?? ""), 10);
-  return Number.isFinite(id) && id > 0 ? id : null;
 }
 
 function channelSendError(channel: Channel, userEmail?: string | null): string | null {
@@ -289,41 +296,40 @@ export function registerInboxRoutes(app: Express) {
     try {
       const userId = effectiveUserId(req);
       const channelId = parseOptionalId(req.query.channelId);
-      const forceSync = req.query.sync === "1" || req.query.sync === "true";
-
       const conversations = await loadDbConversations(userId, channelId);
-
-      // Merge WHAPI's own chat list so contacts with no webhook traffic yet
-      // still show up in the sidebar. Any WHAPI failure degrades to DB-only.
-      if (channelId) {
-        const channel = await storage.getChannel(channelId);
-        if (
-          channel &&
-          channel.userId === userId &&
-          channel.provider === "whapi" &&
-          channel.whapiChannelToken
-        ) {
-          try {
-            const remoteChats = await getWhapiChatsCached(channel, forceSync);
-            return res.json({
-              chats: mergeWhapiChats(conversations, remoteChats, {
-                id: channel.id,
-                label: channel.label,
-              }),
-            });
-          } catch (error: any) {
-            console.warn(
-              `[Inbox] WHAPI chat list failed for channel ${channel.id}:`,
-              error?.message || error
-            );
-          }
-        }
-      }
-
       res.json({ chats: conversations });
     } catch (error: any) {
       console.error("[Inbox] List chats error:", error);
       res.status(500).json({ error: "Failed to load conversations" });
+    }
+  });
+
+  // Manual "Sync History": pull the chat list + newest messages from WHAPI.
+  app.post("/api/chats/sync", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = effectiveUserId(req);
+      const channelId = parseOptionalId(req.body?.channelId);
+      if (!channelId) {
+        return res.status(400).json({ error: "channelId is required" });
+      }
+
+      const channel = await storage.getChannel(channelId);
+      if (!channel || channel.userId !== userId) {
+        return res.status(404).json({ error: "Channel not found" });
+      }
+      if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+        return res
+          .status(400)
+          .json({ error: "Inbox sync currently supports QR (WHAPI) channels only." });
+      }
+
+      const result = await syncChannelHistory(channel);
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      console.error("[Inbox] Sync error:", error);
+      res.status(502).json({
+        error: error?.message || "Failed to sync history from WHAPI",
+      });
     }
   });
 
@@ -344,31 +350,6 @@ export function registerInboxRoutes(app: Express) {
           MAX_PAGE_SIZE
         );
         const beforeId = parseOptionalId(req.query.before);
-
-        // Cache the newest history from WHAPI before reading from the DB. The
-        // sync is best-effort: a WHAPI outage must not break the inbox.
-        if (channelId) {
-          const channel = await storage.getChannel(channelId);
-          if (
-            channel &&
-            channel.userId === userId &&
-            channel.provider === "whapi" &&
-            channel.whapiChannelToken
-          ) {
-            try {
-              await syncWhapiMessages(
-                channel,
-                phone,
-                req.query.sync === "1" || req.query.sync === "true"
-              );
-            } catch (error: any) {
-              console.warn(
-                `[Inbox] WHAPI history sync failed for ${phone}:`,
-                error?.message || error
-              );
-            }
-          }
-        }
 
         const conditions = [
           eq(chatMessages.userId, userId),
@@ -459,12 +440,13 @@ export function registerInboxRoutes(app: Express) {
             and(
               eq(chatMessages.channelId, channel.id),
               eq(chatMessages.contactPhone, phone),
-              isNotNull(chatMessages.contactName)
+              sql`${chatMessages.contactName} IS NOT NULL`
             )
           )
           .orderBy(desc(chatMessages.createdAt))
           .limit(1);
 
+        const now = new Date();
         const [saved] = await db
           .insert(chatMessages)
           .values({
@@ -477,9 +459,12 @@ export function registerInboxRoutes(app: Express) {
             direction: "out",
             content: body,
             messageType: "text",
-            readAt: new Date(),
+            status: "sent",
+            readAt: now,
           })
           .returning();
+
+        await touchChatContact(channel, phone, { lastMessageAt: now });
 
         res.json({ success: true, message: saved });
       } catch (error: any) {
@@ -491,4 +476,64 @@ export function registerInboxRoutes(app: Express) {
       }
     }
   );
+
+  // ---------------------------------------------------------------------------
+  // Media proxy
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Stream a WHAPI-stored file to the browser. Needed when the webhook payload
+   * carried only a media id (auto-download off), and it also keeps the channel
+   * token out of the client.
+   */
+  app.get("/api/media/:mediaId", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const mediaId = String(req.params.mediaId ?? "").trim();
+      if (!MEDIA_ID_PATTERN.test(mediaId)) {
+        return res.status(400).json({ error: "Invalid media id" });
+      }
+
+      const channelId = parseOptionalId(req.query.channelId);
+      if (!channelId) {
+        return res.status(400).json({ error: "channelId is required" });
+      }
+
+      const userId = effectiveUserId(req);
+      const channel = await storage.getChannel(channelId);
+      if (!channel || channel.userId !== userId) {
+        return res.status(404).json({ error: "Channel not found" });
+      }
+      if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+        return res.status(400).json({ error: "Media is only available for WHAPI channels." });
+      }
+
+      const upstream = await fetchWhapiMedia(channel.whapiChannelToken, mediaId);
+      if (!upstream.ok || !upstream.body) {
+        const status = upstream.status === 404 ? 404 : 502;
+        console.warn(
+          `[Inbox] Media ${mediaId} fetch failed (${upstream.status}) for channel ${channel.id}`
+        );
+        return res.status(status).json({
+          error:
+            upstream.status === 404
+              ? "Media not found or expired"
+              : "Failed to fetch media from WHAPI",
+        });
+      }
+
+      res.setHeader("Content-Type", upstream.headers.get("content-type") || "application/octet-stream");
+      const contentLength = upstream.headers.get("content-length");
+      if (contentLength) res.setHeader("Content-Length", contentLength);
+      res.setHeader("Cache-Control", "private, max-age=3600");
+
+      Readable.fromWeb(upstream.body as any).pipe(res);
+    } catch (error: any) {
+      console.error("[Inbox] Media proxy error:", error?.message || error);
+      if (!res.headersSent) {
+        res.status(502).json({ error: "Failed to fetch media" });
+      } else {
+        res.end();
+      }
+    }
+  });
 }

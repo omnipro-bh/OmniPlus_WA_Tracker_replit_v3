@@ -7,6 +7,7 @@ import { setupVite, serveStatic } from "./vite";
 import { log } from "./utils";
 import { seedDatabase } from "./seed";
 import { backgroundWorker } from "./worker";
+import { startInboxSyncJob, stopInboxSyncJob } from "./inbox-sync";
 import {
   ensureUploadsRoot,
   isImagePath,
@@ -143,12 +144,15 @@ app.use((req, res, next) => {
     log(`serving on port ${port}`);
     // Start background worker for job processing and daily balance deduction
     backgroundWorker.start();
+    // Keep the WHAPI inbox (contacts + history) in sync in the background.
+    startInboxSyncJob();
   });
 
   // Graceful shutdown
   process.on('SIGTERM', () => {
     log('SIGTERM signal received: closing HTTP server');
     backgroundWorker.stop();
+    stopInboxSyncJob();
     httpServer.close(() => {
       log('HTTP server closed');
     });

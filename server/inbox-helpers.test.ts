@@ -4,11 +4,9 @@ import test from "node:test";
 import {
   extractInboxContent,
   inboxTimestampDate,
-  mergeWhapiChats,
   normalizeInboxPhone,
   secondsToIso,
   toIsoTimestamp,
-  type InboxConversation,
 } from "./inbox-helpers";
 
 test("normalizeInboxPhone extracts digits from private chat ids", () => {
@@ -31,11 +29,13 @@ test("extractInboxContent reads text, captions and reply titles", () => {
   assert.deepEqual(extractInboxContent({ type: "text", text: { body: " Hello " } }), {
     content: "Hello",
     messageType: "text",
+    caption: null,
+    media: null,
   });
 
   assert.deepEqual(
     extractInboxContent({ type: "image", image: { caption: "Receipt" } }),
-    { content: "Receipt", messageType: "image" }
+    { content: "Receipt", messageType: "image", caption: "Receipt", media: null }
   );
 
   assert.deepEqual(
@@ -43,23 +43,68 @@ test("extractInboxContent reads text, captions and reply titles", () => {
       type: "reply",
       reply: { type: "buttons_reply", buttons_reply: { title: "Confirm" } },
     }),
-    { content: "Confirm", messageType: "reply" }
+    { content: "Confirm", messageType: "reply", caption: null, media: null }
   );
 
   assert.deepEqual(
     extractInboxContent({ type: "document", document: { file_name: "invoice.pdf" } }),
-    { content: "[Document] invoice.pdf", messageType: "document" }
+    { content: "[Document] invoice.pdf", messageType: "document", caption: null, media: null }
   );
+});
+
+test("extractInboxContent captures media ids, links and captions", () => {
+  assert.deepEqual(
+    extractInboxContent({
+      type: "image",
+      image: {
+        id: "abc123-1a2b",
+        link: "https://gate.whapi.cloud/media/x",
+        mime_type: "image/jpeg",
+        caption: "Look at this",
+      },
+    }),
+    {
+      content: "Look at this",
+      messageType: "image",
+      caption: "Look at this",
+      media: {
+        id: "abc123-1a2b",
+        url: "https://gate.whapi.cloud/media/x",
+        mimeType: "image/jpeg",
+        fileName: null,
+        caption: "Look at this",
+      },
+    }
+  );
+
+  // Auto-download off: only an id, no caption → placeholder content + media.
+  assert.deepEqual(extractInboxContent({ type: "document", document: { id: "doc1-ab" } }), {
+    content: "[Document]",
+    messageType: "document",
+    caption: null,
+    media: { id: "doc1-ab", url: null, mimeType: null, fileName: null, caption: null },
+  });
+
+  assert.deepEqual(extractInboxContent({ type: "voice", voice: { id: "v1-aa" } }), {
+    content: "[Voice message]",
+    messageType: "voice",
+    caption: null,
+    media: { id: "v1-aa", url: null, mimeType: null, fileName: null, caption: null },
+  });
 });
 
 test("extractInboxContent uses placeholders for media and ignores events", () => {
   assert.deepEqual(extractInboxContent({ type: "voice" }), {
     content: "[Voice message]",
     messageType: "voice",
+    caption: null,
+    media: null,
   });
   assert.deepEqual(extractInboxContent({ type: "location", location: { latitude: 1.5, longitude: 2.5 } }), {
     content: "[Location] 1.5, 2.5",
     messageType: "location",
+    caption: null,
+    media: null,
   });
 
   assert.equal(extractInboxContent({ type: "action", action: { type: "reaction" } }), null);
@@ -88,83 +133,4 @@ test("secondsToIso converts WHAPI Unix seconds", () => {
   assert.equal(secondsToIso(0), null);
   assert.equal(secondsToIso(undefined), null);
   assert.equal(secondsToIso("nope"), null);
-});
-
-const baseConversation: InboxConversation = {
-  channelId: 3,
-  channelLabel: "Demo",
-  contactPhone: "97334357210",
-  contactName: "Farah",
-  lastMessage: "Sure",
-  lastDirection: "in",
-  lastMessageAt: "2026-12-02T08:11:54.000Z",
-  unreadCount: 2,
-};
-
-test("mergeWhapiChats adds WHAPI-only contacts and skips groups", () => {
-  const merged = mergeWhapiChats([], [
-    {
-      id: "97339116526@s.whatsapp.net",
-      name: "Ali",
-      timestamp: 1796187920,
-      last_message: { type: "text", timestamp: 1796187920, text: { body: "Hello" }, from_me: false },
-    },
-    { id: "120363040833382310@g.us", name: "Group", timestamp: 1796195118 },
-    { id: "204440644653253@lid", name: "LID chat" },
-  ], { id: 3, label: "Demo" });
-
-  assert.equal(merged.length, 1);
-  assert.deepEqual(merged[0], {
-    channelId: 3,
-    channelLabel: "Demo",
-    contactPhone: "97339116526",
-    contactName: "Ali",
-    lastMessage: "Hello",
-    lastDirection: "in",
-    lastMessageAt: "2026-12-02T05:05:20.000Z",
-    unreadCount: 0,
-  });
-});
-
-test("mergeWhapiChats keeps DB unread counts and newer DB previews", () => {
-  const merged = mergeWhapiChats([baseConversation], [
-    {
-      id: "97334357210@s.whatsapp.net",
-      timestamp: 1796195000,
-      last_message: { type: "text", timestamp: 1796195000, text: { body: "Older" }, from_me: true },
-    },
-    {
-      id: "97334357210@s.whatsapp.net",
-      timestamp: 1796199999,
-      last_message: { type: "text", timestamp: 1796199999, text: { body: "Newer" }, from_me: true },
-    },
-  ], { id: 3, label: "Demo" });
-
-  assert.equal(merged.length, 1);
-  assert.equal(merged[0].unreadCount, 2);
-  assert.equal(merged[0].contactName, "Farah");
-  assert.equal(merged[0].lastMessage, "Newer");
-  assert.equal(merged[0].lastDirection, "out");
-  assert.equal(merged[0].lastMessageAt, "2026-12-02T08:26:39.000Z");
-});
-
-test("mergeWhapiChats sorts newest first and keeps null timestamps last", () => {
-  const merged = mergeWhapiChats(
-    [baseConversation],
-    [
-      {
-        id: "97311111111@s.whatsapp.net",
-        last_message: { type: "text", timestamp: 1796199999, text: { body: "Latest" } },
-      },
-      { id: "97322222222@s.whatsapp.net" },
-    ],
-    { id: 3, label: "Demo" }
-  );
-
-  assert.deepEqual(
-    merged.map((conversation) => conversation.contactPhone),
-    ["97311111111", "97334357210", "97322222222"]
-  );
-  assert.equal(merged[2].lastMessage, "");
-  assert.equal(merged[2].lastMessageAt, null);
 });

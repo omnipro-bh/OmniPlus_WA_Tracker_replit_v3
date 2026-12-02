@@ -56,17 +56,40 @@ export async function listWhapiChats(channelToken: string, count: number = 100):
 export async function listWhapiChatMessages(
   channelToken: string,
   chatId: string,
-  options: { count?: number; offset?: number } = {}
+  options: { count?: number; offset?: number; timeFrom?: number; timeTo?: number } = {}
 ): Promise<any[]> {
-  const count = Math.min(Math.max(options.count ?? 100, 1), 200);
+  const count = Math.min(Math.max(options.count ?? 100, 1), 500);
   const offset = Math.max(options.offset ?? 0, 0);
+  const params = new URLSearchParams({ count: String(count), offset: String(offset) });
+  // time_from is what keeps the sync moving forward instead of re-walking the
+  // same old cached page on every run.
+  if (Number.isFinite(options.timeFrom) && (options.timeFrom as number) > 0) {
+    params.set("time_from", String(Math.floor(options.timeFrom as number)));
+  }
+  if (Number.isFinite(options.timeTo) && (options.timeTo as number) > 0) {
+    params.set("time_to", String(Math.floor(options.timeTo as number)));
+  }
+
   // Keep "@" readable in the path; WHAPI accepts both forms.
   const encodedChatId = encodeURIComponent(chatId).replace(/%40/g, "@");
   const data = await readWhapiJson(
-    `/messages/list/${encodedChatId}?count=${count}&offset=${offset}`,
+    `/messages/list/${encodedChatId}?${params.toString()}`,
     channelToken
   );
   return Array.isArray(data?.messages) ? data.messages : [];
+}
+
+/**
+ * Fetch a stored media file. Returns the raw upstream response so the caller can
+ * stream the body and forward the content type.
+ */
+export async function fetchWhapiMedia(
+  channelToken: string,
+  mediaId: string
+): Promise<Response> {
+  return fetch(`${WHAPI_GATE_URL}/media/${encodeURIComponent(mediaId)}`, {
+    headers: { Authorization: channelAuthHeader(channelToken) },
+  });
 }
 
 // WHAPI Configuration

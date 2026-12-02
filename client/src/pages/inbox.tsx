@@ -1,7 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { format, isToday } from "date-fns";
-import { Check, Copy, MessageSquare, RefreshCw, Search, Send } from "lucide-react";
+import { format, isToday, isYesterday } from "date-fns";
+import {
+  Check,
+  Copy,
+  Download,
+  FileText,
+  History,
+  Loader2,
+  MessageSquare,
+  RefreshCw,
+  Search,
+  Send,
+} from "lucide-react";
 import { Link } from "wouter";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -49,6 +60,13 @@ type InboxMessage = {
   direction: "in" | "out";
   content: string;
   messageType: string;
+  mediaId: string | null;
+  mediaUrl: string | null;
+  mediaType: string | null;
+  mediaMimeType: string | null;
+  mediaFileName: string | null;
+  caption: string | null;
+  status: string | null;
   createdAt: string;
   readAt: string | null;
 };
@@ -75,7 +93,70 @@ function conversationTime(iso: string | null): string {
   if (!iso) return "";
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
-  return isToday(date) ? format(date, "HH:mm") : format(date, "MMM d");
+  if (isToday(date)) return format(date, "HH:mm");
+  if (isYesterday(date)) return "Yesterday";
+  return format(date, "MMM d");
+}
+
+/** Today "14:30", yesterday "Yesterday, 14:30", older "Dec 02, 14:30". */
+function messageTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return "";
+  if (isToday(date)) return format(date, "HH:mm");
+  if (isYesterday(date)) return `Yesterday, ${format(date, "HH:mm")}`;
+  return format(date, "MMM dd, HH:mm");
+}
+
+// Placeholders produced by the server for media without a caption; the bubble
+// renders the attachment itself, so the text would be redundant.
+const MEDIA_PLACEHOLDER = /^\[(Image|Video|GIF|Audio|Voice message|Sticker|Document.*)\]$/;
+
+function mediaSource(message: InboxMessage): string | null {
+  if (message.mediaUrl) return message.mediaUrl;
+  if (message.mediaId) {
+    return `/api/media/${encodeURIComponent(message.mediaId)}?channelId=${message.channelId}`;
+  }
+  return null;
+}
+
+function MediaAttachment({ message }: { message: InboxMessage }) {
+  const src = mediaSource(message);
+  if (!src) return null;
+
+  const kind = (message.mediaType || message.messageType || "").toLowerCase();
+
+  if (kind === "image" || kind === "sticker" || kind === "gif") {
+    return (
+      <img
+        src={src}
+        alt={message.caption || "Attachment"}
+        loading="lazy"
+        className="mb-1 max-h-64 w-auto max-w-full rounded"
+      />
+    );
+  }
+
+  if (kind === "video") {
+    return <video src={src} controls className="mb-1 max-h-64 w-auto max-w-full rounded" />;
+  }
+
+  if (kind === "audio" || kind === "voice") {
+    return <audio src={src} controls className="mb-1 w-56 max-w-full" />;
+  }
+
+  return (
+    <a
+      href={src}
+      target="_blank"
+      rel="noreferrer"
+      download={message.mediaFileName || undefined}
+      className="mb-1 flex items-center gap-2 underline underline-offset-2"
+    >
+      <FileText className="h-4 w-4 shrink-0" />
+      <span className="truncate">{message.mediaFileName || "Download attachment"}</span>
+      <Download className="h-3.5 w-3.5 shrink-0" />
+    </a>
+  );
 }
 
 export default function Inbox() {
@@ -86,9 +167,6 @@ export default function Inbox() {
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [copiedWebhook, setCopiedWebhook] = useState(false);
-  // Set by the refresh button: the next fetch bypasses the server's WHAPI cache.
-  const forceChatsSync = useRef(false);
-  const forceMessagesSync = useRef(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const { data: channels = [] } = useQuery<InboxChannel[]>({
@@ -110,13 +188,7 @@ export default function Inbox() {
     chats: Conversation[];
   }>({
     queryKey: ["/api/chats", selectedChannelId],
-    queryFn: () => {
-      const force = forceChatsSync.current;
-      forceChatsSync.current = false;
-      return getJson(
-        `/api/chats?channelId=${selectedChannelId}${force ? "&sync=1" : ""}`
-      );
-    },
+    queryFn: () => getJson(`/api/chats?channelId=${selectedChannelId}`),
     enabled: selectedChannelId !== null,
     refetchInterval: selectedChannelId !== null ? CHATS_POLL_MS : false,
   });
@@ -136,13 +208,10 @@ export default function Inbox() {
 
   const { data: messagesData, isLoading: messagesLoading } = useQuery<MessagesResponse>({
     queryKey: messagesKey,
-    queryFn: () => {
-      const force = forceMessagesSync.current;
-      forceMessagesSync.current = false;
-      return getJson(
-        `/api/chats/${encodeURIComponent(selectedPhone!)}/messages?channelId=${selectedChannelId}&limit=100${force ? "&sync=1" : ""}`
-      );
-    },
+    queryFn: () =>
+      getJson(
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/messages?channelId=${selectedChannelId}&limit=100`
+      ),
     enabled: selectedPhone !== null && selectedChannelId !== null,
     refetchInterval: selectedPhone !== null ? MESSAGES_POLL_MS : false,
   });
@@ -176,6 +245,13 @@ export default function Inbox() {
         direction: "out",
         content: payload.body,
         messageType: "text",
+        mediaId: null,
+        mediaUrl: null,
+        mediaType: null,
+        mediaMimeType: null,
+        mediaFileName: null,
+        caption: null,
+        status: "pending",
         createdAt: new Date().toISOString(),
         readAt: new Date().toISOString(),
       };
@@ -220,12 +296,44 @@ export default function Inbox() {
   };
 
   const handleRefresh = () => {
-    forceChatsSync.current = true;
-    forceMessagesSync.current = true;
     refetchChats();
     if (selectedPhone) {
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
     }
+  };
+
+  const syncMutation = useMutation({
+    mutationFn: async (channelId: number) => {
+      const res = await apiRequest("POST", "/api/chats/sync", { channelId });
+      return (await res.json()) as {
+        success: boolean;
+        chats: number;
+        messages: number;
+        errors: number;
+      };
+    },
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      toast({
+        title: "History synced",
+        description:
+          `${result.messages} new message${result.messages === 1 ? "" : "s"} from ` +
+          `${result.chats} chat${result.chats === 1 ? "" : "s"}` +
+          (result.errors > 0 ? ` · ${result.errors} error${result.errors === 1 ? "" : "s"}` : ""),
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Sync failed",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const handleSyncHistory = () => {
+    if (!selectedChannelId || syncMutation.isPending) return;
+    syncMutation.mutate(selectedChannelId);
   };
 
   const webhookUrl =
@@ -257,6 +365,22 @@ export default function Inbox() {
             </h1>
             <div className="flex items-center gap-1">
               <Badge variant="secondary">{conversations.length}</Badge>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 gap-1 px-2 text-xs"
+                onClick={handleSyncHistory}
+                disabled={!selectedChannelId || syncMutation.isPending}
+                title="Fetch the latest chats and messages from WHAPI"
+                data-testid="button-inbox-sync-history"
+              >
+                {syncMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <History className="h-3.5 w-3.5" />
+                )}
+                Sync
+              </Button>
               <Button
                 variant="ghost"
                 size="icon"
@@ -421,7 +545,10 @@ export default function Inbox() {
                               : "rounded-bl-none border bg-background"
                           )}
                         >
-                          <p className="whitespace-pre-wrap break-words">{message.content}</p>
+                          <MediaAttachment message={message} />
+                          {message.content && !MEDIA_PLACEHOLDER.test(message.content) && (
+                            <p className="whitespace-pre-wrap break-words">{message.content}</p>
+                          )}
                           <p
                             className={cn(
                               "mt-1 text-right text-[10px]",
@@ -430,7 +557,7 @@ export default function Inbox() {
                                 : "text-muted-foreground"
                             )}
                           >
-                            {format(new Date(message.createdAt), "HH:mm")}
+                            {messageTime(message.createdAt)}
                           </p>
                         </div>
                       </div>
