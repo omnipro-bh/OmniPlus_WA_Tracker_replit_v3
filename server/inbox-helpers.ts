@@ -546,6 +546,8 @@ export interface InboxConversation {
   lastDirection: "in" | "out";
   lastMessageAt: string | null;
   unreadCount: number;
+  notes: string | null;
+  tags: string[] | null;
 }
 
 // The conversation list is built in SQL (see loadDbConversations in

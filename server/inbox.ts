@@ -1,15 +1,19 @@
 import type { Express, Request, Response } from "express";
 import { Readable } from "node:stream";
+import fs from "fs";
+import path from "path";
+import crypto from "crypto";
 import { and, desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "./db";
 import { chatContacts, chatMessages, channels } from "@shared/schema";
-import type { Channel } from "@shared/schema";
+import type { Channel, InsertChatMessage } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
 import { fetchWhapiMedia } from "./whapi";
 import { requireAuth, type AuthRequest } from "./auth";
 import { isSubscriptionExempt } from "./demo-account";
 import { buildChatMessageRow, syncChannelHistory, syncChatHistory } from "./inbox-sync";
+import { UPLOADS_ROOT, UPLOADS_URL_PREFIX } from "./uploads";
 import {
   normalizeInboxPhone,
   toIsoTimestamp,
@@ -50,6 +54,42 @@ function effectiveUserId(req: AuthRequest): number {
 function parseOptionalId(value: unknown): number | null {
   const id = parseInt(String(value ?? ""), 10);
   return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+const INBOX_MEDIA_EXTENSIONS: Record<string, string> = {
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/png": "png",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "application/pdf": "pdf",
+  "application/msword": "doc",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.ms-excel": "xls",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+  "text/plain": "txt",
+  "application/zip": "zip",
+};
+
+/**
+ * Persist an inbound attachment (base64 data URL) to the uploads root so the
+ * outbound bubble can render it. Returns the served URL + metadata.
+ */
+function saveInboxMedia(dataUrl: string): { url: string; mimeType: string; fileName: string } | null {
+  const match = dataUrl.match(/^data:([^;]+);base64,([\s\S]+)$/);
+  if (!match) return null;
+  const mimeType = match[1].toLowerCase();
+  const buffer = Buffer.from(match[2], "base64");
+  if (buffer.length === 0) return null;
+
+  const extension = INBOX_MEDIA_EXTENSIONS[mimeType] || "bin";
+  const fileName = `${Date.now()}-${crypto.randomBytes(8).toString("hex")}.${extension}`;
+
+  if (!fs.existsSync(UPLOADS_ROOT)) fs.mkdirSync(UPLOADS_ROOT, { recursive: true });
+  const filePath = path.join(UPLOADS_ROOT, fileName);
+  fs.writeFileSync(filePath, buffer);
+
+  return { url: `${UPLOADS_URL_PREFIX}/${fileName}`, mimeType, fileName };
 }
 
 /** Keep the sidebar row in step with whatever the webhook just delivered. */
@@ -240,7 +280,9 @@ async function loadDbConversations(
       COALESCE(l.content, '') AS "lastMessage",
       COALESCE(l.direction, 'in') AS "lastDirection",
       COALESCE(l.created_at, ct.last_message_at) AS "lastMessageAt",
-      COALESCE(l.unread_count, 0) AS "unreadCount"
+      COALESCE(l.unread_count, 0) AS "unreadCount",
+      ct.notes AS "notes",
+      ct.tags AS "tags"
     FROM contacts ct
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
@@ -260,6 +302,8 @@ async function loadDbConversations(
     lastDirection: row.lastDirection === "out" ? "out" : "in",
     lastMessageAt: toIsoTimestamp(row.lastMessageAt),
     unreadCount: Number(row.unreadCount ?? 0),
+    notes: (row.notes as string | null) ?? null,
+    tags: Array.isArray(row.tags) ? (row.tags as string[]) : null,
   }));
 }
 
@@ -377,6 +421,70 @@ export function registerInboxRoutes(app: Express) {
     }
   );
 
+  // Contact profile: update notes/tags for a conversation.
+  app.patch(
+    "/api/chats/:contactPhone/contact",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.body?.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+
+        const { notes, tags } = req.body ?? {};
+        const patch: Record<string, unknown> = { updatedAt: new Date() };
+        if (typeof notes === "string") patch.notes = notes;
+        if (Array.isArray(tags)) {
+          patch.tags = tags
+            .filter((tag: unknown) => typeof tag === "string")
+            .map((tag: string) => tag.trim())
+            .filter(Boolean)
+            .slice(0, 50);
+        }
+
+        const now = new Date();
+        await db
+          .insert(chatContacts)
+          .values({
+            userId,
+            channelId: channel.id,
+            provider: "whapi",
+            contactPhone: phone,
+            contactName: null,
+            lastMessageAt: null,
+            lastSyncedAt: now,
+            updatedAt: now,
+            ...patch,
+          })
+          .onConflictDoUpdate({
+            target: [chatContacts.channelId, chatContacts.contactPhone],
+            set: {
+              notes: sql`COALESCE(excluded.notes, ${chatContacts.notes})`,
+              tags: sql`COALESCE(excluded.tags, ${chatContacts.tags})`,
+              updatedAt: now,
+            },
+          });
+
+        res.json({ success: true, contactPhone: phone, notes, tags });
+      } catch (error: any) {
+        console.error("[Inbox] Update contact error:", error);
+        res.status(500).json({ error: error?.message || "Failed to update contact" });
+      }
+    }
+  );
+
   app.get(
     "/api/chats/:contactPhone/messages",
     requireAuth,
@@ -451,8 +559,16 @@ export function registerInboxRoutes(app: Express) {
         }
 
         const body = String(req.body?.body ?? "").trim();
-        if (!body) {
+        const mediaType = String(req.body?.mediaType ?? "").toLowerCase(); // image | document
+        const mediaData = String(req.body?.media ?? "").trim();
+        const caption = String(req.body?.caption ?? "").trim();
+        const isMedia = mediaType === "image" || mediaType === "document";
+
+        if (!isMedia && !body) {
           return res.status(400).json({ error: "Message body is required" });
+        }
+        if (isMedia && !mediaData) {
+          return res.status(400).json({ error: "Attachment data is required" });
         }
         if (body.length > MAX_MESSAGE_LENGTH) {
           return res
@@ -471,11 +587,6 @@ export function registerInboxRoutes(app: Express) {
           return res.status(400).json({ error: sendError });
         }
 
-        const result = await messaging.sendMessage(channel, phone, {
-          kind: "text",
-          body,
-        });
-
         // Keep the conversation's display name: outbound rows have no name of
         // their own, so carry over the last name we learned from this contact.
         const [knownContact] = await db
@@ -492,9 +603,43 @@ export function registerInboxRoutes(app: Express) {
           .limit(1);
 
         const now = new Date();
-        const [saved] = await db
-          .insert(chatMessages)
-          .values({
+
+        // Resolve the outbound message and the row we store for it.
+        let result: any;
+        let row: InsertChatMessage;
+
+        if (isMedia) {
+          const savedMedia = saveInboxMedia(mediaData);
+          if (!savedMedia) {
+            return res.status(400).json({ error: "Invalid attachment data" });
+          }
+          result = await messaging.sendMessage(channel, phone, {
+            kind: "media",
+            media: mediaData,
+            caption: caption || undefined,
+            mediaType: mediaType === "image" ? "Image" : "Document",
+          });
+          row = {
+            userId,
+            channelId: channel.id,
+            provider: "whapi",
+            providerMessageId: providerMessageIdOf(result),
+            contactPhone: phone,
+            contactName: knownContact?.contactName ?? null,
+            direction: "out",
+            content: caption,
+            messageType: mediaType,
+            mediaUrl: savedMedia.url,
+            mediaType: mediaType,
+            mediaMimeType: savedMedia.mimeType,
+            mediaFileName: savedMedia.fileName,
+            caption: caption || null,
+            status: "sent",
+            readAt: now,
+          };
+        } else {
+          result = await messaging.sendMessage(channel, phone, { kind: "text", body });
+          row = {
             userId,
             channelId: channel.id,
             provider: "whapi",
@@ -506,7 +651,12 @@ export function registerInboxRoutes(app: Express) {
             messageType: "text",
             status: "sent",
             readAt: now,
-          })
+          };
+        }
+
+        const [saved] = await db
+          .insert(chatMessages)
+          .values(row)
           // The `from_me` echo may already have landed and inserted this row
           // (same provider id); upsert so we neither duplicate nor throw.
           .onConflictDoUpdate({

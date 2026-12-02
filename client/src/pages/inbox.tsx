@@ -5,18 +5,28 @@ import {
   Check,
   Copy,
   Download,
+  FileImage,
   FileText,
   History,
   Loader2,
   MessageSquare,
+  Paperclip,
+  Phone,
   Search,
   Send,
+  Smile,
+  StickyNote,
+  Tag,
+  X,
 } from "lucide-react";
 import { Link } from "wouter";
+import data from "@emoji-mart/data";
+import Picker from "@emoji-mart/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
@@ -49,6 +59,8 @@ type Conversation = {
   lastDirection: "in" | "out";
   lastMessageAt: string | null;
   unreadCount: number;
+  notes: string | null;
+  tags: string[] | null;
 };
 
 type InboxPayload = {
@@ -183,6 +195,17 @@ export default function Inbox() {
   const [search, setSearch] = useState("");
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [messageLimit, setMessageLimit] = useState(100);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [attachment, setAttachment] = useState<{
+    dataUrl: string;
+    mediaType: "image" | "document";
+    fileName: string;
+  } | null>(null);
+  const [contactNotes, setContactNotes] = useState("");
+  const [contactTags, setContactTags] = useState<string[]>([]);
+  const [tagInput, setTagInput] = useState("");
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const { data: channels = [] } = useQuery<InboxChannel[]>({
@@ -220,6 +243,19 @@ export default function Inbox() {
     });
   }, [conversations, search]);
 
+  const selectedConversation = conversations.find(
+    (conversation) => conversation.contactPhone === selectedPhone
+  );
+
+  // Sync the contact panel's notes/tags whenever the open conversation changes.
+  useEffect(() => {
+    setContactNotes(selectedConversation?.notes ?? "");
+    setContactTags(selectedConversation?.tags ?? []);
+    setTagInput("");
+    setAttachment(null);
+    setEmojiPickerOpen(false);
+  }, [selectedPhone, selectedConversation?.notes, selectedConversation?.tags]);
+
   const messagesKey = [
     "/api/chats",
     selectedPhone,
@@ -249,12 +285,28 @@ export default function Inbox() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [selectedPhone, messages.length]);
 
+  type SendPayload = {
+    phone: string;
+    channelId: number;
+    body: string;
+    media?: string;
+    mediaType?: "image" | "document";
+    caption?: string;
+    fileName?: string;
+  };
+
   const sendMutation = useMutation({
-    mutationFn: async (payload: { phone: string; channelId: number; body: string }) => {
+    mutationFn: async (payload: SendPayload) => {
       const res = await apiRequest(
         "POST",
         `/api/chats/${encodeURIComponent(payload.phone)}/send`,
-        { channelId: payload.channelId, body: payload.body }
+        {
+          channelId: payload.channelId,
+          body: payload.body,
+          media: payload.media,
+          mediaType: payload.mediaType,
+          caption: payload.caption,
+        }
       );
       const data = (await res.json()) as { success: boolean; message: InboxMessage };
       return data.message;
@@ -263,20 +315,21 @@ export default function Inbox() {
       await queryClient.cancelQueries({ queryKey: messagesKey });
       const previous = queryClient.getQueryData<MessagesResponse>(messagesKey);
 
+      const isMedia = payload.mediaType === "image" || payload.mediaType === "document";
       const optimistic: InboxMessage = {
         id: -Date.now(),
         channelId: payload.channelId,
         contactPhone: payload.phone,
         contactName: null,
         direction: "out",
-        content: payload.body,
-        messageType: "text",
+        content: isMedia ? payload.caption ?? "" : payload.body,
+        messageType: isMedia ? payload.mediaType! : "text",
         mediaId: null,
-        mediaUrl: null,
-        mediaType: null,
+        mediaUrl: isMedia && payload.mediaType === "image" ? payload.media ?? null : null,
+        mediaType: isMedia ? payload.mediaType! : null,
         mediaMimeType: null,
-        mediaFileName: null,
-        caption: null,
+        mediaFileName: isMedia ? payload.fileName ?? null : null,
+        caption: isMedia ? payload.caption ?? null : null,
         payload: null,
         status: "pending",
         createdAt: new Date().toISOString(),
@@ -296,6 +349,7 @@ export default function Inbox() {
         hasMore: old?.hasMore ?? false,
       }));
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      setAttachment(null);
     },
     onError: (error: any, payload, context) => {
       if (context?.previous) {
@@ -310,13 +364,27 @@ export default function Inbox() {
     },
   });
 
-  const selectedConversation = conversations.find(
-    (conversation) => conversation.contactPhone === selectedPhone
-  );
-
   const handleSend = () => {
+    if (!selectedPhone || !selectedChannelId || sendMutation.isPending) return;
     const body = draft.trim();
-    if (!body || !selectedPhone || !selectedChannelId || sendMutation.isPending) return;
+
+    if (attachment) {
+      const att = attachment;
+      setDraft("");
+      setAttachment(null);
+      sendMutation.mutate({
+        phone: selectedPhone,
+        channelId: selectedChannelId,
+        body,
+        media: att.dataUrl,
+        mediaType: att.mediaType,
+        caption: body || undefined,
+        fileName: att.fileName,
+      });
+      return;
+    }
+
+    if (!body) return;
     setDraft("");
     sendMutation.mutate({ phone: selectedPhone, channelId: selectedChannelId, body });
   };
@@ -388,6 +456,75 @@ export default function Inbox() {
   const handleLoadMore = () => {
     if (!selectedPhone || !selectedChannelId || loadMoreMutation.isPending) return;
     loadMoreMutation.mutate();
+  };
+
+  const updateContactMutation = useMutation({
+    mutationFn: async (payload: { notes: string; tags: string[] }) => {
+      const res = await apiRequest(
+        "PATCH",
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/contact`,
+        { channelId: selectedChannelId, notes: payload.notes, tags: payload.tags }
+      );
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to save contact",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const saveContact = (notes: string, tags: string[]) => {
+    if (!selectedPhone || !selectedChannelId) return;
+    updateContactMutation.mutate({ notes, tags });
+  };
+
+  const addTag = () => {
+    const tag = tagInput.trim();
+    if (!tag) return;
+    setTagInput("");
+    if (contactTags.includes(tag)) return;
+    const tags = [...contactTags, tag];
+    setContactTags(tags);
+    saveContact(contactNotes, tags);
+  };
+
+  const removeTag = (tag: string) => {
+    const tags = contactTags.filter((t) => t !== tag);
+    setContactTags(tags);
+    saveContact(contactNotes, tags);
+  };
+
+  const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const mediaType = file.type.startsWith("image/") ? "image" : "document";
+    const reader = new FileReader();
+    reader.onload = () => {
+      setAttachment({ dataUrl: String(reader.result), mediaType, fileName: file.name });
+    };
+    reader.readAsDataURL(file);
+    event.target.value = "";
+  };
+
+  const handleEmojiSelect = (emoji: { native: string }) => {
+    const textarea = textareaRef.current;
+    if (textarea) {
+      const start = textarea.selectionStart;
+      const end = textarea.selectionEnd;
+      setDraft(draft.substring(0, start) + emoji.native + draft.substring(end));
+      requestAnimationFrame(() => {
+        textarea.selectionStart = textarea.selectionEnd = start + emoji.native.length;
+        textarea.focus();
+      });
+    } else {
+      setDraft((d) => d + emoji.native);
+    }
   };
 
   const webhookUrl =
@@ -722,38 +859,203 @@ export default function Inbox() {
               )}
             </div>
 
-            <form
-              className="flex items-end gap-2 border-t p-3"
-              onSubmit={(event) => {
-                event.preventDefault();
-                handleSend();
-              }}
-            >
-              <Textarea
-                value={draft}
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !event.shiftKey) {
-                    event.preventDefault();
-                    handleSend();
-                  }
+            <div className="border-t p-3">
+              {attachment && (
+                <div className="mb-2 flex items-center gap-2 rounded-md border p-2">
+                  {attachment.mediaType === "image" ? (
+                    <img
+                      src={attachment.dataUrl}
+                      alt="attachment"
+                      className="h-14 w-14 rounded object-cover"
+                    />
+                  ) : (
+                    <FileText className="h-8 w-8 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-xs">{attachment.fileName}</span>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 shrink-0"
+                    onClick={() => setAttachment(null)}
+                    aria-label="Remove attachment"
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                </div>
+              )}
+              <form
+                className="flex items-end gap-2"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  handleSend();
                 }}
-                placeholder="Type a message…"
-                rows={1}
-                className="max-h-32 min-h-[40px] resize-none"
-                data-testid="textarea-inbox-message"
-              />
-              <Button
-                type="submit"
-                size="icon"
-                disabled={!draft.trim() || sendMutation.isPending}
-                aria-label="Send message"
-                data-testid="button-inbox-send"
               >
-                <Send className="h-4 w-4" />
-              </Button>
-            </form>
+                <Popover open={emojiPickerOpen} onOpenChange={setEmojiPickerOpen}>
+                  <PopoverTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      type="button"
+                      aria-label="Emoji picker"
+                      data-testid="button-inbox-emoji"
+                    >
+                      <Smile className="h-5 w-5" />
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent className="w-auto border-none p-0" align="start">
+                    <Picker
+                      data={data}
+                      onEmojiSelect={handleEmojiSelect}
+                      theme="auto"
+                      previewPosition="none"
+                    />
+                  </PopoverContent>
+                </Popover>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label="Attach image or document"
+                  data-testid="button-inbox-attach"
+                >
+                  <Paperclip className="h-5 w-5" />
+                </Button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.zip"
+                  className="hidden"
+                  onChange={handleFileSelect}
+                />
+                <Textarea
+                  ref={textareaRef}
+                  value={draft}
+                  onChange={(event) => setDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && !event.shiftKey) {
+                      event.preventDefault();
+                      handleSend();
+                    }
+                  }}
+                  placeholder={attachment ? "Add a caption…" : "Type a message…"}
+                  rows={1}
+                  className="max-h-32 min-h-[40px] resize-none"
+                  data-testid="textarea-inbox-message"
+                />
+                <Button
+                  type="submit"
+                  size="icon"
+                  disabled={(!draft.trim() && !attachment) || sendMutation.isPending}
+                  aria-label="Send message"
+                  data-testid="button-inbox-send"
+                >
+                  {sendMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="h-4 w-4" />
+                  )}
+                </Button>
+              </form>
+            </div>
           </>
+        )}
+      </Card>
+
+      {/* Contact profile panel */}
+      <Card className="hidden w-72 shrink-0 flex-col overflow-hidden lg:flex">
+        {!selectedPhone ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground">
+            <MessageSquare className="h-10 w-10" />
+            <p className="text-sm">Select a conversation to view contact details.</p>
+          </div>
+        ) : (
+          <div className="flex flex-1 flex-col overflow-hidden">
+            <div className="flex flex-col items-center gap-1.5 border-b p-4 text-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-primary/10 text-xl font-semibold text-primary">
+                {(selectedConversation
+                  ? displayName(selectedConversation)
+                  : `+${selectedPhone}`
+                )
+                  .charAt(0)
+                  .toUpperCase()}
+              </div>
+              <p className="truncate font-medium">
+                {selectedConversation ? displayName(selectedConversation) : `+${selectedPhone}`}
+              </p>
+              <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                <Phone className="h-3 w-3" />+{selectedPhone}
+              </p>
+            </div>
+
+            <ScrollArea className="flex-1">
+              <div className="space-y-5 p-4">
+                <div>
+                  <p className="mb-2 flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    <Tag className="h-3.5 w-3.5" />
+                    Tags
+                  </p>
+                  {contactTags.length > 0 ? (
+                    <div className="mb-2 flex flex-wrap gap-1.5">
+                      {contactTags.map((tag) => (
+                        <Badge key={tag} variant="secondary" className="gap-1 pr-1">
+                          {tag}
+                          <button
+                            type="button"
+                            onClick={() => removeTag(tag)}
+                            aria-label={`Remove tag ${tag}`}
+                            className="ml-0.5 rounded-full text-muted-foreground hover:text-foreground"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : (
+                    <p className="mb-2 text-xs text-muted-foreground">No tags yet.</p>
+                  )}
+                  <div className="flex gap-1">
+                    <Input
+                      value={tagInput}
+                      onChange={(event) => setTagInput(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          addTag();
+                        }
+                      }}
+                      placeholder="Add a tag…"
+                      className="h-8 text-xs"
+                    />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 shrink-0"
+                      onClick={addTag}
+                      disabled={!tagInput.trim()}
+                    >
+                      Add
+                    </Button>
+                  </div>
+                </div>
+
+                <div>
+                  <p className="mb-2 flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    <StickyNote className="h-3.5 w-3.5" />
+                    Notes
+                  </p>
+                  <Textarea
+                    value={contactNotes}
+                    onChange={(event) => setContactNotes(event.target.value)}
+                    onBlur={() => saveContact(contactNotes, contactTags)}
+                    placeholder="Add a note about this contact…"
+                    rows={6}
+                    className="text-sm"
+                  />
+                </div>
+              </div>
+            </ScrollArea>
+          </div>
         )}
       </Card>
     </div>

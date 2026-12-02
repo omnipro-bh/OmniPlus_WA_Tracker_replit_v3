@@ -628,6 +628,9 @@ export const chatContacts = pgTable("chat_contacts", {
   // When the full message history was last backfilled. NULL = never; the sync
   // then walks back to the beginning once, then only pulls new messages.
   historySyncedAt: timestamp("history_synced_at"),
+  // CRM notes and tags for the contact (Phase 2 contact profile panel).
+  notes: text("notes"),
+  tags: jsonb("tags"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => ({
