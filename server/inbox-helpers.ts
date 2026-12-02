@@ -44,8 +44,20 @@ export interface WhapiInboxMessage {
   contact_list?: unknown;
   poll?: { title?: string };
   order?: { title?: string; order_id?: string };
-  template?: { body?: string };
-  interactive?: { body?: { text?: string } };
+  template?: { body?: string; name?: string; header?: { text?: string } };
+  hsm?: {
+    body?: string;
+    name?: string;
+    header?: { type?: string; text?: string | { body?: string } };
+  };
+  interactive?: {
+    body?: string | { text?: string };
+    header?: string;
+    footer?: string;
+    buttons?: Array<{ type?: string; text?: string; id?: string }>;
+  };
+  list?: { body?: string; label?: string; header?: string; footer?: string };
+  buttons?: Array<{ type?: string; text?: string; id?: string }>;
   action?: { type?: string; emoji?: string };
   system?: { body?: string };
 }
@@ -75,6 +87,28 @@ function firstText(...values: Array<unknown>): string {
     if (trimmed) return trimmed;
   }
   return "";
+}
+
+// Interactive bodies arrive as a plain string OR { text: "..." }; normalize both.
+function textOf(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    if (typeof record.text === "string") return record.text.trim();
+    if (typeof record.body === "string") return record.body.trim();
+  }
+  return "";
+}
+
+// Button/label text for interactive, list and buttons payloads.
+function buttonsText(
+  buttons: Array<{ text?: string }> | undefined
+): string {
+  if (!Array.isArray(buttons)) return "";
+  return buttons
+    .map((button) => firstText(button?.text))
+    .filter(Boolean)
+    .join(", ");
 }
 
 /**
@@ -168,7 +202,10 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
     message.reply?.buttons_reply?.title,
     message.reply?.list_reply?.title,
     message.template?.body,
-    message.interactive?.body?.text
+    message.hsm?.body,
+    textOf(message.interactive?.body),
+    message.list?.body,
+    message.list?.label
   );
   if (direct) return { content: direct, messageType, caption: null, media };
 
@@ -248,6 +285,53 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
       const title = firstText(message.order?.title, message.order?.order_id);
       return {
         content: title ? `[Order] ${title}` : "[Order]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
+
+    // Templates (WHAPI calls these "hsm" or "template"): prefer the body, then
+    // the header text, then a placeholder so the bubble is never empty.
+    case "hsm":
+    case "template": {
+      const header = firstText(
+        message.hsm?.name,
+        message.template?.name,
+        textOf(message.hsm?.header?.text),
+        message.template?.header?.text
+      );
+      return {
+        content: header || "[Template]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
+
+    case "interactive": {
+      const buttons = buttonsText(message.interactive?.buttons);
+      const header = firstText(message.interactive?.header);
+      return {
+        content: buttons || header || "[Interactive]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
+
+    case "list":
+      return {
+        content: "[List]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+
+    case "buttons": {
+      const buttons = buttonsText(message.buttons);
+      return {
+        content: buttons || "[Buttons]",
         messageType,
         caption: null,
         media: null,

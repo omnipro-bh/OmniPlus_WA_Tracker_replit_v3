@@ -139,14 +139,18 @@ export async function processWhapiInboxPayload(
   let stored = 0;
 
   for (const message of messages) {
-    // Outbound echoes are already stored by the send endpoint; their delivery
-    // state arrives through the `statuses` event instead.
-    if (!message || message.from_me === true) continue;
-
-    const phone = normalizeInboxPhone(message.chat_id);
+    const phone = normalizeInboxPhone(message?.chat_id);
     if (!phone) continue;
 
-    const row = buildChatMessageRow(channel, phone, message, { readAt: null });
+    // Accept both inbound and outbound (from_me) messages. Messages sent via our
+    // own API are already inserted by the send endpoint under the same provider
+    // id, so the dedupe index below prevents a duplicate; messages sent from the
+    // phone/Meta Business app arrive here only as `from_me` echoes and must be
+    // stored.
+    const fromMe = message?.from_me === true;
+    const row = buildChatMessageRow(channel, phone, message, {
+      readAt: fromMe ? new Date() : null,
+    });
     if (!row) continue;
 
     if (!row.contactName) {
@@ -502,6 +506,12 @@ export function registerInboxRoutes(app: Express) {
             messageType: "text",
             status: "sent",
             readAt: now,
+          })
+          // The `from_me` echo may already have landed and inserted this row
+          // (same provider id); upsert so we neither duplicate nor throw.
+          .onConflictDoUpdate({
+            target: [chatMessages.channelId, chatMessages.providerMessageId],
+            set: { status: "sent", updatedAt: now },
           })
           .returning();
 

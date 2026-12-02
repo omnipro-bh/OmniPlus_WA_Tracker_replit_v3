@@ -112,6 +112,73 @@ test("extractInboxContent uses placeholders for media and ignores events", () =>
   assert.equal(extractInboxContent({ type: "unknown" }), null);
 });
 
+test("extractInboxContent handles templates, interactive buttons and lists", () => {
+  // hsm (template): body text wins.
+  assert.deepEqual(
+    extractInboxContent({
+      type: "hsm",
+      hsm: {
+        header: { type: "text", text: { body: "order" } },
+        body: "Your order 2233 is ready, please send your location for delivery",
+      },
+    }),
+    {
+      content: "Your order 2233 is ready, please send your location for delivery",
+      messageType: "hsm",
+      caption: null,
+      media: null,
+    }
+  );
+
+  // hsm without a body falls back to the header text.
+  assert.deepEqual(
+    extractInboxContent({ type: "hsm", hsm: { header: { text: { body: "order" } } } }),
+    { content: "order", messageType: "hsm", caption: null, media: null }
+  );
+
+  // interactive: body text wins.
+  assert.deepEqual(
+    extractInboxContent({
+      type: "interactive",
+      interactive: {
+        body: "Test me",
+        header: "Hello",
+        buttons: [{ type: "quick_reply", text: "Hit ", id: "ButtonsV3:32324" }],
+      },
+    }),
+    { content: "Test me", messageType: "interactive", caption: null, media: null }
+  );
+
+  // interactive without a body falls back to the button text.
+  assert.deepEqual(
+    extractInboxContent({
+      type: "interactive",
+      interactive: {
+        buttons: [{ type: "quick_reply", text: "Hit ", id: "x" }],
+      },
+    }),
+    { content: "Hit", messageType: "interactive", caption: null, media: null }
+  );
+
+  // list: body text wins.
+  assert.deepEqual(
+    extractInboxContent({ type: "list", list: { body: "Test me", label: "Hello list" } }),
+    { content: "Test me", messageType: "list", caption: null, media: null }
+  );
+
+  // list without a body falls back to the label.
+  assert.deepEqual(
+    extractInboxContent({ type: "list", list: { label: "Hello list" } }),
+    { content: "Hello list", messageType: "list", caption: null, media: null }
+  );
+
+  // A text body on an outbound echo is still extracted (from_me does not matter).
+  assert.deepEqual(
+    extractInboxContent({ type: "text", from_me: true, text: { body: "Hi from mobile" } }),
+    { content: "Hi from mobile", messageType: "text", caption: null, media: null }
+  );
+});
+
 test("inboxTimestampDate converts Unix seconds and falls back safely", () => {
   assert.equal(inboxTimestampDate(1712995245).toISOString(), "2024-04-13T08:00:45.000Z");
   assert.ok(inboxTimestampDate(undefined) instanceof Date);
