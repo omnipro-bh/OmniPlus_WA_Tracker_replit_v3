@@ -63,7 +63,7 @@ curl "https://wt.omniplus-bh.com/api/v1/channels" \
     {
       "id": 12,
       "name": "Sales line",
-      "provider": "waia",
+      "type": "coexistence",
       "status": "ACTIVE",
       "authorized": true,
       "expiresAt": "2027-01-31T00:00:00.000Z"
@@ -72,8 +72,8 @@ curl "https://wt.omniplus-bh.com/api/v1/channels" \
 }
 ```
 
-`provider` is `waia` (Coexistence / Meta) or `whapi` (QR connection). Template
-messages are supported on `waia` channels only.
+`type` is `coexistence` (Meta / WhatsApp Business Coexistence) or `qr` (QR
+connection). Template messages are supported on `coexistence` channels only.
 
 ---
 
@@ -117,7 +117,7 @@ curl -X POST "https://wt.omniplus-bh.com/api/v1/messages/send" \
 ```
 
 The template must exist on the channel and be `APPROVED`. Sending a template on
-a `whapi` (QR) channel returns `400`.
+a `qr` channel returns `400`.
 
 ### 4.3 Text message (`type: "text"`)
 
@@ -137,7 +137,7 @@ curl -X POST "https://wt.omniplus-bh.com/api/v1/messages/send" \
   }'
 ```
 
-Text works on both channel types. On Coexistence (`waia`) channels, free-form
+Text works on both channel types. On Coexistence channels, free-form
 text is only delivered inside Meta's 24-hour customer service window; outside
 that window use an approved template.
 

@@ -213,7 +213,7 @@ export function registerApiV1Routes(app: Express) {
         channels: channels.map((channel) => ({
           id: channel.id,
           name: channel.label,
-          provider: channel.provider ?? "whapi",
+          type: channel.provider === "waia" ? "coexistence" : "qr",
           status: channel.status,
           authorized: channel.authStatus === "AUTHORIZED",
           expiresAt: channel.expiresAt,
