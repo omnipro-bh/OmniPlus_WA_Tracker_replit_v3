@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, isToday, isYesterday } from "date-fns";
 import {
   Check,
+  CheckCircle2,
   Copy,
   Download,
   FileImage,
@@ -12,6 +13,8 @@ import {
   MessageSquare,
   Paperclip,
   Phone,
+  RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Smile,
@@ -50,6 +53,24 @@ type InboxChannel = {
   expiresAt: string | null;
 };
 
+type ChatFilter = "all" | "mine" | "unassigned" | "resolved";
+type ChatStatus = "open" | "resolved";
+
+type ChatCounts = {
+  all: number;
+  mine: number;
+  unassigned: number;
+  resolved: number;
+};
+
+type Assignee = {
+  id: number;
+  name: string;
+  email: string;
+  role: string;
+  isOwner: boolean;
+};
+
 type Conversation = {
   channelId: number;
   channelLabel: string;
@@ -61,6 +82,12 @@ type Conversation = {
   unreadCount: number;
   notes: string | null;
   tags: string[] | null;
+  profilePicUrl: string | null;
+  about: string | null;
+  assignedTo: number | null;
+  assignedAt: string | null;
+  assignedToName: string | null;
+  status: ChatStatus;
 };
 
 type InboxPayload = {
@@ -114,6 +141,58 @@ async function getJson<T>(url: string): Promise<T> {
 
 function displayName(conversation: { contactName: string | null; contactPhone: string }): string {
   return conversation.contactName?.trim() || `+${conversation.contactPhone}`;
+}
+
+const FILTER_TABS: Array<{ key: ChatFilter; label: string }> = [
+  { key: "all", label: "All" },
+  { key: "mine", label: "Mine" },
+  { key: "unassigned", label: "Unassigned" },
+  { key: "resolved", label: "Resolved" },
+];
+
+/** WhatsApp avatar with an initials fallback (and for expired image URLs). */
+function ContactAvatar({
+  name,
+  phone,
+  src,
+  className,
+}: {
+  name: string | null;
+  phone: string;
+  src: string | null;
+  className?: string;
+}) {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (src && !failed) {
+    return (
+      <img
+        src={src}
+        alt={name?.trim() || `+${phone}`}
+        loading="lazy"
+        onError={() => setFailed(true)}
+        className={cn("shrink-0 rounded-full bg-muted object-cover", className)}
+        data-testid={`avatar-${phone}`}
+      />
+    );
+  }
+
+  const initial = (name?.trim() || `+${phone}`).charAt(0).toUpperCase();
+  return (
+    <div
+      className={cn(
+        "flex shrink-0 items-center justify-center rounded-full bg-primary/10 font-semibold text-primary",
+        className
+      )}
+      data-testid={`avatar-${phone}`}
+    >
+      {initial}
+    </div>
+  );
 }
 
 function conversationTime(iso: string | null): string {
@@ -193,6 +272,7 @@ export default function Inbox() {
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
+  const [filter, setFilter] = useState<ChatFilter>("all");
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [messageLimit, setMessageLimit] = useState(100);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
@@ -225,14 +305,24 @@ export default function Inbox() {
 
   const { data: chatsData, isLoading: chatsLoading } = useQuery<{
     chats: Conversation[];
+    filter: ChatFilter;
+    counts: ChatCounts;
   }>({
-    queryKey: ["/api/chats", selectedChannelId],
-    queryFn: () => getJson(`/api/chats?channelId=${selectedChannelId}`),
+    queryKey: ["/api/chats", selectedChannelId, filter],
+    queryFn: () =>
+      getJson(`/api/chats?channelId=${selectedChannelId}&filter=${filter}`),
     enabled: selectedChannelId !== null,
     refetchInterval: selectedChannelId !== null ? CHATS_POLL_MS : false,
   });
 
   const conversations = chatsData?.chats ?? [];
+  const counts = chatsData?.counts ?? { all: 0, mine: 0, unassigned: 0, resolved: 0 };
+
+  const { data: assigneesData } = useQuery<{ assignees: Assignee[] }>({
+    queryKey: ["/api/chats/assignees"],
+  });
+  const assignees = assigneesData?.assignees ?? [];
+  const assigneeIds = useMemo(() => new Set(assignees.map((a) => a.id)), [assignees]);
 
   const filteredConversations = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -484,6 +574,97 @@ export default function Inbox() {
     updateContactMutation.mutate({ notes, tags });
   };
 
+  const assignMutation = useMutation({
+    mutationFn: async (assignedTo: number | null) => {
+      const res = await apiRequest(
+        "PATCH",
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/assign`,
+        { channelId: selectedChannelId, assignedTo }
+      );
+      return (await res.json()) as {
+        success: boolean;
+        assignedTo: number | null;
+        assignedToName: string | null;
+      };
+    },
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      toast({
+        title: result.assignedTo ? "Conversation assigned" : "Conversation unassigned",
+        description: result.assignedToName ?? "The chat is now in the unassigned queue.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to assign",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const statusMutation = useMutation({
+    mutationFn: async (status: ChatStatus) => {
+      const res = await apiRequest(
+        "PATCH",
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/status`,
+        { channelId: selectedChannelId, status }
+      );
+      return (await res.json()) as { success: boolean; status: ChatStatus };
+    },
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      toast({
+        title: result.status === "resolved" ? "Conversation resolved" : "Conversation reopened",
+        description:
+          result.status === "resolved"
+            ? "It moved to the Resolved tab."
+            : "It is back in the open inbox.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to update status",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const profileMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest(
+        "POST",
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/profile`,
+        { channelId: selectedChannelId }
+      );
+      return (await res.json()) as {
+        success: boolean;
+        refreshed: boolean;
+        profilePicUrl: string | null;
+        about: string | null;
+        message: string | null;
+      };
+    },
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      toast({
+        title: result.refreshed ? "Profile refreshed" : "Profile unavailable",
+        description:
+          result.message ??
+          (result.refreshed ? "Avatar and About are up to date." : undefined),
+        variant: result.refreshed ? "default" : "destructive",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to refresh profile",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
   const addTag = () => {
     const tag = tagInput.trim();
     if (!tag) return;
@@ -597,6 +778,27 @@ export default function Inbox() {
             </Select>
           )}
 
+          <div className="grid grid-cols-4 gap-1 rounded-md bg-muted p-1">
+            {FILTER_TABS.map((tab) => (
+              <button
+                key={tab.key}
+                type="button"
+                onClick={() => setFilter(tab.key)}
+                className={cn(
+                  "flex flex-col items-center rounded px-1 py-1 text-[10px] font-medium transition-colors",
+                  filter === tab.key
+                    ? "bg-background text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+                aria-pressed={filter === tab.key}
+                data-testid={`tab-inbox-${tab.key}`}
+              >
+                <span className="truncate">{tab.label}</span>
+                <span className="text-[9px] tabular-nums opacity-70">{counts[tab.key]}</span>
+              </button>
+            ))}
+          </div>
+
           <div className="relative">
             <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
             <Input
@@ -621,7 +823,13 @@ export default function Inbox() {
             <p className="p-4 text-sm text-muted-foreground">Loading conversations…</p>
           ) : filteredConversations.length === 0 ? (
             <p className="p-4 text-sm text-muted-foreground">
-              No conversations yet. New incoming messages will appear here.
+              {filter === "all"
+                ? "No open conversations. New incoming messages will appear here."
+                : filter === "resolved"
+                  ? "No resolved conversations yet."
+                  : filter === "mine"
+                    ? "No conversations assigned to you."
+                    : "No unassigned conversations."}
             </p>
           ) : (
             filteredConversations.map((conversation) => {
@@ -632,29 +840,50 @@ export default function Inbox() {
                   type="button"
                   onClick={() => setSelectedPhone(conversation.contactPhone)}
                   className={cn(
-                    "w-full border-b px-3 py-3 text-left transition-colors hover:bg-accent",
+                    "flex w-full items-center gap-2.5 border-b px-3 py-3 text-left transition-colors hover:bg-accent",
                     active && "bg-accent"
                   )}
                   data-testid={`chat-conversation-${conversation.contactPhone}`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-sm font-medium">
-                      {displayName(conversation)}
-                    </span>
-                    <span className="shrink-0 text-[10px] text-muted-foreground">
-                      {conversationTime(conversation.lastMessageAt)}
-                    </span>
-                  </div>
-                  <div className="mt-0.5 flex items-center justify-between gap-2">
-                    <span className="truncate text-xs text-muted-foreground">
-                      {conversation.lastDirection === "out" ? "You: " : ""}
-                      {conversation.lastMessage || "No messages yet"}
-                    </span>
-                    {conversation.unreadCount > 0 && (
-                      <Badge className="h-5 min-w-5 shrink-0 justify-center px-1 text-[10px]">
-                        {conversation.unreadCount}
-                      </Badge>
-                    )}
+                  <ContactAvatar
+                    name={conversation.contactName}
+                    phone={conversation.contactPhone}
+                    src={conversation.profilePicUrl}
+                    className="h-10 w-10 text-sm"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-sm font-medium">
+                        {displayName(conversation)}
+                      </span>
+                      <span className="shrink-0 text-[10px] text-muted-foreground">
+                        {conversationTime(conversation.lastMessageAt)}
+                      </span>
+                    </div>
+                    <div className="mt-0.5 flex items-center justify-between gap-2">
+                      <span className="truncate text-xs text-muted-foreground">
+                        {conversation.lastDirection === "out" ? "You: " : ""}
+                        {conversation.lastMessage || "No messages yet"}
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1">
+                        {conversation.status === "resolved" && (
+                          <CheckCircle2
+                            className="h-3 w-3 text-emerald-600"
+                            aria-label="Resolved"
+                          />
+                        )}
+                        {conversation.assignedToName && (
+                          <span className="max-w-[72px] truncate text-[10px] text-muted-foreground">
+                            {conversation.assignedToName}
+                          </span>
+                        )}
+                        {conversation.unreadCount > 0 && (
+                          <Badge className="h-5 min-w-5 shrink-0 justify-center px-1 text-[10px]">
+                            {conversation.unreadCount}
+                          </Badge>
+                        )}
+                      </span>
+                    </div>
                   </div>
                 </button>
               );
@@ -689,17 +918,102 @@ export default function Inbox() {
           </div>
         ) : (
           <>
-            <div className="flex items-center justify-between gap-3 border-b p-3">
-              <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 border-b p-3">
+              <ContactAvatar
+                name={selectedConversation?.contactName ?? null}
+                phone={selectedPhone}
+                src={selectedConversation?.profilePicUrl ?? null}
+                className="h-9 w-9 text-sm"
+              />
+              <div className="min-w-0 flex-1">
                 <p className="truncate font-medium">
                   {selectedConversation
                     ? displayName(selectedConversation)
                     : `+${selectedPhone}`}
                 </p>
-                <p className="text-xs text-muted-foreground">+{selectedPhone}</p>
+                <p className="flex items-center gap-1 text-xs text-muted-foreground">
+                  <span>+{selectedPhone}</span>
+                  {selectedConversation && (
+                    <>
+                      <span>·</span>
+                      <span>{selectedConversation.assignedToName ?? "Unassigned"}</span>
+                      <span>·</span>
+                      <span
+                        className={cn(
+                          selectedConversation.status === "resolved" && "text-emerald-600"
+                        )}
+                      >
+                        {selectedConversation.status === "resolved" ? "Resolved" : "Open"}
+                      </span>
+                    </>
+                  )}
+                </p>
               </div>
-              <div className="flex shrink-0 items-center gap-1">
-                <Badge variant="outline">QR</Badge>
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <Select
+                  value={
+                    selectedConversation?.assignedTo != null
+                      ? String(selectedConversation.assignedTo)
+                      : "unassigned"
+                  }
+                  onValueChange={(value) =>
+                    assignMutation.mutate(value === "unassigned" ? null : Number(value))
+                  }
+                  disabled={assignMutation.isPending}
+                >
+                  <SelectTrigger
+                    className="h-8 w-[150px] text-xs"
+                    data-testid="select-chat-assignee"
+                  >
+                    <SelectValue placeholder="Assign to…" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="unassigned">Unassigned</SelectItem>
+                    {selectedConversation?.assignedTo != null &&
+                      !assigneeIds.has(selectedConversation.assignedTo) && (
+                        <SelectItem value={String(selectedConversation.assignedTo)}>
+                          {selectedConversation.assignedToName ?? "Former agent"}
+                        </SelectItem>
+                      )}
+                    {assignees.map((assignee) => (
+                      <SelectItem key={assignee.id} value={String(assignee.id)}>
+                        {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+                {selectedConversation?.status === "resolved" ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1 px-2 text-xs"
+                    onClick={() => statusMutation.mutate("open")}
+                    disabled={statusMutation.isPending}
+                    data-testid="button-chat-reopen"
+                  >
+                    {statusMutation.isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RotateCcw className="h-3.5 w-3.5" />
+                    )}
+                    Reopen
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    className="h-8 gap-1 px-2 text-xs"
+                    onClick={() => statusMutation.mutate("resolved")}
+                    disabled={statusMutation.isPending}
+                    data-testid="button-chat-resolve"
+                  >
+                    {statusMutation.isPending ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-3.5 w-3.5" />
+                    )}
+                    Resolve
+                  </Button>
+                )}
                 <Button
                   variant="outline"
                   size="sm"
@@ -718,6 +1032,24 @@ export default function Inbox() {
                 </Button>
               </div>
             </div>
+
+            {selectedConversation?.status === "resolved" && (
+              <div className="flex items-center justify-between gap-2 border-b bg-emerald-50 px-4 py-2 text-xs text-emerald-900 dark:bg-emerald-950/30 dark:text-emerald-200">
+                <span className="flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5" />
+                  This conversation is resolved.
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  className="h-6 px-2 text-xs"
+                  onClick={() => statusMutation.mutate("open")}
+                  disabled={statusMutation.isPending}
+                >
+                  Reopen
+                </Button>
+              </div>
+            )}
 
             <div className="flex-1 overflow-y-auto bg-muted/20 p-4">
               {messagesLoading ? (
@@ -972,20 +1304,41 @@ export default function Inbox() {
         ) : (
           <div className="flex flex-1 flex-col overflow-hidden">
             <div className="flex flex-col items-center gap-1.5 border-b p-4 text-center">
-              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-primary/10 text-xl font-semibold text-primary">
-                {(selectedConversation
-                  ? displayName(selectedConversation)
-                  : `+${selectedPhone}`
-                )
-                  .charAt(0)
-                  .toUpperCase()}
-              </div>
-              <p className="truncate font-medium">
+              <ContactAvatar
+                name={selectedConversation?.contactName ?? null}
+                phone={selectedPhone}
+                src={selectedConversation?.profilePicUrl ?? null}
+                className="h-16 w-16 text-xl"
+              />
+              <p className="max-w-full truncate font-medium">
                 {selectedConversation ? displayName(selectedConversation) : `+${selectedPhone}`}
               </p>
               <p className="flex items-center gap-1 text-xs text-muted-foreground">
                 <Phone className="h-3 w-3" />+{selectedPhone}
               </p>
+              <p className="text-xs text-muted-foreground">
+                {selectedConversation?.assignedToName
+                  ? `Assigned to ${selectedConversation.assignedToName}`
+                  : "Unassigned"}
+              </p>
+              <p className="max-w-full whitespace-pre-wrap break-words text-xs text-muted-foreground">
+                {selectedConversation?.about ?? "No About set."}
+              </p>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                onClick={() => profileMutation.mutate()}
+                disabled={profileMutation.isPending || !selectedChannelId}
+                data-testid="button-refresh-profile"
+              >
+                {profileMutation.isPending ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                Refresh profile
+              </Button>
             </div>
 
             <ScrollArea className="flex-1">

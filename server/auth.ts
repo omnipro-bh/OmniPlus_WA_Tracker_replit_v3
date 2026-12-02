@@ -177,6 +177,14 @@ export function effectiveUserId(req: AuthRequest): number {
   return req.impersonatedUser?.id || req.user?.parentUserId || req.userId!;
 }
 
+/**
+ * The signed-in identity (agent or owner), unaffected by tenant scoping. Used
+ * where "mine" must mean the person clicking, not the account that owns the data.
+ */
+export function identityUserId(req: AuthRequest): number {
+  return req.impersonatedUser?.id || req.userId!;
+}
+
 // ---- Feature 3: share-link sessions ----
 
 export function signShareSession(linkId: number, configVersion: number): string {

@@ -6,6 +6,8 @@ import {
   extractInboxPayload,
   inboxTimestampDate,
   normalizeInboxPhone,
+  parseChatFilter,
+  parseChatStatus,
   secondsToIso,
   toIsoTimestamp,
 } from "./inbox-helpers";
@@ -323,4 +325,27 @@ test("secondsToIso converts WHAPI Unix seconds", () => {
   assert.equal(secondsToIso(0), null);
   assert.equal(secondsToIso(undefined), null);
   assert.equal(secondsToIso("nope"), null);
+});
+
+test("parseChatFilter accepts the four sidebar tabs and defaults to all", () => {
+  assert.equal(parseChatFilter("all"), "all");
+  assert.equal(parseChatFilter("mine"), "mine");
+  assert.equal(parseChatFilter("unassigned"), "unassigned");
+  assert.equal(parseChatFilter("resolved"), "resolved");
+  assert.equal(parseChatFilter(" Resolved "), "resolved");
+  assert.equal(parseChatFilter("MINE"), "mine");
+  assert.equal(parseChatFilter(undefined), "all");
+  assert.equal(parseChatFilter(""), "all");
+  assert.equal(parseChatFilter("bogus"), "all");
+  assert.equal(parseChatFilter(["mine"]), "all");
+  assert.equal(parseChatFilter(42), "all");
+});
+
+test("parseChatStatus treats only resolved as resolved", () => {
+  assert.equal(parseChatStatus("resolved"), "resolved");
+  assert.equal(parseChatStatus("RESOLVED"), "resolved");
+  assert.equal(parseChatStatus(" open "), "open");
+  assert.equal(parseChatStatus(null), "open");
+  assert.equal(parseChatStatus(undefined), "open");
+  assert.equal(parseChatStatus("weird"), "open");
 });

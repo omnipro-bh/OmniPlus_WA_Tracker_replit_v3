@@ -646,6 +646,16 @@ export const chatContacts = pgTable("chat_contacts", {
   // CRM notes and tags for the contact (Phase 2 contact profile panel).
   notes: text("notes"),
   tags: jsonb("tags"),
+  // WhatsApp public profile (Stage 2). Avatar comes free from GET /chats;
+  // About needs GET /contacts/{id}/profile and is refreshed lazily (24h TTL).
+  profilePicUrl: text("profile_pic_url"),
+  about: text("about"),
+  profileFetchedAt: timestamp("profile_fetched_at"),
+  // Assignment (Stage 2). null = unassigned; deleting a user frees their chats.
+  assignedTo: integer("assigned_to").references(() => users.id, { onDelete: "set null" }),
+  assignedAt: timestamp("assigned_at"),
+  // "open" | "resolved" (Stage 2).
+  status: text("status").notNull().default("open"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => ({
@@ -654,10 +664,21 @@ export const chatContacts = pgTable("chat_contacts", {
     table.contactPhone
   ),
   userIdx: index("chat_contacts_user_idx").on(table.userId),
+  assignedIdx: index("chat_contacts_assigned_idx").on(table.userId, table.assignedTo),
+  statusIdx: index("chat_contacts_status_idx").on(table.userId, table.status),
 }));
 
 export const chatContactsRelations = relations(chatContacts, ({ one }) => ({
-  user: one(users, { fields: [chatContacts.userId], references: [users.id] }),
+  user: one(users, {
+    fields: [chatContacts.userId],
+    references: [users.id],
+    relationName: "chatContactUser",
+  }),
+  assignee: one(users, {
+    fields: [chatContacts.assignedTo],
+    references: [users.id],
+    relationName: "chatContactAssignee",
+  }),
   channel: one(channels, { fields: [chatContacts.channelId], references: [channels.id] }),
 }));
 

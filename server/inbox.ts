@@ -3,20 +3,33 @@ import { Readable } from "node:stream";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { db } from "./db";
-import { chatContacts, chatMessages, channels } from "@shared/schema";
+import { chatContacts, chatMessages, channels, users } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
 import { fetchWhapiMedia } from "./whapi";
-import { effectiveUserId, requireAuth, type AuthRequest } from "./auth";
+import {
+  effectiveUserId,
+  identityUserId,
+  requireAuth,
+  type AuthRequest,
+} from "./auth";
 import { isSubscriptionExempt } from "./demo-account";
-import { buildChatMessageRow, syncChannelHistory, syncChatHistory } from "./inbox-sync";
+import {
+  buildChatMessageRow,
+  refreshContactProfile,
+  syncChannelHistory,
+  syncChatHistory,
+} from "./inbox-sync";
 import { UPLOADS_ROOT, UPLOADS_URL_PREFIX } from "./uploads";
 import {
   normalizeInboxPhone,
+  parseChatFilter,
+  parseChatStatus,
   toIsoTimestamp,
+  type ChatFilter,
   type InboxConversation,
   type WhapiInboxMessage,
 } from "./inbox-helpers";
@@ -216,19 +229,90 @@ export async function processWhapiInboxPayload(
   return { stored, statuses: statusUpdates };
 }
 
+/** Sidebar counters for the four filter tabs (same join as the list). */
+export interface InboxChatCounts {
+  all: number;
+  mine: number;
+  unassigned: number;
+  resolved: number;
+}
+
+/**
+ * Count each filter tab. Kept as its own light query: the list query computes
+ * the per-row unread count, which the counters do not need.
+ */
+async function loadChatCounts(
+  userId: number,
+  channelId: number | null,
+  identityId: number
+): Promise<InboxChatCounts> {
+  const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
+  const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
+
+  const result = await db.execute(sql`
+    WITH last AS (
+      SELECT DISTINCT ON (m.channel_id, m.contact_phone)
+        m.channel_id,
+        m.contact_phone
+      FROM chat_messages m
+      WHERE m.user_id = ${userId} ${messageFilter}
+      ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
+    ),
+    contacts AS (
+      SELECT ct.channel_id, ct.contact_phone, ct.status, ct.assigned_to
+      FROM chat_contacts ct
+      WHERE ct.user_id = ${userId} ${contactFilter}
+    )
+    SELECT
+      COUNT(*) FILTER (WHERE COALESCE(ct.status, 'open') = 'open')::int AS "all",
+      COUNT(*) FILTER (
+        WHERE COALESCE(ct.status, 'open') = 'open' AND ct.assigned_to = ${identityId}
+      )::int AS "mine",
+      COUNT(*) FILTER (
+        WHERE COALESCE(ct.status, 'open') = 'open' AND ct.assigned_to IS NULL
+      )::int AS "unassigned",
+      COUNT(*) FILTER (WHERE COALESCE(ct.status, 'open') = 'resolved')::int AS "resolved"
+    FROM contacts ct
+    FULL OUTER JOIN last l
+      ON l.channel_id = ct.channel_id
+     AND l.contact_phone = ct.contact_phone
+  `);
+
+  const row = (((result as any).rows ?? []) as Array<Record<string, unknown>>)[0] ?? {};
+  return {
+    all: Number(row.all ?? 0),
+    mine: Number(row.mine ?? 0),
+    unassigned: Number(row.unassigned ?? 0),
+    resolved: Number(row.resolved ?? 0),
+  };
+}
+
 /**
  * Conversation list, read straight from the database.
  *
  * `chat_contacts` supplies the contact list (including chats whose messages we
  * have not synced yet); `chat_messages` supplies the last message and unread
- * count.
+ * count. `filter` narrows by assignment/resolution (Stage 2), and
+ * `identityId` is the signed-in user for the "mine" tab.
  */
 async function loadDbConversations(
   userId: number,
-  channelId: number | null
+  channelId: number | null,
+  filter: ChatFilter,
+  identityId: number
 ): Promise<InboxConversation[]> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
+
+  const statusExpr = sql`COALESCE(ct.status, 'open')`;
+  const filterClause =
+    filter === "resolved"
+      ? sql`${statusExpr} = 'resolved'`
+      : filter === "unassigned"
+        ? sql`${statusExpr} = 'open' AND ct.assigned_to IS NULL`
+        : filter === "mine"
+          ? sql`${statusExpr} = 'open' AND ct.assigned_to = ${identityId}`
+          : sql`${statusExpr} = 'open'`;
 
   const result = await db.execute(sql`
     WITH last AS (
@@ -278,12 +362,20 @@ async function loadDbConversations(
       COALESCE(l.created_at, ct.last_message_at) AS "lastMessageAt",
       COALESCE(l.unread_count, 0) AS "unreadCount",
       ct.notes AS "notes",
-      ct.tags AS "tags"
+      ct.tags AS "tags",
+      ct.profile_pic_url AS "profilePicUrl",
+      ct.about AS "about",
+      ct.assigned_to AS "assignedTo",
+      ct.assigned_at AS "assignedAt",
+      a.name AS "assignedToName",
+      COALESCE(ct.status, 'open') AS "status"
     FROM contacts ct
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
      AND l.contact_phone = ct.contact_phone
     JOIN channels ch ON ch.id = COALESCE(l.channel_id, ct.channel_id)
+    LEFT JOIN users a ON a.id = ct.assigned_to
+    WHERE ${filterClause}
     ORDER BY COALESCE(l.created_at, ct.last_message_at) DESC NULLS LAST
     LIMIT 200
   `);
@@ -300,6 +392,12 @@ async function loadDbConversations(
     unreadCount: Number(row.unreadCount ?? 0),
     notes: (row.notes as string | null) ?? null,
     tags: Array.isArray(row.tags) ? (row.tags as string[]) : null,
+    profilePicUrl: (row.profilePicUrl as string | null) ?? null,
+    about: (row.about as string | null) ?? null,
+    assignedTo: row.assignedTo == null ? null : Number(row.assignedTo),
+    assignedAt: toIsoTimestamp(row.assignedAt),
+    assignedToName: (row.assignedToName as string | null) ?? null,
+    status: parseChatStatus(row.status),
   }));
 }
 
@@ -342,11 +440,51 @@ export function registerInboxRoutes(app: Express) {
     try {
       const userId = effectiveUserId(req);
       const channelId = parseOptionalId(req.query.channelId);
-      const conversations = await loadDbConversations(userId, channelId);
-      res.json({ chats: conversations });
+      const filter = parseChatFilter(req.query.filter);
+      const identityId = identityUserId(req);
+      const [conversations, counts] = await Promise.all([
+        loadDbConversations(userId, channelId, filter, identityId),
+        loadChatCounts(userId, channelId, identityId),
+      ]);
+      res.json({ chats: conversations, filter, counts });
     } catch (error: any) {
       console.error("[Inbox] List chats error:", error);
       res.status(500).json({ error: "Failed to load conversations" });
+    }
+  });
+
+  // Assignee picker: the owner ("Super Agent") plus active agents.
+  app.get("/api/chats/assignees", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = effectiveUserId(req);
+      const rows = await db
+        .select({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          role: users.role,
+        })
+        .from(users)
+        .where(
+          and(
+            eq(users.status, "active"),
+            or(eq(users.id, userId), eq(users.parentUserId, userId))
+          )
+        )
+        .orderBy(sql`CASE WHEN ${users.id} = ${userId} THEN 0 ELSE 1 END`, users.name);
+
+      res.json({
+        assignees: rows.map((row) => ({
+          id: row.id,
+          name: row.name,
+          email: row.email,
+          role: row.role,
+          isOwner: row.id === userId,
+        })),
+      });
+    } catch (error: any) {
+      console.error("[Inbox] List assignees error:", error);
+      res.status(500).json({ error: "Failed to load assignees" });
     }
   });
 
@@ -481,6 +619,220 @@ export function registerInboxRoutes(app: Express) {
     }
   );
 
+  // Shared-inbox assignment (Stage 2): null unassigns, otherwise an active
+  // member of this team (the owner or one of their agents).
+  app.patch(
+    "/api/chats/:contactPhone/assign",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.body?.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+
+        const raw = req.body?.assignedTo;
+        let assignedTo: number | null = null;
+        let assignedToName: string | null = null;
+        if (raw !== null && raw !== undefined && raw !== "") {
+          assignedTo = parseOptionalId(raw);
+          if (!assignedTo) {
+            return res.status(400).json({ error: "Invalid assignee" });
+          }
+          const [assignee] = await db
+            .select({ id: users.id, name: users.name })
+            .from(users)
+            .where(
+              and(
+                eq(users.id, assignedTo),
+                eq(users.status, "active"),
+                or(eq(users.id, userId), eq(users.parentUserId, userId))
+              )
+            )
+            .limit(1);
+          if (!assignee) {
+            return res
+              .status(400)
+              .json({ error: "Assignee is not an active member of this team" });
+          }
+          assignedToName = assignee.name;
+        }
+
+        const now = new Date();
+        const contactValues = {
+          userId,
+          channelId: channel.id,
+          provider: "whapi" as const,
+          contactPhone: phone,
+          contactName: null,
+          assignedTo,
+          assignedAt: assignedTo ? now : null,
+          lastSyncedAt: now,
+          updatedAt: now,
+        };
+
+        await db
+          .insert(chatContacts)
+          .values(contactValues)
+          .onConflictDoUpdate({
+            target: [chatContacts.channelId, chatContacts.contactPhone],
+            set: { assignedTo, assignedAt: contactValues.assignedAt, updatedAt: now },
+          });
+
+        res.json({
+          success: true,
+          contactPhone: phone,
+          assignedTo,
+          assignedToName,
+          assignedAt: assignedTo ? now.toISOString() : null,
+        });
+      } catch (error: any) {
+        console.error("[Inbox] Assign error:", error);
+        res.status(500).json({ error: "Failed to update assignment" });
+      }
+    }
+  );
+
+  // Resolve / reopen (Stage 2). Resolving also marks inbound messages read and
+  // keeps the assignment, so the chat still shows who handled it.
+  app.patch(
+    "/api/chats/:contactPhone/status",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.body?.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+
+        const rawStatus = String(req.body?.status ?? "").trim().toLowerCase();
+        if (rawStatus !== "open" && rawStatus !== "resolved") {
+          return res.status(400).json({ error: 'status must be "open" or "resolved"' });
+        }
+        const status = rawStatus as "open" | "resolved";
+
+        const now = new Date();
+        await db
+          .insert(chatContacts)
+          .values({
+            userId,
+            channelId: channel.id,
+            provider: "whapi" as const,
+            contactPhone: phone,
+            contactName: null,
+            status,
+            lastSyncedAt: now,
+            updatedAt: now,
+          })
+          .onConflictDoUpdate({
+            target: [chatContacts.channelId, chatContacts.contactPhone],
+            set: { status, updatedAt: now },
+          });
+
+        if (status === "resolved") {
+          await db
+            .update(chatMessages)
+            .set({ readAt: now, updatedAt: now })
+            .where(
+              and(
+                eq(chatMessages.channelId, channel.id),
+                eq(chatMessages.contactPhone, phone),
+                eq(chatMessages.direction, "in"),
+                isNull(chatMessages.readAt)
+              )
+            );
+        }
+
+        res.json({ success: true, contactPhone: phone, status });
+      } catch (error: any) {
+        console.error("[Inbox] Status error:", error);
+        res.status(500).json({ error: "Failed to update conversation status" });
+      }
+    }
+  );
+
+  // Manual profile refresh (avatar + About). Fail-soft: WHAPI can answer 402
+  // when the trial quota is exhausted, and the UI then keeps the cached data.
+  app.post(
+    "/api/chats/:contactPhone/profile",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.body?.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+        if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+          return res
+            .status(400)
+            .json({ error: "Profiles are only available for WHAPI channels." });
+        }
+
+        const refreshed = await refreshContactProfile(channel, phone, { force: true });
+
+        const [contact] = await db
+          .select({
+            contactName: chatContacts.contactName,
+            profilePicUrl: chatContacts.profilePicUrl,
+            about: chatContacts.about,
+          })
+          .from(chatContacts)
+          .where(
+            and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone))
+          )
+          .limit(1);
+
+        res.json({
+          success: true,
+          refreshed,
+          contactName: contact?.contactName ?? null,
+          profilePicUrl: contact?.profilePicUrl ?? null,
+          about: contact?.about ?? null,
+          message: refreshed
+            ? null
+            : "WhatsApp did not return a profile (quota exhausted or hidden by privacy).",
+        });
+      } catch (error: any) {
+        console.error("[Inbox] Profile refresh error:", error);
+        res.status(502).json({ error: "Failed to refresh the WhatsApp profile" });
+      }
+    }
+  );
+
+
   app.get(
     "/api/chats/:contactPhone/messages",
     requireAuth,
@@ -529,6 +881,28 @@ export function registerInboxRoutes(app: Express) {
           .update(chatMessages)
           .set({ readAt: new Date(), updatedAt: new Date() })
           .where(and(...readConditions));
+
+        // Opening a chat is a good moment to top up its avatar/About (24h TTL
+        // is enforced inside). Fire-and-forget so a slow or 402-limited WHAPI
+        // never delays the message list.
+        if (channelId) {
+          const refreshChannelId = channelId;
+          void (async () => {
+            try {
+              const channel = await storage.getChannel(refreshChannelId);
+              if (
+                channel &&
+                channel.userId === userId &&
+                channel.provider === "whapi" &&
+                channel.whapiChannelToken
+              ) {
+                await refreshContactProfile(channel, phone);
+              }
+            } catch {
+              // Decorative metadata only.
+            }
+          })();
+        }
 
         res.json({ messages, hasMore });
       } catch (error: any) {

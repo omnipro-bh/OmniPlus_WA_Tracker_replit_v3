@@ -548,6 +548,40 @@ export interface InboxConversation {
   unreadCount: number;
   notes: string | null;
   tags: string[] | null;
+  // Stage 2 (CRM basics): WhatsApp avatar/about + shared-inbox assignment and status.
+  profilePicUrl: string | null;
+  about: string | null;
+  assignedTo: number | null;
+  assignedAt: string | null;
+  assignedToName: string | null;
+  status: ChatStatus;
+}
+
+/** Resolved state of a conversation (Stage 2). */
+export type ChatStatus = "open" | "resolved";
+
+/**
+ * Sidebar filter (Stage 2):
+ * - all:        every open conversation (resolved chats live in their own tab)
+ * - mine:       open conversations assigned to the signed-in user
+ * - unassigned: open conversations with no assignee
+ * - resolved:   conversations whose status is resolved
+ */
+export type ChatFilter = "all" | "mine" | "unassigned" | "resolved";
+
+export const CHAT_FILTERS: readonly ChatFilter[] = ["all", "mine", "unassigned", "resolved"];
+
+/** Normalise the `?filter=` query string; unknown/missing values fall back to "all". */
+export function parseChatFilter(value: unknown): ChatFilter {
+  const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+  return (CHAT_FILTERS as readonly string[]).includes(raw) ? (raw as ChatFilter) : "all";
+}
+
+/** Normalise a stored status value; anything but "resolved" is "open". */
+export function parseChatStatus(value: unknown): ChatStatus {
+  return typeof value === "string" && value.trim().toLowerCase() === "resolved"
+    ? "resolved"
+    : "open";
 }
 
 // The conversation list is built in SQL (see loadDbConversations in

@@ -52,6 +52,44 @@ export async function listWhapiChats(channelToken: string, count: number = 100):
   return Array.isArray(data?.chats) ? data.chats : [];
 }
 
+/** Public WhatsApp profile fields we keep locally (Stage 2 CRM basics). */
+export interface WhapiContactProfile {
+  name: string | null;
+  about: string | null;
+  profilePicUrl: string | null;
+}
+
+function profileText(value: unknown): string | null {
+  const text = typeof value === "string" ? value.trim() : "";
+  return text ? text : null;
+}
+
+/**
+ * Fetch a contact's public profile (`GET /contacts/{id}/profile`).
+ *
+ * This endpoint is metered and can answer 402 when the WHAPI trial quota is
+ * exhausted, 404 for unknown contacts, or 429 while rate limited. The inbox
+ * treats the profile as decoration, so every failure degrades to `null` — a
+ * chat list must never fail because an avatar could not be fetched.
+ */
+export async function getWhapiContactProfile(
+  channelToken: string,
+  contactId: string
+): Promise<WhapiContactProfile | null> {
+  const encoded = encodeURIComponent(contactId).replace(/%40/g, "@");
+  try {
+    const data = await readWhapiJson(`/contacts/${encoded}/profile`, channelToken);
+    if (!data || typeof data !== "object") return null;
+    return {
+      name: profileText(data.push_name) || profileText(data.name) || profileText(data.verified_name),
+      about: profileText(data.about),
+      profilePicUrl: profileText(data.icon_full) || profileText(data.icon),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /** Message history for one chat, newest first (WHAPI default ordering). */
 export async function listWhapiChatMessages(
   channelToken: string,

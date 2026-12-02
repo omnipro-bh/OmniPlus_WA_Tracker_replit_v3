@@ -1,8 +1,8 @@
-import { and, desc, eq, isNotNull, max, sql } from "drizzle-orm";
+import { and, desc, eq, isNotNull, isNull, lt, max, or, sql } from "drizzle-orm";
 import { db } from "./db";
 import { channels, chatContacts, chatMessages } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
-import { listWhapiChatMessages, listWhapiChats } from "./whapi";
+import { getWhapiContactProfile, listWhapiChatMessages, listWhapiChats } from "./whapi";
 import {
   extractInboxContent,
   extractInboxPayload,
@@ -38,6 +38,11 @@ const FIRST_SYNC_LOOKBACK_SECONDS = 30 * 24 * 60 * 60;
 const SYNC_OVERLAP_SECONDS = 60;
 // Hard safety cap: never walk more than this many pages (10k messages) per chat.
 const MAX_HISTORY_PAGES = 100;
+// About/avatar refresh: `GET /contacts/{id}/profile` is metered (402 on the
+// trial plan), so cache the result — and the failed attempt — for a day.
+const PROFILE_TTL_MS = 24 * 60 * 60 * 1000;
+// Stale profiles refreshed per sync run (one request each).
+const PROFILES_PER_RUN = 5;
 
 export interface InboxSyncResult {
   channelId: number;
@@ -88,6 +93,14 @@ export function buildChatMessageRow(
   };
 }
 
+/** WHAPI `GET /chats` carries the avatar for free; prefer the full-size URL. */
+export function whapiChatAvatar(chat: any): string | null {
+  const full = typeof chat?.chat_pic_full === "string" ? chat.chat_pic_full.trim() : "";
+  if (full) return full;
+  const small = typeof chat?.chat_pic === "string" ? chat.chat_pic.trim() : "";
+  return small || null;
+}
+
 /** Upsert the channel's chat list into `chat_contacts`. */
 async function syncChannelChats(channel: Channel): Promise<number> {
   const token = channel.whapiChannelToken;
@@ -106,6 +119,7 @@ async function syncChannelChats(channel: Channel): Promise<number> {
         provider: "whapi" as const,
         contactPhone: phone,
         contactName: typeof chat?.name === "string" && chat.name.trim() ? chat.name.trim() : null,
+        profilePicUrl: whapiChatAvatar(chat),
         lastMessageAt: secondsToIso(chat?.last_message?.timestamp ?? chat?.timestamp),
         lastSyncedAt: now,
         updatedAt: now,
@@ -123,6 +137,8 @@ async function syncChannelChats(channel: Channel): Promise<number> {
       set: {
         // Never wipe a name we learned earlier with an empty one.
         contactName: sql`COALESCE(excluded.contact_name, ${chatContacts.contactName})`,
+        // Same rule for the avatar, which only arrives when the chat list does.
+        profilePicUrl: sql`COALESCE(excluded.profile_pic_url, ${chatContacts.profilePicUrl})`,
         // GREATEST returns NULL if either side is NULL, so COALESCE each side to
         // the other first — keeps the newest non-NULL timestamp in every case.
         lastMessageAt: sql`GREATEST(COALESCE(${chatContacts.lastMessageAt}, excluded.last_message_at), COALESCE(excluded.last_message_at, ${chatContacts.lastMessageAt}))`,
@@ -132,6 +148,58 @@ async function syncChannelChats(channel: Channel): Promise<number> {
     });
 
   return rows.length;
+}
+
+/**
+ * Refresh one contact's public WhatsApp profile (avatar + About), obeying the
+ * 24h TTL unless `force` is passed (the profile panel's refresh button).
+ *
+ * A failed lookup still stamps `profile_fetched_at`: WHAPI answers 402 when the
+ * trial quota is exhausted, and retrying on every sync would burn whatever is
+ * left. Returns true only when the gateway actually returned a profile.
+ */
+export async function refreshContactProfile(
+  channel: Channel,
+  phone: string,
+  options: { force?: boolean } = {}
+): Promise<boolean> {
+  const token = channel.whapiChannelToken;
+  if (!token) return false;
+
+  const [contact] = await db
+    .select({
+      profileFetchedAt: chatContacts.profileFetchedAt,
+      about: chatContacts.about,
+      profilePicUrl: chatContacts.profilePicUrl,
+    })
+    .from(chatContacts)
+    .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)))
+    .limit(1);
+
+  if (!contact) return false;
+  if (
+    !options.force &&
+    contact.profileFetchedAt &&
+    Date.now() - new Date(contact.profileFetchedAt).getTime() < PROFILE_TTL_MS
+  ) {
+    return false;
+  }
+
+  const profile = await getWhapiContactProfile(token, `${phone}@s.whatsapp.net`);
+  const now = new Date();
+
+  await db
+    .update(chatContacts)
+    .set({
+      profileFetchedAt: now,
+      about: profile?.about ?? contact.about ?? null,
+      profilePicUrl: profile?.profilePicUrl ?? contact.profilePicUrl ?? null,
+      contactName: sql`COALESCE(${chatContacts.contactName}, ${profile?.name ?? null})`,
+      updatedAt: now,
+    })
+    .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
+
+  return profile != null;
 }
 
 /**
@@ -327,6 +395,36 @@ export async function syncChannelHistory(
       result.errors += 1;
       console.warn(
         `[InboxSync] History failed for ${contact.contactPhone} (channel ${channel.id}):`,
+        error?.message || error
+      );
+    }
+  }
+
+  // Lazily top up About/avatar for a few stale contacts (24h TTL). Failures are
+  // expected while the WHAPI trial quota is exhausted and are not errors.
+  const staleSince = new Date(Date.now() - PROFILE_TTL_MS);
+  const staleContacts = await db
+    .select({ contactPhone: chatContacts.contactPhone })
+    .from(chatContacts)
+    .where(
+      and(
+        eq(chatContacts.channelId, channel.id),
+        or(
+          isNull(chatContacts.profileFetchedAt),
+          lt(chatContacts.profileFetchedAt, staleSince)
+        )
+      )
+    )
+    .orderBy(desc(sql`COALESCE(${chatContacts.lastMessageAt}, ${chatContacts.createdAt})`))
+    .limit(PROFILES_PER_RUN);
+
+  for (const contact of staleContacts) {
+    try {
+      await refreshContactProfile(channel, contact.contactPhone);
+    } catch (error: any) {
+      result.errors += 1;
+      console.warn(
+        `[InboxSync] Profile failed for ${contact.contactPhone} (channel ${channel.id}):`,
         error?.message || error
       );
     }
