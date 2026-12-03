@@ -795,11 +795,45 @@ export default function Inbox() {
       );
       return (await res.json()) as { success: boolean; labels: Label[] };
     },
+    // Optimistically reflect the new label set on every cached chat list so the
+    // chip toggles instantly instead of waiting for the server + refetch.
+    onMutate: async (labelIds) => {
+      await queryClient.cancelQueries({ queryKey: ["/api/chats"] });
+      const snapshot = queryClient.getQueriesData({ queryKey: ["/api/chats"] });
+      const nextLabels: Label[] = [];
+      for (const id of labelIds) {
+        const label = allLabels.find((item) => item.id === id);
+        if (label) nextLabels.push(label);
+      }
+
+      queryClient.setQueriesData(
+        { queryKey: ["/api/chats"] },
+        (old) => {
+          if (!old) return old;
+          const data = old as { chats: Conversation[] };
+          return {
+            ...data,
+            chats: (data.chats ?? []).map((conversation) =>
+              conversation.contactPhone === selectedPhone
+                ? { ...conversation, labels: nextLabels }
+                : conversation
+            ),
+          };
+        }
+      );
+
+      return { snapshot };
+    },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
       queryClient.invalidateQueries({ queryKey: ["/api/labels"] });
     },
-    onError: (error: any) => {
+    onError: (error: any, _labelIds, context) => {
+      if (context?.snapshot) {
+        for (const [key, data] of context.snapshot) {
+          queryClient.setQueryData(key, data);
+        }
+      }
       toast({
         title: "Failed to update labels",
         description: error?.error || error?.message || "Please try again.",

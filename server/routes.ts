@@ -10925,17 +10925,19 @@ export function registerRoutes(app: Express) {
         return res.status(400).json({ error: "Cannot delete admin users" });
       }
 
-      // Soft-delete: suspend the account instead of hard-deleting. A hard delete
-      // would have to cascade through messages, channels, subscriptions, chat
-      // history and audit logs — any FK that is not ON DELETE CASCADE (or that
-      // the Drizzle push did not apply) makes the delete fail and the user
-      // silently "reappear" on the next refresh. Suspending is reversible and
-      // immediately locks the account out.
-      const updated = await storage.updateUser(userId, { status: "suspended" });
+      // Hard delete. All child rows cascade (or set null) via their FKs, except
+      // two we resolve explicitly first so nothing is left pointing at the row:
+      //   1. sub-agents' parent_user_id has no FK — orphan them to top-level.
+      //   2. chat_contacts.assigned_to is SET NULL, but clearing it explicitly
+      //      keeps the intent obvious and avoids relying on the FK alone.
+      await db.update(users).set({ parentUserId: null }).where(eq(users.parentUserId, userId));
+      await db
+        .update(schema.chatContacts)
+        .set({ assignedTo: null })
+        .where(eq(schema.chatContacts.assignedTo, userId));
 
       await storage.createAuditLog({
         actorUserId: req.userId!,
-        targetUserId: userId,
         targetType: "user",
         targetId: userId,
         action: "DELETE_USER",
@@ -10943,17 +10945,17 @@ export function registerRoutes(app: Express) {
           email: user.email,
           name: user.name,
           adminId: req.userId,
-          softDelete: true,
         },
       });
 
-      console.log(`[Admin] Suspended (soft-deleted) user ${userId} (${user.email})`);
+      await storage.deleteUser(userId);
+      console.log(`[Admin] Deleted user ${userId} (${user.email})`);
 
-      res.json({ success: true, message: "User suspended", user: updated });
+      res.json({ success: true, message: "User deleted" });
     } catch (error: any) {
       console.error("[Admin] Delete user error:", error);
       res.status(500).json({
-        error: "Failed to suspend user",
+        error: "Failed to delete user",
         message: error.message,
       });
     }
