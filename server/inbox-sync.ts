@@ -310,6 +310,15 @@ function isValidLid(value: unknown): value is string {
   return typeof value === "string" && /^[0-9]+@lid$/.test(value.trim());
 }
 
+/** How many messages we already store for one conversation. */
+async function storedMessageCount(channelId: number, phone: string): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(chatMessages)
+    .where(and(eq(chatMessages.channelId, channelId), eq(chatMessages.contactPhone, phone)));
+  return row?.count ?? 0;
+}
+
 /**
  * Resolve and persist one contact's LID.
  *
@@ -409,9 +418,11 @@ async function syncChatMessages(
     if (knownLid) {
       // A migrated chat can keep some history under each id; walk both.
       inserted += await walk(knownLid.trim());
-    } else if (inserted === 0) {
-      // Nothing under the phone JID: it may be a LID-migrated chat. Resolve
-      // the LID (fail-soft) and retry under `<lid>@lid`.
+    } else if (inserted === 0 && (await storedMessageCount(channel.id, phone)) === 0) {
+      // Nothing under the phone JID and nothing stored yet: it may be a
+      // LID-migrated chat. Resolve the LID (fail-soft) and retry under
+      // `<lid>@lid`. A chat that already has history is complete, so it is not
+      // worth a LID lookup (and group ids do not have one).
       const resolved = await resolveContactLid(channel, phone, null);
       lidOk = resolved.ok;
       if (!resolved.ok) {
@@ -436,16 +447,7 @@ async function syncChatMessages(
 
     // Nothing new this walk. If the chat already has stored history it is
     // healthy — a re-sync of a complete chat inserts zero rows.
-    const [stored] = await db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(chatMessages)
-      .where(
-        and(
-          eq(chatMessages.channelId, channel.id),
-          eq(chatMessages.contactPhone, phone)
-        )
-      );
-    if ((stored?.count ?? 0) > 0) {
+    if ((await storedMessageCount(channel.id, phone)) > 0) {
       return { messages: 0, status: "synced", reason: null };
     }
 
@@ -775,15 +777,24 @@ export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJ
     .select({
       contactPhone: chatContacts.contactPhone,
       contactName: chatContacts.contactName,
-      hasMessages: sql<boolean>`EXISTS (
-        SELECT 1 FROM ${chatMessages}
-        WHERE ${chatMessages.channelId} = ${chatContacts.channelId}
-          AND ${chatMessages.contactPhone} = ${chatContacts.contactPhone}
-      )`,
     })
     .from(chatContacts)
     .where(eq(chatContacts.channelId, channel.id))
     .orderBy(desc(sql`COALESCE(${chatContacts.lastMessageAt}, ${chatContacts.createdAt})`));
+
+  // Which chats already have stored history. A grouped query is clearer (and
+  // safer) than a correlated EXISTS inside a Drizzle `sql` fragment.
+  const messageCounts = await db
+    .select({
+      contactPhone: chatMessages.contactPhone,
+      count: sql<number>`count(*)::int`,
+    })
+    .from(chatMessages)
+    .where(eq(chatMessages.channelId, channel.id))
+    .groupBy(chatMessages.contactPhone);
+  const chatsWithMessages = new Set(
+    messageCounts.filter((row) => (row.count ?? 0) > 0).map((row) => row.contactPhone)
+  );
 
   const job: InboxSyncJob = {
     id: randomUUID(),
@@ -806,13 +817,19 @@ export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJ
     error: null,
   };
 
+  const syncContacts: FullSyncContact[] = contacts.map((contact) => ({
+    contactPhone: contact.contactPhone,
+    contactName: contact.contactName,
+    hasMessages: chatsWithMessages.has(contact.contactPhone),
+  }));
+
   syncJobs.set(job.id, job);
   channelSyncJobs.set(channel.id, job.id);
   console.log(
     `[InboxSync] Full sync started for channel ${channel.id} (${channel.label}): ${job.total} chats`
   );
 
-  void runFullChannelSync(job, channel, contacts).catch((error: any) => {
+  void runFullChannelSync(job, channel, syncContacts).catch((error: any) => {
     console.warn(`[InboxSync] Full sync job crashed:`, error?.message || error);
   });
 
