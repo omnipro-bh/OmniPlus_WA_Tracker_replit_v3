@@ -1114,7 +1114,7 @@ export function registerInboxRoutes(app: Express) {
 
         res.json({ success: true, message: saved });
       } catch (error: any) {
-        const providerMessage = error?.message ? String(error.message) : "Failed to send message";
+        const providerMessage = neutralSyncError(error?.message) || "Failed to send message";
         console.error("[Inbox] Send error:", providerMessage, error?.data);
         const status =
           error?.status && error.status >= 400 && error.status < 500 ? 400 : 502;

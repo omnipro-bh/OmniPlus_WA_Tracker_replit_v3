@@ -318,9 +318,15 @@ export default function Inbox() {
   );
 
   useEffect(() => {
-    if (selectedChannelId === null && whapiChannels.length > 0) {
-      setSelectedChannelId(whapiChannels[0].id);
-    }
+    if (selectedChannelId !== null || whapiChannels.length === 0) return;
+    // Default to a channel that is actually connected, so agents (and owners)
+    // land on a channel they can reply from — even when a PENDING/expired
+    // channel happens to sort first. Fall back to the first channel if none is
+    // authorized yet (read-only view).
+    const active = whapiChannels.find(
+      (channel) => channel.authStatus === "AUTHORIZED" && channel.status === "ACTIVE"
+    );
+    setSelectedChannelId((active ?? whapiChannels[0]).id);
   }, [whapiChannels, selectedChannelId]);
 
   const { data: chatsData, isLoading: chatsLoading } = useQuery<{
@@ -1002,11 +1008,16 @@ export default function Inbox() {
                 <SelectValue placeholder="Select a channel" />
               </SelectTrigger>
               <SelectContent>
-                {whapiChannels.map((channel) => (
-                  <SelectItem key={channel.id} value={String(channel.id)}>
-                    {channel.label}
-                  </SelectItem>
-                ))}
+                {whapiChannels.map((channel) => {
+                  const connected =
+                    channel.authStatus === "AUTHORIZED" && channel.status === "ACTIVE";
+                  return (
+                    <SelectItem key={channel.id} value={String(channel.id)}>
+                      {channel.label}
+                      {connected ? "" : " (not connected)"}
+                    </SelectItem>
+                  );
+                })}
               </SelectContent>
             </Select>
           )}
