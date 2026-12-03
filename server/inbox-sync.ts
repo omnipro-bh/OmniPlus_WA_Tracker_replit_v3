@@ -4,6 +4,7 @@ import { db } from "./db";
 import { channels, chatContacts, chatMessages } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
 import {
+  getWhapiChannelSettings,
   getWhapiContactLid,
   getWhapiContactProfile,
   listWhapiChatMessages,
@@ -687,10 +688,15 @@ export interface InboxSyncJob {
   emptyChats: number;
   /**
    * Empty chats that still show recent activity — the provider has no cached
-   * history for them, which usually means full-history caching is off. The UI
-   * uses this to suggest enabling it.
+   * history for them. The UI uses this to explain why, without suggesting a
+   * reconnect when full history is already enabled.
    */
   missingHistory: number;
+  /**
+   * Provider-side `full_history` setting at the time the job started.
+   * `null` means the gateway did not answer.
+   */
+  fullHistory: boolean | null;
   errors: number;
   currentPhone: string | null;
   failures: InboxSyncFailure[];
@@ -878,6 +884,12 @@ export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJ
         }
       : null;
 
+  // Whether the provider is already caching full history. The UI uses this to
+  // avoid telling the user to reconnect when they just did.
+  const settings = await getWhapiChannelSettings(channel.whapiChannelToken!);
+  const fullHistory =
+    typeof settings?.full_history === "boolean" ? settings.full_history : null;
+
   const job: InboxSyncJob = {
     id: randomUUID(),
     userId: channel.userId,
@@ -890,6 +902,7 @@ export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJ
     chatsWithHistory: 0,
     emptyChats: 0,
     missingHistory: 0,
+    fullHistory,
     errors: chatListFailure ? 1 : 0,
     currentPhone: null,
     failures: chatListFailure ? [chatListFailure] : [],

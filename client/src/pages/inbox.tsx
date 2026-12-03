@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, isToday, isYesterday } from "date-fns";
 import {
@@ -68,6 +68,7 @@ type SyncJob = {
   chatsWithHistory: number;
   emptyChats: number;
   missingHistory: number;
+  fullHistory: boolean | null;
   errors: number;
   currentPhone: string | null;
   failures: Array<{ phone: string; name: string | null; reason: string }>;
@@ -214,7 +215,14 @@ function mediaSource(message: InboxMessage): string | null {
   return null;
 }
 
-function MediaAttachment({ message }: { message: InboxMessage }) {
+function MediaAttachment({
+  message,
+  onMediaLoad,
+}: {
+  message: InboxMessage;
+  /** Called once the image/video has laid out, so the list can re-stick to the bottom. */
+  onMediaLoad?: () => void;
+}) {
   const src = mediaSource(message);
   if (!src) return null;
 
@@ -226,13 +234,21 @@ function MediaAttachment({ message }: { message: InboxMessage }) {
         src={src}
         alt={message.caption || "Attachment"}
         loading="lazy"
+        onLoad={onMediaLoad}
         className="mb-1 max-h-64 w-auto max-w-full rounded"
       />
     );
   }
 
   if (kind === "video") {
-    return <video src={src} controls className="mb-1 max-h-64 w-auto max-w-full rounded" />;
+    return (
+      <video
+        src={src}
+        controls
+        onLoadedData={onMediaLoad}
+        className="mb-1 max-h-64 w-auto max-w-full rounded"
+      />
+    );
   }
 
   if (kind === "audio" || kind === "voice") {
@@ -285,6 +301,12 @@ export default function Inbox() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
+  // True while the user is (or should stay) at the newest message. Cleared when
+  // they scroll up, so late-loading images do not yank them back down.
+  const stickToBottomRef = useRef(true);
+  // Guards delayed scroll attempts from a previous chat/message list.
+  const scrollTokenRef = useRef(0);
 
   const { data: channels = [] } = useQuery<InboxChannel[]>({
     queryKey: ["/api/channels"],
@@ -403,9 +425,51 @@ export default function Inbox() {
     setMessageLimit(100);
   }, [selectedPhone]);
 
+  // Scroll the message pane itself rather than relying on scrollIntoView: the
+  // pane is the scroll container, and images/rich blocks grow it after the
+  // first paint. Setting scrollTop after a frame (and again after a short
+  // delay) guarantees we land on the newest message, not mid-conversation.
+  const scrollMessagesToBottom = useCallback(() => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    container.scrollTop = container.scrollHeight;
+    bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
+  }, []);
+
+  const handleMediaLoad = useCallback(() => {
+    if (stickToBottomRef.current) scrollMessagesToBottom();
+  }, [scrollMessagesToBottom]);
+
+  const handleMessagesScroll = useCallback(() => {
+    const container = messagesContainerRef.current;
+    if (!container) return;
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    stickToBottomRef.current = distanceFromBottom < 80;
+  }, []);
+
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [selectedPhone, messages.length]);
+    // Opening a chat or receiving a message always returns to the newest one.
+    stickToBottomRef.current = true;
+    const token = ++scrollTokenRef.current;
+    const apply = () => {
+      if (scrollTokenRef.current === token) scrollMessagesToBottom();
+    };
+
+    // Paint first, then scroll. The extra passes catch late layout from images,
+    // video controls and rich/interactive message blocks.
+    const frame = requestAnimationFrame(apply);
+    const timers = [
+      window.setTimeout(apply, 50),
+      window.setTimeout(apply, 200),
+      window.setTimeout(apply, 500),
+    ];
+
+    return () => {
+      cancelAnimationFrame(frame);
+      timers.forEach((timer) => window.clearTimeout(timer));
+    };
+  }, [selectedPhone, messages.length, scrollMessagesToBottom]);
 
   type SendPayload = {
     phone: string;
@@ -562,15 +626,19 @@ export default function Inbox() {
       }
 
       // Some chats have activity but no cached history. That is a channel-wide
-      // setting, not a per-chat problem, so explain the fix instead of listing
-      // them as failures.
+      // setting, not a per-chat problem, so explain it instead of listing them
+      // as failures. If full history is already on, do not ask for another
+      // reconnect — the messages simply were not cached before it was enabled.
       if (job.missingHistory > 0) {
+        const chats = `${job.missingHistory} chat${job.missingHistory === 1 ? "" : "s"}`;
         toast({
-          title: "Older messages are unavailable",
+          title: "Some older messages are unavailable",
           description:
-            `${job.missingHistory} chat${job.missingHistory === 1 ? "" : "s"} ` +
-            `show recent activity but no cached history. Enable full history for ` +
-            `this channel and reconnect it to load older messages.`,
+            job.fullHistory === true
+              ? `Some older messages are not available from the provider for ${chats} ` +
+                `(they were not cached before full history was enabled).`
+              : `${chats} show recent activity but no cached history. Enable full ` +
+                `history for this channel and reconnect it to load older messages.`,
           duration: 10000,
         });
       }
@@ -1329,7 +1397,11 @@ export default function Inbox() {
               </div>
             )}
 
-            <div className="flex-1 overflow-y-auto bg-muted/20 p-4">
+            <div
+              ref={messagesContainerRef}
+              onScroll={handleMessagesScroll}
+              className="flex-1 overflow-y-auto bg-muted/20 p-4"
+            >
               {messagesLoading ? (
                 <p className="text-sm text-muted-foreground">Loading messages…</p>
               ) : messages.length === 0 ? (
@@ -1355,7 +1427,7 @@ export default function Inbox() {
                               : "rounded-bl-none border bg-background"
                           )}
                         >
-                          <MediaAttachment message={message} />
+                          <MediaAttachment message={message} onMediaLoad={handleMediaLoad} />
                           {message.payload?.quoted && (
                             <div
                               className={cn(
