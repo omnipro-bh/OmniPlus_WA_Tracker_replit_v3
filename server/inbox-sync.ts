@@ -365,6 +365,16 @@ async function resolveContactLid(
 }
 
 /**
+ * Group chats have no phone number and no LID: their id is a long
+ * `120363…@g.us` value, and their history lives under `@g.us` rather than
+ * `@s.whatsapp.net`. E.164 phone numbers never exceed 15 digits, so anything
+ * longer is a group (or another non-phone chat) and must not get a LID lookup.
+ */
+function isGroupChatId(phone: string): boolean {
+  return phone.length > 15 || /^120363\d{6,}$/.test(phone);
+}
+
+/**
  * Sync one chat.
  *
  * Full backfill (first run for a chat, an empty chat, or the manual "Sync")
@@ -438,13 +448,16 @@ async function syncChatMessages(
       return found;
     };
 
-    // Phone JID first: that is the common case and the cheap one.
-    inserted += await walk(`${phone}@s.whatsapp.net`);
+    // Groups live under `@g.us`; private chats under `@s.whatsapp.net`.
+    const group = isGroupChatId(phone);
+    inserted += await walk(group ? `${phone}@g.us` : `${phone}@s.whatsapp.net`);
 
     const knownLid = isValidLid(contact?.whapiLid) ? contact!.whapiLid : null;
     let lidOk = true;
 
-    if (knownLid) {
+    if (group) {
+      // Groups have no LID; the `@g.us` walk above is the complete history.
+    } else if (knownLid) {
       // A migrated chat can keep some history under each id; walk both.
       inserted += await walk(knownLid.trim());
     } else {
@@ -516,7 +529,9 @@ async function syncChatMessages(
       : nowSeconds - FIRST_SYNC_LOOKBACK_SECONDS;
 
   let inserted = 0;
-  const chatIds = inboxMessageChatIds(phone, contact?.whapiLid);
+  const chatIds = isGroupChatId(phone)
+    ? [`${phone}@g.us`]
+    : inboxMessageChatIds(phone, contact?.whapiLid);
   for (const chatId of chatIds) {
     for (
       let offset = 0;
@@ -850,6 +865,19 @@ export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJ
     messageCounts.filter((row) => (row.count ?? 0) > 0).map((row) => row.contactPhone)
   );
 
+  // A chat-list failure only matters when it leaves nothing to walk. On a
+  // populated channel the stored chat list is still valid, and the provider
+  // occasionally answers a transient "Channel not found" — reporting that as a
+  // failed chat would alarm the user for no reason.
+  const chatListFailure =
+    chatListError && contacts.length === 0
+      ? {
+          phone: "",
+          name: null,
+          reason: `Could not refresh the chat list: ${neutralSyncError(chatListError)}`,
+        }
+      : null;
+
   const job: InboxSyncJob = {
     id: randomUUID(),
     userId: channel.userId,
@@ -862,17 +890,9 @@ export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJ
     chatsWithHistory: 0,
     emptyChats: 0,
     missingHistory: 0,
-    errors: chatListError ? 1 : 0,
+    errors: chatListFailure ? 1 : 0,
     currentPhone: null,
-    failures: chatListError
-      ? [
-          {
-            phone: "",
-            name: null,
-            reason: `Could not refresh the chat list: ${neutralSyncError(chatListError)}`,
-          },
-        ]
-      : [],
+    failures: chatListFailure ? [chatListFailure] : [],
     startedAt: new Date().toISOString(),
     finishedAt: null,
     error: null,
