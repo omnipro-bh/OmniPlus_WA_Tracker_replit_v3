@@ -187,6 +187,13 @@ export interface WhapiContactProfile {
   profilePicUrl: string | null;
 }
 
+/** Result of a `GET /contacts/{id}/profile` lookup. */
+export interface WhapiContactProfileResult {
+  profile: WhapiContactProfile | null;
+  /** HTTP status of a failed request (402 quota, 404 privacy/unknown, 429 rate limit), or null on success/transport error. */
+  status: number | null;
+}
+
 function profileText(value: unknown): string | null {
   const text = typeof value === "string" ? value.trim() : "";
   return text ? text : null;
@@ -196,25 +203,36 @@ function profileText(value: unknown): string | null {
  * Fetch a contact's public profile (`GET /contacts/{id}/profile`).
  *
  * This endpoint is metered and can answer 402 when the WHAPI trial quota is
- * exhausted, 404 for unknown contacts, or 429 while rate limited. The inbox
- * treats the profile as decoration, so every failure degrades to `null` — a
- * chat list must never fail because an avatar could not be fetched.
+ * exhausted, 404 for unknown contacts (or contacts whose profile is hidden by
+ * WhatsApp privacy settings), or 429 while rate limited. The inbox treats the
+ * profile as decoration, so every failure degrades to `null` — a chat list must
+ * never fail because an avatar could not be fetched. The status is surfaced so
+ * callers can distinguish privacy (404) from a real quota/rate problem.
  */
 export async function getWhapiContactProfile(
   channelToken: string,
   contactId: string
-): Promise<WhapiContactProfile | null> {
+): Promise<WhapiContactProfileResult> {
   const encoded = encodeURIComponent(contactId).replace(/%40/g, "@");
   try {
     const data = await readWhapiJson(`/contacts/${encoded}/profile`, channelToken);
-    if (!data || typeof data !== "object") return null;
+    if (!data || typeof data !== "object") return { profile: null, status: null };
     return {
-      name: profileText(data.push_name) || profileText(data.name) || profileText(data.verified_name),
-      about: profileText(data.about),
-      profilePicUrl: profileText(data.icon_full) || profileText(data.icon),
+      profile: {
+        name: profileText(data.push_name) || profileText(data.name) || profileText(data.verified_name),
+        about: profileText(data.about),
+        profilePicUrl: profileText(data.icon_full) || profileText(data.icon),
+      },
+      status: null,
     };
-  } catch {
-    return null;
+  } catch (error: any) {
+    const status = typeof error?.status === "number" ? error.status : null;
+    console.warn(
+      `[Profile] GET /contacts/${contactId}/profile failed (${status ?? "transport error"}): ${
+        error?.message ?? ""
+      }`
+    );
+    return { profile: null, status };
   }
 }
 

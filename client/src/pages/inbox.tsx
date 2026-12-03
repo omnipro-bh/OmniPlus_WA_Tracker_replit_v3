@@ -854,12 +854,14 @@ export default function Inbox() {
     },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      if (!result.refreshed) {
+        // Privacy-hidden (404) or otherwise unavailable profiles are not an
+        // error: the avatar silently falls back to initials. Stay silent.
+        return;
+      }
       toast({
-        title: result.refreshed ? "Profile refreshed" : "Profile unavailable",
-        description:
-          result.message ??
-          (result.refreshed ? "Avatar and About are up to date." : undefined),
-        variant: result.refreshed ? "default" : "destructive",
+        title: "Profile refreshed",
+        description: "Avatar and About are up to date.",
       });
     },
     onError: (error: any) => {

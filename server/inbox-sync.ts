@@ -215,9 +215,9 @@ export async function refreshContactProfile(
   channel: Channel,
   phone: string,
   options: { force?: boolean } = {}
-): Promise<boolean> {
+): Promise<{ refreshed: boolean; status: number | null }> {
   const token = channel.whapiChannelToken;
-  if (!token) return false;
+  if (!token) return { refreshed: false, status: null };
 
   const [contact] = await db
     .select({
@@ -229,16 +229,16 @@ export async function refreshContactProfile(
     .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)))
     .limit(1);
 
-  if (!contact) return false;
+  if (!contact) return { refreshed: false, status: null };
   if (
     !options.force &&
     contact.profileFetchedAt &&
     Date.now() - new Date(contact.profileFetchedAt).getTime() < PROFILE_TTL_MS
   ) {
-    return false;
+    return { refreshed: false, status: null };
   }
 
-  const profile = await getWhapiContactProfile(token, `${phone}@s.whatsapp.net`);
+  const { profile, status } = await getWhapiContactProfile(token, `${phone}@s.whatsapp.net`);
   const now = new Date();
 
   await db
@@ -252,7 +252,7 @@ export async function refreshContactProfile(
     })
     .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
 
-  return profile != null;
+  return { refreshed: profile != null, status: profile != null ? null : status };
 }
 
 /**

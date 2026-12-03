@@ -876,7 +876,7 @@ export function registerInboxRoutes(app: Express) {
             .json({ error: "Profiles are only available for connected channels." });
         }
 
-        const refreshed = await refreshContactProfile(channel, phone, { force: true });
+        const { refreshed, status } = await refreshContactProfile(channel, phone, { force: true });
 
         const [contact] = await db
           .select({
@@ -890,15 +890,17 @@ export function registerInboxRoutes(app: Express) {
           )
           .limit(1);
 
+        // The profile is decorative: a privacy-hidden (404) or otherwise
+        // unavailable profile must never surface as an error — the avatar just
+        // falls back to initials. `message` stays null so the client is silent.
         res.json({
           success: true,
           refreshed,
           contactName: contact?.contactName ?? null,
           profilePicUrl: contact?.profilePicUrl ?? null,
           about: contact?.about ?? null,
-          message: refreshed
-            ? null
-            : "WhatsApp did not return a profile (quota exhausted or hidden by privacy).",
+          message: null,
+          status,
         });
       } catch (error: any) {
         console.error("[Inbox] Profile refresh error:", error);
