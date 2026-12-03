@@ -9988,12 +9988,14 @@ export function registerRoutes(app: Express) {
           }
 
           // Calculate user status - only derive expired/active, respect manual status overrides.
-          // Agents have no channels of their own, so the channel-based "expired"
-          // heuristic would wrongly mark every active agent as expired. Agents
-          // keep their real status (active/suspended/banned).
+          // Agents inherit their owner's plan and have no channels of their own,
+          // so "expired" is meaningless for them: surface them as active (or their
+          // manual suspended/banned state) instead of a misleading "expired".
           const isAgent = user.parentUserId != null;
           let calculatedStatus = user.status;
-          if (!isAgent && (user.status === "active" || user.status === "expired")) {
+          if (isAgent) {
+            if (calculatedStatus === "expired") calculatedStatus = "active";
+          } else if (user.status === "active" || user.status === "expired") {
             // Only override active/expired status based on channels
             const hasActiveChannels = channels.some(c => c.status === "ACTIVE");
             calculatedStatus = hasActiveChannels ? "active" : "expired";
