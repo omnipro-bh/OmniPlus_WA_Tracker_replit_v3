@@ -7,19 +7,23 @@ import {
   Download,
   FileImage,
   FileText,
+  Forward,
   History,
   Loader2,
   MessageSquare,
   Paperclip,
   Phone,
+  Pin,
   Plus,
   RefreshCw,
   RotateCcw,
   Search,
   Send,
   Smile,
+  Star,
   StickyNote,
   Tag,
+  Trash2,
   X,
 } from "lucide-react";
 import { Link } from "wouter";
@@ -28,6 +32,14 @@ import Picker from "@emoji-mart/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -110,6 +122,9 @@ type Conversation = {
   status: ChatStatus;
   contactId: number | null;
   labels: Label[];
+  pinned: boolean;
+  mutedUntil: string | null;
+  ephemeral: string | null;
 };
 
 type Label = {
@@ -138,6 +153,7 @@ type InboxMessage = {
   channelId: number;
   contactPhone: string;
   contactName: string | null;
+  providerMessageId: string | null;
   direction: "in" | "out";
   content: string;
   messageType: string;
@@ -150,6 +166,8 @@ type InboxMessage = {
   payload: InboxPayload | null;
   status: string | null;
   reaction: string | null;
+  starred: boolean;
+  pinned: boolean;
   createdAt: string;
   readAt: string | null;
 };
@@ -164,6 +182,19 @@ type QuickReply = {
 
 const CHATS_POLL_MS = 7000;
 const MESSAGES_POLL_MS = 5000;
+
+/** Quick reactions offered in the message hover menu. */
+const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+type MessageAction = "react" | "star" | "pin" | "delete" | "forward";
+
+type MessageActionPayload = {
+  message: InboxMessage;
+  action: MessageAction;
+  emoji?: string;
+  value?: boolean;
+  to?: string;
+};
 
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url, { credentials: "include" });
@@ -286,6 +317,9 @@ export default function Inbox() {
   const [quickReplyDismissed, setQuickReplyDismissed] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [newLabelName, setNewLabelName] = useState("");
+  const [forwardMessage, setForwardMessage] = useState<InboxMessage | null>(null);
+  const [forwardTo, setForwardTo] = useState("");
+  const [reactionPickerFor, setReactionPickerFor] = useState<number | null>(null);
   const [attachment, setAttachment] = useState<{
     dataUrl: string;
     mediaType: "image" | "document";
@@ -515,6 +549,7 @@ export default function Inbox() {
         channelId: payload.channelId,
         contactPhone: payload.phone,
         contactName: null,
+        providerMessageId: null,
         direction: "out",
         content: isMedia ? payload.caption ?? "" : payload.body,
         messageType: isMedia ? payload.mediaType! : "text",
@@ -527,6 +562,8 @@ export default function Inbox() {
         payload: null,
         status: "pending",
         reaction: null,
+        starred: false,
+        pinned: false,
         createdAt: new Date().toISOString(),
         readAt: new Date().toISOString(),
       };
@@ -849,6 +886,107 @@ export default function Inbox() {
       ? current.filter((id) => id !== labelId)
       : [...current, labelId];
     applyLabelsMutation.mutate(next);
+  };
+
+  // Message actions (Stage 4): react, star, pin, delete, forward. The bubble
+  // updates optimistically so the menu feels instant; the provider call runs in
+  // the background and reconciles the row on success.
+  const messageActionMutation = useMutation({
+    mutationFn: async (payload: MessageActionPayload) => {
+      const messageKey = payload.message.providerMessageId ?? String(payload.message.id);
+      const res = await apiRequest(
+        "POST",
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/messages/${encodeURIComponent(
+          messageKey
+        )}/action`,
+        {
+          channelId: selectedChannelId,
+          action: payload.action,
+          emoji: payload.emoji,
+          value: payload.value,
+          to: payload.to,
+        }
+      );
+      return (await res.json()) as {
+        success: boolean;
+        message?: InboxMessage;
+        deleted?: boolean;
+        forwardedTo?: string;
+      };
+    },
+    onMutate: async (payload) => {
+      await queryClient.cancelQueries({ queryKey: messagesKey });
+      const previous = queryClient.getQueryData<MessagesResponse>(messagesKey);
+
+      queryClient.setQueryData<MessagesResponse>(messagesKey, (old) => {
+        if (!old) return old;
+        if (payload.action === "delete") {
+          return {
+            ...old,
+            messages: old.messages.filter((message) => message.id !== payload.message.id),
+          };
+        }
+        return {
+          ...old,
+          messages: old.messages.map((message) => {
+            if (message.id !== payload.message.id) return message;
+            if (payload.action === "react") {
+              return { ...message, reaction: payload.emoji?.trim() ? payload.emoji : null };
+            }
+            if (payload.action === "star") {
+              return { ...message, starred: Boolean(payload.value) };
+            }
+            if (payload.action === "pin") {
+              return { ...message, pinned: Boolean(payload.value) };
+            }
+            return message;
+          }),
+        };
+      });
+
+      return { previous };
+    },
+    onSuccess: (result, payload) => {
+      if (result.message) {
+        queryClient.setQueryData<MessagesResponse>(messagesKey, (old) =>
+          old
+            ? {
+                ...old,
+                messages: old.messages.map((message) =>
+                  message.id === payload.message.id ? result.message! : message
+                ),
+              }
+            : old
+        );
+      }
+      if (payload.action === "forward") {
+        toast({
+          title: "Message forwarded",
+          description: `Sent to +${result.forwardedTo ?? payload.to}.`,
+        });
+        setForwardMessage(null);
+        setForwardTo("");
+      }
+    },
+    onError: (error: any, _payload, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(messagesKey, context.previous);
+      }
+      toast({
+        title: "Action failed",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const runMessageAction = (
+    message: InboxMessage,
+    action: MessageAction,
+    extra: { emoji?: string; value?: boolean; to?: string } = {}
+  ) => {
+    if (!selectedPhone || selectedChannelId === null) return;
+    messageActionMutation.mutate({ message, action, ...extra });
   };
 
   const createLabelMutation = useMutation({
@@ -1438,17 +1576,144 @@ export default function Inbox() {
                     return (
                       <div
                         key={message.id}
-                        className={cn("flex", outbound ? "justify-end" : "justify-start")}
+                        className={cn(
+                          "group flex",
+                          outbound ? "justify-end" : "justify-start"
+                        )}
                         data-testid={`chat-message-${message.id}`}
                       >
                         <div
                           className={cn(
-                            "max-w-[78%] rounded-lg px-3 py-2 text-sm shadow-sm",
+                            "relative max-w-[78%] rounded-lg px-3 py-2 text-sm shadow-sm",
                             outbound
                               ? "rounded-br-none bg-primary text-primary-foreground"
                               : "rounded-bl-none border bg-background"
                           )}
                         >
+                          {message.id > 0 && (
+                            <div
+                              className={cn(
+                                "absolute -top-4 z-10 flex items-center gap-0.5 rounded-full border bg-background p-0.5 text-foreground shadow-sm transition-opacity",
+                                reactionPickerFor === message.id
+                                  ? "opacity-100"
+                                  : "opacity-0 group-hover:opacity-100",
+                                outbound ? "right-1" : "left-1"
+                              )}
+                            >
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6"
+                                title="Forward"
+                                aria-label="Forward message"
+                                onClick={() => {
+                                  setForwardMessage(message);
+                                  setForwardTo("");
+                                }}
+                              >
+                                <Forward className="h-3.5 w-3.5" />
+                              </Button>
+                              <Popover
+                                open={reactionPickerFor === message.id}
+                                onOpenChange={(open) =>
+                                  setReactionPickerFor(open ? message.id : null)
+                                }
+                              >
+                                <PopoverTrigger asChild>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-6 w-6"
+                                    title="React"
+                                    aria-label="React to message"
+                                  >
+                                    <Smile className="h-3.5 w-3.5" />
+                                  </Button>
+                                </PopoverTrigger>
+                                <PopoverContent align="end" className="w-auto p-1">
+                                  <div className="flex items-center gap-0.5">
+                                    {QUICK_REACTIONS.map((emoji) => (
+                                      <button
+                                        key={emoji}
+                                        type="button"
+                                        className="rounded p-1 text-lg leading-none hover:bg-accent"
+                                        onClick={() => {
+                                          runMessageAction(message, "react", { emoji });
+                                          setReactionPickerFor(null);
+                                        }}
+                                      >
+                                        {emoji}
+                                      </button>
+                                    ))}
+                                    {message.reaction && (
+                                      <button
+                                        type="button"
+                                        className="ml-1 rounded px-2 py-1 text-xs hover:bg-accent"
+                                        onClick={() => {
+                                          runMessageAction(message, "react", { emoji: "" });
+                                          setReactionPickerFor(null);
+                                        }}
+                                      >
+                                        Remove
+                                      </button>
+                                    )}
+                                  </div>
+                                </PopoverContent>
+                              </Popover>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6"
+                                title={message.starred ? "Unstar" : "Star"}
+                                aria-label={message.starred ? "Unstar message" : "Star message"}
+                                onClick={() =>
+                                  runMessageAction(message, "star", { value: !message.starred })
+                                }
+                              >
+                                <Star
+                                  className={cn(
+                                    "h-3.5 w-3.5",
+                                    message.starred && "fill-yellow-400 text-yellow-500"
+                                  )}
+                                />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6"
+                                title={message.pinned ? "Unpin" : "Pin"}
+                                aria-label={message.pinned ? "Unpin message" : "Pin message"}
+                                onClick={() =>
+                                  runMessageAction(message, "pin", { value: !message.pinned })
+                                }
+                              >
+                                <Pin
+                                  className={cn(
+                                    "h-3.5 w-3.5",
+                                    message.pinned && "fill-blue-400 text-blue-500"
+                                  )}
+                                />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-6 w-6 text-red-500 hover:text-red-600"
+                                title="Delete"
+                                aria-label="Delete message"
+                                onClick={() => {
+                                  if (
+                                    confirm(
+                                      "Delete this message for everyone? This cannot be undone."
+                                    )
+                                  ) {
+                                    runMessageAction(message, "delete");
+                                  }
+                                }}
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </Button>
+                            </div>
+                          )}
                           <MediaAttachment message={message} onMediaLoad={handleMediaLoad} />
                           {message.payload?.quoted && (
                             <div
@@ -1859,6 +2124,63 @@ export default function Inbox() {
           </div>
         )}
       </Card>
+
+      <Dialog
+        open={forwardMessage !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setForwardMessage(null);
+            setForwardTo("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Forward message</DialogTitle>
+            <DialogDescription>
+              Send a copy of this message to another WhatsApp number (include the country code).
+            </DialogDescription>
+          </DialogHeader>
+          <Input
+            value={forwardTo}
+            onChange={(event) => setForwardTo(event.target.value)}
+            placeholder="e.g. 97332173222"
+            inputMode="tel"
+            data-testid="input-forward-to"
+          />
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setForwardMessage(null);
+                setForwardTo("");
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() => {
+                if (!forwardMessage) return;
+                runMessageAction(forwardMessage, "forward", {
+                  to: forwardTo.replace(/[^0-9]/g, ""),
+                });
+              }}
+              disabled={
+                forwardTo.replace(/[^0-9]/g, "").length < 7 ||
+                messageActionMutation.isPending
+              }
+              data-testid="button-forward-send"
+            >
+              {messageActionMutation.isPending ? (
+                <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+              ) : (
+                <Forward className="mr-1 h-4 w-4" />
+              )}
+              Forward
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

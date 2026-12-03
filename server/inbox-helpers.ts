@@ -618,6 +618,10 @@ export interface InboxConversation {
   // messages) and the labels applied to this conversation.
   contactId: number | null;
   labels: InboxLabel[];
+  // Stage 4 chat-level settings (mirrored locally from WhatsApp).
+  pinned: boolean;
+  mutedUntil: string | null;
+  ephemeral: string | null;
 }
 
 /** A CRM label applied to a conversation (Stage 3). */

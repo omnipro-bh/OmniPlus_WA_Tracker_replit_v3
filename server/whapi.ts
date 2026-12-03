@@ -43,6 +43,155 @@ async function readWhapiJson(path: string, channelToken: string): Promise<any> {
 }
 
 /**
+ * Perform a state-changing WHAPI request (POST/PUT/PATCH/DELETE) and parse the
+ * JSON response. WHAPI returns `{ success: true }` for most action endpoints and
+ * a `{ error: { code, message, details } }` envelope on failure; the message is
+ * lifted onto the thrown Error so callers can surface it (after neutralising
+ * provider wording).
+ */
+async function writeWhapiJson(
+  path: string,
+  channelToken: string,
+  options: { method: string; body?: unknown }
+): Promise<any> {
+  const response = await fetch(`${WHAPI_GATE_URL}${path}`, {
+    method: options.method,
+    headers: {
+      Authorization: channelAuthHeader(channelToken),
+      Accept: "application/json",
+      ...(options.body !== undefined ? { "Content-Type": "application/json" } : {}),
+    },
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    let errorData: any = {};
+    try {
+      errorData = JSON.parse(errorText);
+    } catch {
+      errorData = { rawError: errorText };
+    }
+    const message =
+      errorData?.error?.message ||
+      errorData?.error ||
+      errorData?.message ||
+      `WHAPI request failed (status ${response.status})`;
+    const error: any = new Error(
+      typeof message === "string" ? message : JSON.stringify(message)
+    );
+    error.status = response.status;
+    error.details = errorData?.error?.details;
+    throw error;
+  }
+
+  const text = await response.text();
+  if (!text) return {};
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+}
+
+/** WHAPI chat id for a stored contact: `<digits>@g.us` for groups, else a user JID. */
+export function whapiChatId(contactPhone: string, isGroup: boolean): string {
+  const digits = contactPhone.replace(/[^0-9]/g, "");
+  return isGroup ? `${digits}@g.us` : `${digits}@s.whatsapp.net`;
+}
+
+/** React to (or, with an empty emoji, remove a reaction from) a message. */
+export async function reactToWhapiMessage(
+  channelToken: string,
+  messageId: string,
+  emoji: string
+): Promise<any> {
+  const path = `/messages/${encodeURIComponent(messageId)}/reaction`;
+  return emoji
+    ? writeWhapiJson(path, channelToken, { method: "PUT", body: { emoji } })
+    : writeWhapiJson(path, channelToken, { method: "DELETE" });
+}
+
+/** Delete (revoke) a message for everyone. */
+export async function deleteWhapiMessage(
+  channelToken: string,
+  messageId: string
+): Promise<any> {
+  return writeWhapiJson(`/messages/${encodeURIComponent(messageId)}`, channelToken, {
+    method: "DELETE",
+  });
+}
+
+/** Star or unstar a message. */
+export async function starWhapiMessage(
+  channelToken: string,
+  messageId: string,
+  starred: boolean
+): Promise<any> {
+  return writeWhapiJson(`/messages/${encodeURIComponent(messageId)}/star`, channelToken, {
+    method: "PUT",
+    body: { starred },
+  });
+}
+
+/** Pin a message for a duration (`day` | `week` | `month`). */
+export async function pinWhapiMessage(
+  channelToken: string,
+  messageId: string,
+  time: "day" | "week" | "month" = "day"
+): Promise<any> {
+  return writeWhapiJson(`/messages/${encodeURIComponent(messageId)}/pin`, channelToken, {
+    method: "POST",
+    body: { time },
+  });
+}
+
+/** Unpin a message. */
+export async function unpinWhapiMessage(
+  channelToken: string,
+  messageId: string
+): Promise<any> {
+  return writeWhapiJson(`/messages/${encodeURIComponent(messageId)}/pin`, channelToken, {
+    method: "DELETE",
+  });
+}
+
+/** Forward a message to another chat (bare number or chat id). */
+export async function forwardWhapiMessage(
+  channelToken: string,
+  messageId: string,
+  to: string
+): Promise<any> {
+  return writeWhapiJson(`/messages/${encodeURIComponent(messageId)}`, channelToken, {
+    method: "POST",
+    body: { to, force: true },
+  });
+}
+
+/**
+ * Apply chat-level settings (`PATCH /chats/{ChatID}`): pin, mute, mark
+ * read/unread and disappearing-message TTL. Only the provided keys are sent.
+ */
+export async function patchWhapiChat(
+  channelToken: string,
+  chatId: string,
+  patch: {
+    pin?: boolean;
+    muteUntil?: number;
+    markUnread?: boolean;
+    ephemeral?: "none" | "day" | "week" | "quarter";
+  }
+): Promise<any> {
+  const body: Record<string, unknown> = {};
+  if (patch.pin !== undefined) body.pin = patch.pin;
+  if (patch.muteUntil !== undefined) body.mute_until = patch.muteUntil;
+  if (patch.markUnread !== undefined) body.mark_unread = patch.markUnread;
+  if (patch.ephemeral !== undefined) body.ephemeral = patch.ephemeral;
+  const encoded = encodeURIComponent(chatId).replace(/%40/g, "@");
+  return writeWhapiJson(`/chats/${encoded}`, channelToken, { method: "PATCH", body });
+}
+
+/**
  * List the channel's chats, newest activity first. WHAPI mixes private
  * contacts, groups, newsletters and LID-addressed chats in this response; the
  * inbox filters them down with `normalizeInboxPhone`.
@@ -203,12 +352,15 @@ function profileText(value: unknown): string | null {
 export interface WhapiGroup {
   name: string | null;
   profilePicUrl: string | null;
+  /** Participants, when the response includes them (GET /groups/{id}). */
+  participants: Array<{ id: string; name: string | null; isAdmin: boolean }>;
 }
 
 /**
- * Fetch a group's subject and icon (`GET /groups/{id}`). The id must include the
- * `@g.us` suffix (e.g. `120363…@g.us`). Returns null on a 404 (group deleted /
- * bot removed) or any transport/quota failure — group metadata is decorative.
+ * Fetch a group's subject, icon and participants (`GET /groups/{id}`). The id
+ * must include the `@g.us` suffix (e.g. `120363…@g.us`). Returns null on a 404
+ * (group deleted / bot removed) or any transport/quota failure — group metadata
+ * is decorative.
  */
 export async function getWhapiGroup(
   channelToken: string,
@@ -218,9 +370,24 @@ export async function getWhapiGroup(
   try {
     const data = await readWhapiJson(`/groups/${encoded}`, channelToken);
     if (!data || typeof data !== "object") return null;
+    const rawParticipants = Array.isArray(data.participants) ? data.participants : [];
+    const participants: Array<{ id: string; name: string | null; isAdmin: boolean }> = [];
+    for (const participant of rawParticipants) {
+      const id = profileText(participant?.id) || profileText(participant?.wa_id);
+      if (!id) continue;
+      participants.push({
+        id,
+        name: profileText(participant?.name) || profileText(participant?.push_name),
+        isAdmin:
+          participant?.is_admin === true ||
+          participant?.admin === "admin" ||
+          participant?.admin === "superadmin",
+      });
+    }
     return {
       name: profileText(data.name) || profileText(data.subject),
       profilePicUrl: profileText(data.chat_pic),
+      participants,
     };
   } catch {
     return null;

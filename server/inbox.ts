@@ -11,6 +11,15 @@ import { storage } from "./storage";
 import * as messaging from "./messaging";
 import { fetchWhapiMedia } from "./whapi";
 import {
+  deleteWhapiMessage,
+  forwardWhapiMessage,
+  pinWhapiMessage,
+  reactToWhapiMessage,
+  starWhapiMessage,
+  unpinWhapiMessage,
+  whapiChatId,
+} from "./whapi";
+import {
   effectiveUserId,
   identityUserId,
   requireAuth,
@@ -416,7 +425,10 @@ async function loadDbConversations(
       ct.assigned_to AS "assignedTo",
       ct.assigned_at AS "assignedAt",
       a.name AS "assignedToName",
-      COALESCE(ct.status, 'open') AS "status"
+      COALESCE(ct.status, 'open') AS "status",
+      COALESCE(ct.pinned, false) AS "pinned",
+      ct.muted_until AS "mutedUntil",
+      ct.ephemeral AS "ephemeral"
     FROM contacts ct
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
@@ -478,6 +490,9 @@ async function loadDbConversations(
     status: parseChatStatus(row.status),
     contactId: row.contactId == null ? null : Number(row.contactId),
     labels: labelsByContact.get(Number(row.contactId)) ?? [],
+    pinned: Boolean(row.pinned),
+    mutedUntil: toIsoTimestamp(row.mutedUntil),
+    ephemeral: (row.ephemeral as string | null) ?? null,
   }));
 }
 
@@ -1152,6 +1167,146 @@ export function registerInboxRoutes(app: Express) {
         const status =
           error?.status && error.status >= 400 && error.status < 500 ? 400 : 502;
         res.status(status).json({ success: false, error: providerMessage });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Message actions (Stage 4): react, star, pin, delete, forward
+  // ---------------------------------------------------------------------------
+
+  app.post(
+    "/api/chats/:contactPhone/messages/:messageId/action",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.body?.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const action = String(req.body?.action ?? "").trim().toLowerCase();
+        if (!["react", "star", "pin", "delete", "forward"].includes(action)) {
+          return res.status(400).json({ error: "Unsupported message action" });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+        if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+          return res
+            .status(400)
+            .json({ error: "Message actions are only available for connected channels." });
+        }
+
+        const messageIdParam = String(req.params.messageId ?? "").trim();
+        if (!messageIdParam) {
+          return res.status(400).json({ error: "messageId is required" });
+        }
+
+        // Resolve the local row either by its numeric id or its provider id.
+        const numericId = /^\d+$/.test(messageIdParam) ? Number(messageIdParam) : null;
+        const conditions = [
+          eq(chatMessages.channelId, channel.id),
+          eq(chatMessages.contactPhone, phone),
+        ];
+        const [row] = await db
+          .select()
+          .from(chatMessages)
+          .where(
+            and(
+              ...conditions,
+              numericId !== null
+                ? eq(chatMessages.id, numericId)
+                : eq(chatMessages.providerMessageId, messageIdParam)
+            )
+          )
+          .limit(1);
+
+        if (!row) {
+          return res.status(404).json({ error: "Message not found" });
+        }
+
+        const providerId = row.providerMessageId;
+        const token = channel.whapiChannelToken;
+        const now = new Date();
+        let updated = row;
+
+        if (action === "react") {
+          const emoji = String(req.body?.emoji ?? "").trim();
+          if (!providerId) {
+            return res.status(400).json({ error: "This message cannot be reacted to." });
+          }
+          await reactToWhapiMessage(token, providerId, emoji);
+          [updated] = await db
+            .update(chatMessages)
+            .set({ reaction: emoji || null, updatedAt: now })
+            .where(eq(chatMessages.id, row.id))
+            .returning();
+        } else if (action === "star") {
+          const starred = Boolean(req.body?.value);
+          if (!providerId) {
+            return res.status(400).json({ error: "This message cannot be starred." });
+          }
+          await starWhapiMessage(token, providerId, starred);
+          [updated] = await db
+            .update(chatMessages)
+            .set({ starred, updatedAt: now })
+            .where(eq(chatMessages.id, row.id))
+            .returning();
+        } else if (action === "pin") {
+          const pinned = Boolean(req.body?.value);
+          if (!providerId) {
+            return res.status(400).json({ error: "This message cannot be pinned." });
+          }
+          if (pinned) {
+            await pinWhapiMessage(token, providerId, "day");
+          } else {
+            await unpinWhapiMessage(token, providerId);
+          }
+          [updated] = await db
+            .update(chatMessages)
+            .set({ pinned, updatedAt: now })
+            .where(eq(chatMessages.id, row.id))
+            .returning();
+        } else if (action === "delete") {
+          if (providerId) {
+            try {
+              await deleteWhapiMessage(token, providerId);
+            } catch (error: any) {
+              // 404 = already gone on WhatsApp; the local row can still go.
+              if (error?.status !== 404) throw error;
+            }
+          }
+          await db.delete(chatMessages).where(eq(chatMessages.id, row.id));
+          return res.json({ success: true, deleted: true });
+        } else if (action === "forward") {
+          const to = String(req.body?.to ?? "").replace(/[^0-9]/g, "");
+          if (to.length < 7) {
+            return res.status(400).json({ error: "Enter a valid destination number" });
+          }
+          if (!providerId) {
+            return res.status(400).json({ error: "This message cannot be forwarded." });
+          }
+          await forwardWhapiMessage(token, providerId, to);
+          return res.json({ success: true, forwardedTo: to });
+        }
+
+        res.json({ success: true, message: updated });
+      } catch (error: any) {
+        const providerMessage =
+          neutralSyncError(error?.message) || "Could not complete this action.";
+        console.error("[Inbox] Message action error:", providerMessage, error?.status);
+        const status =
+          error?.status && error.status >= 400 && error.status < 500 ? 400 : 502;
+        res.status(status).json({ error: providerMessage });
       }
     }
   );

@@ -610,6 +610,10 @@ export const chatMessages = pgTable("chat_messages", {
   // separate `type: "action"` events targeting a message id; an empty/removed
   // reaction clears it.
   reaction: text("reaction"),
+  // WhatsApp message actions (Stage 4). Star is permanent; pin expires on the
+  // provider side (we mirror the state locally for instant UI feedback).
+  starred: boolean("starred").notNull().default(false),
+  pinned: boolean("pinned").notNull().default(false),
   // Inbound messages start unread; opening the chat stamps this.
   readAt: timestamp("read_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -668,6 +672,12 @@ export const chatContacts = pgTable("chat_contacts", {
   assignedAt: timestamp("assigned_at"),
   // "open" | "resolved" (Stage 2).
   status: text("status").notNull().default("open"),
+  // Chat-level WhatsApp settings (Stage 4): pinned to the top of the chat list,
+  // muted until a timestamp (NULL = unmuted), and disappearing-message TTL
+  // ("none" | "day" | "week" | "quarter"). Mirrored locally for the UI.
+  pinned: boolean("pinned").notNull().default(false),
+  mutedUntil: timestamp("muted_until"),
+  ephemeral: text("ephemeral"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => ({
