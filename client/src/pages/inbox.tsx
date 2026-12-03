@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, isToday, isYesterday } from "date-fns";
 import {
+  BellOff,
   Check,
   CheckCircle2,
   Download,
@@ -412,23 +413,29 @@ export default function Inbox() {
     const openOneToOne = allConversations.filter(
       (conversation) => !conversation.isGroup && conversation.status !== "resolved"
     );
-    switch (filter) {
-      case "mine":
-        return openOneToOne.filter(
-          (conversation) =>
-            conversation.assignedTo !== null && conversation.assignedTo === identityId
-        );
-      case "unassigned":
-        return openOneToOne.filter((conversation) => conversation.assignedTo === null);
-      case "resolved":
-        return allConversations.filter(
-          (conversation) => !conversation.isGroup && conversation.status === "resolved"
-        );
-      case "groups":
-        return allConversations.filter((conversation) => conversation.isGroup);
-      default:
-        return openOneToOne;
-    }
+    const list =
+      filter === "mine"
+        ? openOneToOne.filter(
+            (conversation) =>
+              conversation.assignedTo !== null && conversation.assignedTo === identityId
+          )
+        : filter === "unassigned"
+          ? openOneToOne.filter((conversation) => conversation.assignedTo === null)
+          : filter === "resolved"
+            ? allConversations.filter(
+                (conversation) => !conversation.isGroup && conversation.status === "resolved"
+              )
+            : filter === "groups"
+              ? allConversations.filter((conversation) => conversation.isGroup)
+              : openOneToOne;
+
+    // Pinned chats float to the top, then newest activity first.
+    return [...list].sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      const aTime = a.lastMessageAt ? Date.parse(a.lastMessageAt) : 0;
+      const bTime = b.lastMessageAt ? Date.parse(b.lastMessageAt) : 0;
+      return bTime - aTime;
+    });
   }, [allConversations, filter, identityId]);
 
   const counts = useMemo<ChatCounts>(() => {
@@ -1443,8 +1450,23 @@ export default function Inbox() {
                       <span className="truncate text-sm font-medium">
                         {displayName(conversation)}
                       </span>
-                      <span className="shrink-0 text-[10px] text-muted-foreground">
-                        {conversationTime(conversation.lastMessageAt)}
+                      <span className="flex shrink-0 items-center gap-1">
+                        {conversation.pinned && (
+                          <Pin
+                            className="h-3 w-3 fill-blue-400 text-blue-500"
+                            aria-label="Pinned chat"
+                          />
+                        )}
+                        {conversation.mutedUntil &&
+                          new Date(conversation.mutedUntil) > new Date() && (
+                            <BellOff
+                              className="h-3 w-3 text-muted-foreground"
+                              aria-label="Muted chat"
+                            />
+                          )}
+                        <span className="text-[10px] text-muted-foreground">
+                          {conversationTime(conversation.lastMessageAt)}
+                        </span>
                       </span>
                     </div>
                     <div className="mt-0.5 flex items-center justify-between gap-2">
