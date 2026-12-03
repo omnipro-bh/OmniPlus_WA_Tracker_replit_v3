@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
@@ -8,7 +8,8 @@ import { Label } from "@/components/ui/label";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
-import { Shield, Plus, Minus, CheckCircle, XCircle, ChevronDown, ChevronRight, Zap, Copy, Pencil, Trash2, Eye, EyeOff, Upload, MessageSquare, RotateCcw } from "lucide-react";
+import { cn } from "@/lib/utils";
+import { Shield, Plus, Minus, CheckCircle, XCircle, ChevronDown, ChevronRight, Zap, Copy, Pencil, Trash2, Eye, EyeOff, Upload, MessageSquare, RotateCcw, Search } from "lucide-react";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -2068,6 +2069,59 @@ export default function Admin() {
     refetchOnWindowFocus: true,
   });
 
+  const [userSearch, setUserSearch] = useState("");
+
+  // Group agents under their owner so the list reads "Owner → their agents"
+  // instead of a flat mix. Agents inherit the owner's plan, so they carry no
+  // plan/channel/days of their own.
+  const userGroups = useMemo(() => {
+    const term = userSearch.trim().toLowerCase();
+    const match = (u: any) =>
+      !term ||
+      (u.name ?? "").toLowerCase().includes(term) ||
+      (u.email ?? "").toLowerCase().includes(term);
+
+    const owners = users.filter((u) => u.parentUserId == null);
+    const agents = users.filter((u) => u.parentUserId != null);
+
+    const groups: Array<{ owner: any | null; agents: any[] }> = [];
+
+    for (const owner of owners) {
+      const ownerAgents = agents.filter((a) => a.parentUserId === owner.id);
+      if (term) {
+        if (match(owner)) {
+          groups.push({ owner, agents: ownerAgents });
+        } else {
+          const visibleAgents = ownerAgents.filter(match);
+          if (visibleAgents.length > 0) groups.push({ owner, agents: visibleAgents });
+        }
+      } else {
+        groups.push({ owner, agents: ownerAgents });
+      }
+    }
+
+    // Agents whose owner is missing (or filtered out) still show on their own.
+    const groupedAgentIds = new Set(groups.flatMap((g) => g.agents.map((a) => a.id)));
+    for (const orphan of agents) {
+      if (groupedAgentIds.has(orphan.id)) continue;
+      if (term && !match(orphan)) continue;
+      groups.push({ owner: null, agents: [orphan] });
+    }
+
+    return groups;
+  }, [users, userSearch]);
+
+  // Flatten the grouped view into rows for the table, tagging each as an agent
+  // so the renderer can indent and hide plan/channel/days cells.
+  const userRows = useMemo(() => {
+    const rows: Array<{ user: any; isAgent: boolean }> = [];
+    for (const group of userGroups) {
+      if (group.owner) rows.push({ user: group.owner, isAgent: false });
+      for (const agent of group.agents) rows.push({ user: agent, isAgent: true });
+    }
+    return rows;
+  }, [userGroups]);
+
   const { data: allPayments = [] } = useQuery<OfflinePayment[]>({
     queryKey: ["/api/admin/offline-payments"],
     refetchOnMount: true,
@@ -2291,13 +2345,13 @@ export default function Admin() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
-      toast({ title: "User deleted", description: "User and all related data have been permanently deleted." });
+      toast({ title: "User suspended", description: "The account has been suspended and can no longer access the platform." });
       setIsUserDrawerOpen(false);
     },
     onError: (error: any) => {
       toast({
-        title: "Failed to delete user",
-        description: error.error || "Could not delete user",
+        title: "Failed to suspend user",
+        description: error.error || "Could not suspend user",
         variant: "destructive",
       });
     },
@@ -2931,7 +2985,17 @@ export default function Admin() {
                 Manage user subscriptions and days balance
               </CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-3">
+              <div className="relative">
+                <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+                <Input
+                  value={userSearch}
+                  onChange={(e) => setUserSearch(e.target.value)}
+                  placeholder="Search owners and agents…"
+                  className="pl-8"
+                  data-testid="input-search-users"
+                />
+              </div>
               <div className="rounded-md border">
                 <div className="max-h-[600px] overflow-y-auto">
                   <table className="w-full">
@@ -2948,36 +3012,58 @@ export default function Admin() {
                       </tr>
                     </thead>
                     <tbody>
-                      {users.map((user) => (
+                      {userRows.map(({ user, isAgent }) => (
                         <>
-                          <tr key={user.id} className="border-b hover-elevate" data-testid={`user-${user.id}`}>
+                          <tr
+                            key={user.id}
+                            className={cn("border-b", isAgent ? "bg-muted/20" : "hover-elevate")}
+                            data-testid={`user-${user.id}`}
+                          >
                             <td className="px-4 py-3">
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-6 w-6 p-0"
-                                onClick={() => setExpandedUserId(expandedUserId === user.id ? null : user.id)}
-                                data-testid={`button-expand-${user.id}`}
-                              >
-                                {expandedUserId === user.id ? (
-                                  <ChevronDown className="h-4 w-4" />
-                                ) : (
-                                  <ChevronRight className="h-4 w-4" />
-                                )}
-                              </Button>
+                              {!isAgent && (
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  className="h-6 w-6 p-0"
+                                  onClick={() => setExpandedUserId(expandedUserId === user.id ? null : user.id)}
+                                  data-testid={`button-expand-${user.id}`}
+                                >
+                                  {expandedUserId === user.id ? (
+                                    <ChevronDown className="h-4 w-4" />
+                                  ) : (
+                                    <ChevronRight className="h-4 w-4" />
+                                  )}
+                                </Button>
+                              )}
                             </td>
-                            <td className="px-4 py-3 text-sm font-medium">{user.name}</td>
+                            <td className="px-4 py-3 text-sm font-medium">
+                              <div className="flex items-center gap-1.5">
+                                {isAgent && (
+                                  <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                                )}
+                                <span className={isAgent ? "text-muted-foreground" : ""}>
+                                  {user.name}
+                                </span>
+                                {isAgent && (
+                                  <Badge variant="secondary" className="h-4 px-1 text-[9px]">
+                                    Agent
+                                  </Badge>
+                                )}
+                              </div>
+                            </td>
                             <td className="px-4 py-3 text-sm">{user.email}</td>
                             <td className="px-4 py-3 text-sm">
-                              {user.currentPlan?.name || "None"}
+                              {isAgent ? "" : user.currentPlan?.name || "None"}
                             </td>
                             <td className="px-4 py-3 text-sm">
-                              {user.channelsUsed} / {user.channelsLimit || 0}
+                              {isAgent ? "" : `${user.channelsUsed} / ${user.channelsLimit || 0}`}
                             </td>
                             <td className="px-4 py-3 text-sm font-mono">
-                              <span className={user.daysBalance > 0 ? "text-success" : "text-error"}>
-                                {user.daysBalance}
-                              </span>
+                              {!isAgent && (
+                                <span className={user.daysBalance > 0 ? "text-success" : "text-error"}>
+                                  {user.daysBalance}
+                                </span>
+                              )}
                             </td>
                             <td className="px-4 py-3">
                               <StatusBadge status={user.status.toUpperCase() as any} />
@@ -3020,39 +3106,43 @@ export default function Admin() {
                                     Login as User
                                   </Button>
                                 )}
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => {
-                                    // Open channel selector for this user
-                                    setExpandedUserId(user.id);
-                                    setActivationUserId(user.id);
-                                    setActivationChannelId(null);
-                                    setActivationDays("1");
-                                    setIsChannelSelectorOpen(true);
-                                  }}
-                                  data-testid={`button-add-days-${user.id}`}
-                                >
-                                  <Plus className="h-3 w-3 mr-1" />
-                                  Days
-                                </Button>
-                                <Button
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => {
-                                    setSelectedUser(user);
-                                    setAction("remove");
-                                    setIsDialogOpen(true);
-                                  }}
-                                  data-testid={`button-remove-days-${user.id}`}
-                                >
-                                  <Minus className="h-3 w-3 mr-1" />
-                                  Days
-                                </Button>
+                                {!isAgent && (
+                                  <>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => {
+                                        // Open channel selector for this user
+                                        setExpandedUserId(user.id);
+                                        setActivationUserId(user.id);
+                                        setActivationChannelId(null);
+                                        setActivationDays("1");
+                                        setIsChannelSelectorOpen(true);
+                                      }}
+                                      data-testid={`button-add-days-${user.id}`}
+                                    >
+                                      <Plus className="h-3 w-3 mr-1" />
+                                      Days
+                                    </Button>
+                                    <Button
+                                      variant="outline"
+                                      size="sm"
+                                      onClick={() => {
+                                        setSelectedUser(user);
+                                        setAction("remove");
+                                        setIsDialogOpen(true);
+                                      }}
+                                      data-testid={`button-remove-days-${user.id}`}
+                                    >
+                                      <Minus className="h-3 w-3 mr-1" />
+                                      Days
+                                    </Button>
+                                  </>
+                                )}
                               </div>
                             </td>
                           </tr>
-                          {expandedUserId === user.id && (
+                          {expandedUserId === user.id && !isAgent && (
                             <tr className="bg-muted/30">
                               <td colSpan={8} className="px-4 py-4">
                                 <div className="space-y-2">
@@ -5514,14 +5604,14 @@ export default function Admin() {
                     variant="destructive"
                     size="sm"
                     onClick={() => {
-                      if (confirm(`ARE YOU SURE? This will permanently delete user ${selectedUserForDrawer.email} and ALL their data (channels, workflows, bookings, etc). This action CANNOT be undone!`)) {
+                      if (confirm(`Suspend ${selectedUserForDrawer.email}? They will be locked out of the platform. You can unsuspend them later.`)) {
                         deleteUserMutation.mutate(selectedUserForDrawer.id);
                       }
                     }}
                     data-testid="button-delete-user"
                   >
                     <Trash2 className="h-3 w-3 mr-1" />
-                    Delete User
+                    Suspend User
                   </Button>
                 </div>
               </div>

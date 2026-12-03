@@ -9987,9 +9987,13 @@ export function registerRoutes(app: Express) {
             totalChannelDays += daysRemaining;
           }
 
-          // Calculate user status - only derive expired/active, respect manual status overrides
+          // Calculate user status - only derive expired/active, respect manual status overrides.
+          // Agents have no channels of their own, so the channel-based "expired"
+          // heuristic would wrongly mark every active agent as expired. Agents
+          // keep their real status (active/suspended/banned).
+          const isAgent = user.parentUserId != null;
           let calculatedStatus = user.status;
-          if (user.status === "active" || user.status === "expired") {
+          if (!isAgent && (user.status === "active" || user.status === "expired")) {
             // Only override active/expired status based on channels
             const hasActiveChannels = channels.some(c => c.status === "ACTIVE");
             calculatedStatus = hasActiveChannels ? "active" : "expired";
@@ -10919,38 +10923,36 @@ export function registerRoutes(app: Express) {
         return res.status(400).json({ error: "Cannot delete admin users" });
       }
 
-      console.log(`[Admin] Deleting user ${userId} and all related data...`);
+      // Soft-delete: suspend the account instead of hard-deleting. A hard delete
+      // would have to cascade through messages, channels, subscriptions, chat
+      // history and audit logs — any FK that is not ON DELETE CASCADE (or that
+      // the Drizzle push did not apply) makes the delete fail and the user
+      // silently "reappear" on the next refresh. Suspending is reversible and
+      // immediately locks the account out.
+      const updated = await storage.updateUser(userId, { status: "suspended" });
 
-      // Create audit log with target user ID BEFORE deletion for history
-      try {
-        console.log(`[Admin] Creating audit log for deletion of user ${userId}`);
-        await storage.createAuditLog({
-          actorUserId: req.userId!,
-          targetUserId: userId,
-          targetType: "user",
-          targetId: userId,
-          action: "DELETE_USER",
-          meta: { 
-            email: user.email, 
-            name: user.name,
-            adminId: req.userId 
-          },
-        });
-      } catch (auditError) {
-        console.error("[Admin] Audit log failed, proceeding with deletion:", auditError);
-      }
+      await storage.createAuditLog({
+        actorUserId: req.userId!,
+        targetUserId: userId,
+        targetType: "user",
+        targetId: userId,
+        action: "DELETE_USER",
+        meta: {
+          email: user.email,
+          name: user.name,
+          adminId: req.userId,
+          softDelete: true,
+        },
+      });
 
-      console.log(`[Admin] Executing deletion for user ${userId}`);
-      await storage.deleteUser(userId);
-      console.log(`[Admin] Successfully deleted user ${userId}`);
+      console.log(`[Admin] Suspended (soft-deleted) user ${userId} (${user.email})`);
 
-      res.json({ success: true, message: "User deleted successfully" });
+      res.json({ success: true, message: "User suspended", user: updated });
     } catch (error: any) {
       console.error("[Admin] Delete user error:", error);
-      res.status(500).json({ 
-        error: "Failed to delete user", 
+      res.status(500).json({
+        error: "Failed to suspend user",
         message: error.message,
-        details: error.stack 
       });
     }
   });

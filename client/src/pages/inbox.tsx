@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, isToday, isYesterday } from "date-fns";
 import {
   Check,
   CheckCircle2,
-  Copy,
   Download,
   FileImage,
   FileText,
@@ -281,7 +280,6 @@ export default function Inbox() {
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<ChatFilter>("all");
-  const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [messageLimit, setMessageLimit] = useState(100);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [quickReplyIndex, setQuickReplyIndex] = useState(0);
@@ -341,6 +339,7 @@ export default function Inbox() {
     queryFn: () =>
       getJson(`/api/chats?channelId=${selectedChannelId}&filter=${filter}`),
     enabled: selectedChannelId !== null,
+    placeholderData: keepPreviousData,
     refetchInterval: selectedChannelId !== null ? CHATS_POLL_MS : false,
   });
 
@@ -931,23 +930,6 @@ export default function Inbox() {
     }
   };
 
-  const webhookUrl =
-    typeof window !== "undefined" ? `${window.location.origin}/webhooks/whapi` : "/webhooks/whapi";
-
-  const copyWebhook = async () => {
-    try {
-      await navigator.clipboard.writeText(webhookUrl);
-      setCopiedWebhook(true);
-      setTimeout(() => setCopiedWebhook(false), 2000);
-    } catch {
-      toast({
-        title: "Copy failed",
-        description: "Select the URL and copy it manually.",
-        variant: "destructive",
-      });
-    }
-  };
-
   return (
     <div className="flex h-[calc(100vh-7rem)] min-h-[520px] gap-4">
       {/* Conversation list */}
@@ -1154,23 +1136,6 @@ export default function Inbox() {
             })
           )}
         </ScrollArea>
-
-        <div className="space-y-1 border-t p-2 text-[10px] text-muted-foreground">
-          <div className="flex items-center gap-1">
-            <span className="shrink-0">Webhook URL:</span>
-            <code className="truncate">{webhookUrl}</code>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-6 w-6 shrink-0"
-              onClick={copyWebhook}
-              aria-label="Copy webhook URL"
-            >
-              {copiedWebhook ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-            </Button>
-          </div>
-          <p>Add this URL in the channel settings for the “messages” event.</p>
-        </div>
       </Card>
 
       {/* Chat window */}
@@ -1215,14 +1180,19 @@ export default function Inbox() {
                 {selectedLabels.length > 0 && (
                   <div className="mt-1 flex flex-wrap gap-1">
                     {selectedLabels.map((label) => (
-                      <span
+                      <button
                         key={label.id}
-                        className="inline-flex max-w-[120px] items-center truncate rounded-full px-1.5 py-0.5 text-[10px] font-medium text-white"
+                        type="button"
+                        onClick={() => toggleLabel(label.id)}
+                        disabled={applyLabelsMutation.isPending}
+                        title={`Remove "${label.name}"`}
+                        className="group inline-flex max-w-[140px] items-center gap-1 truncate rounded-full px-2 py-0.5 text-[10px] font-medium text-white transition-opacity hover:opacity-80"
                         style={{ backgroundColor: label.color }}
                         data-testid={`chat-label-chip-${label.id}`}
                       >
-                        {label.name}
-                      </span>
+                        <span className="truncate">{label.name}</span>
+                        <X className="h-3 w-3 shrink-0 opacity-70 group-hover:opacity-100" />
+                      </button>
                     ))}
                   </div>
                 )}
