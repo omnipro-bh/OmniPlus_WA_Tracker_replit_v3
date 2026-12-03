@@ -58,6 +58,21 @@ type InboxChannel = {
 type ChatFilter = "all" | "mine" | "unassigned" | "resolved";
 type ChatStatus = "open" | "resolved";
 
+/** Progress of a full-channel sync (GET /api/chats/sync/:jobId). */
+type SyncJob = {
+  id: string;
+  status: "running" | "done" | "error";
+  total: number;
+  done: number;
+  messages: number;
+  chatsWithHistory: number;
+  emptyChats: number;
+  errors: number;
+  currentPhone: string | null;
+  failures: Array<{ phone: string; name: string | null; reason: string }>;
+  error: string | null;
+};
+
 type ChatCounts = {
   all: number;
   mine: number;
@@ -261,6 +276,11 @@ export default function Inbox() {
   const [contactNotes, setContactNotes] = useState("");
   const [contactTags, setContactTags] = useState<string[]>([]);
   const [tagInput, setTagInput] = useState("");
+  const [syncProgress, setSyncProgress] = useState<{
+    done: number;
+    total: number;
+    currentPhone: string | null;
+  } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -494,22 +514,51 @@ export default function Inbox() {
   const syncMutation = useMutation({
     mutationFn: async (channelId: number) => {
       const res = await apiRequest("POST", "/api/chats/sync", { channelId });
-      return (await res.json()) as {
-        success: boolean;
-        chats: number;
-        messages: number;
-        errors: number;
-      };
+      const started = (await res.json()) as { success: boolean; job: SyncJob };
+      let job = started.job;
+      setSyncProgress({ done: job.done, total: job.total, currentPhone: job.currentPhone });
+
+      // The server runs the sync as a job; poll it so the UI can show real
+      // progress ("Syncing 37 of 92 chats…") instead of blocking one request
+      // for minutes. A transient poll failure keeps the job alive server-side.
+      while (job.status === "running") {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        const poll = await getJson<{ success: boolean; job: SyncJob }>(
+          `/api/chats/sync/${job.id}`
+        );
+        job = poll.job;
+        setSyncProgress({ done: job.done, total: job.total, currentPhone: job.currentPhone });
+      }
+      return job;
     },
-    onSuccess: (result) => {
+    onSuccess: (job) => {
+      // Prefix match also refetches the open conversation's messages, so the
+      // history that just landed appears without a manual reload.
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+
+      const withoutHistory = job.failures.length;
       toast({
-        title: "History synced",
+        title: job.status === "error" ? "Sync stopped early" : "Channel sync complete",
         description:
-          `${result.messages} new message${result.messages === 1 ? "" : "s"} from ` +
-          `${result.chats} chat${result.chats === 1 ? "" : "s"}` +
-          (result.errors > 0 ? ` · ${result.errors} error${result.errors === 1 ? "" : "s"}` : ""),
+          `${job.chatsWithHistory}/${job.total} chats with history · ` +
+          `${job.messages} new message${job.messages === 1 ? "" : "s"}` +
+          (withoutHistory > 0
+            ? ` · ${withoutHistory} chat${withoutHistory === 1 ? "" : "s"} without history`
+            : ""),
+        variant: job.status === "error" ? "destructive" : undefined,
       });
+
+      if (job.failures.length > 0) {
+        console.warn("[Inbox] Chats without history:", job.failures);
+        toast({
+          title: "Chats with no history",
+          description: job.failures
+            .slice(0, 3)
+            .map((failure) => `${failure.name || failure.phone}: ${failure.reason}`)
+            .join(" · "),
+          duration: 8000,
+        });
+      }
     },
     onError: (error: any) => {
       toast({
@@ -517,6 +566,9 @@ export default function Inbox() {
         description: error?.error || error?.message || "Please try again.",
         variant: "destructive",
       });
+    },
+    onSettled: () => {
+      setSyncProgress(null);
     },
   });
 
@@ -820,7 +872,7 @@ export default function Inbox() {
                 className="h-8 gap-1 px-2 text-xs"
                 onClick={handleSyncHistory}
                 disabled={!selectedChannelId || syncMutation.isPending}
-                title="Fetch the latest chats and messages from WHAPI"
+                title="Re-sync every chat in this channel from WHAPI"
                 data-testid="button-inbox-sync-history"
               >
                 {syncMutation.isPending ? (
@@ -832,6 +884,27 @@ export default function Inbox() {
               </Button>
             </div>
           </div>
+
+          {syncProgress && (
+            <div className="space-y-1" data-testid="sync-progress">
+              <div className="h-1 w-full overflow-hidden rounded bg-muted">
+                <div
+                  className="h-full bg-primary transition-all duration-300"
+                  style={{
+                    width:
+                      syncProgress.total > 0
+                        ? `${Math.min(100, Math.round((syncProgress.done / syncProgress.total) * 100))}%`
+                        : "10%",
+                  }}
+                />
+              </div>
+              <p className="text-[10px] text-muted-foreground">
+                {syncProgress.total > 0
+                  ? `Syncing ${Math.min(syncProgress.done + 1, syncProgress.total)} of ${syncProgress.total} chats…`
+                  : "Syncing chats…"}
+              </p>
+            </div>
+          )}
 
           {whapiChannels.length > 0 && (
             <Select
@@ -1246,7 +1319,8 @@ export default function Inbox() {
                 <p className="text-sm text-muted-foreground">Loading messages…</p>
               ) : messages.length === 0 ? (
                 <p className="text-sm text-muted-foreground">
-                  No messages yet. Say hello.
+                  No messages stored for this chat. Click Sync to re-sync the whole
+                  channel from WhatsApp.
                 </p>
               ) : (
                 <div className="space-y-2">

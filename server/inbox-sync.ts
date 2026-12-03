@@ -1,8 +1,15 @@
+import { randomUUID } from "node:crypto";
 import { and, desc, eq, isNotNull, isNull, lt, max, or, sql } from "drizzle-orm";
 import { db } from "./db";
 import { channels, chatContacts, chatMessages } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
-import { getWhapiContactProfile, listWhapiChatMessages, listWhapiChats, listWhapiContacts } from "./whapi";
+import {
+  getWhapiContactLid,
+  getWhapiContactProfile,
+  listWhapiChatMessages,
+  listWhapiChats,
+  listWhapiContacts,
+} from "./whapi";
 import {
   extractInboxContent,
   extractInboxPayload,
@@ -50,6 +57,18 @@ export interface InboxSyncResult {
   chats: number;
   messages: number;
   errors: number;
+  /** Chats where WHAPI genuinely holds nothing to display. */
+  empty: number;
+}
+
+/** How one chat's history walk ended. */
+export type ChatSyncStatus = "synced" | "empty" | "lid-unresolved";
+
+export interface ChatSyncOutcome {
+  messages: number;
+  status: ChatSyncStatus;
+  /** Human-readable explanation for an empty or failed chat. */
+  reason: string | null;
 }
 
 /**
@@ -287,22 +306,61 @@ function toUnixSeconds(value: unknown): number | null {
   return Number.isFinite(seconds) ? seconds : null;
 }
 
+function isValidLid(value: unknown): value is string {
+  return typeof value === "string" && /^[0-9]+@lid$/.test(value.trim());
+}
+
+/**
+ * Resolve and persist one contact's LID.
+ *
+ * `GET /contacts` (bulk) only lists saved contacts, so roughly a third of a
+ * busy channel's chats have no LID locally even though they migrated to one.
+ * When the phone JID reports no history we ask `/contacts/{phone}` — the only
+ * reliable per-chat source — and store the answer. A newly discovered LID
+ * clears `history_synced_at` so the chat is backfilled against `<lid>@lid`.
+ */
+async function resolveContactLid(
+  channel: Channel,
+  phone: string,
+  knownLid: string | null
+): Promise<{ lid: string | null; ok: boolean }> {
+  if (isValidLid(knownLid)) return { lid: knownLid.trim(), ok: true };
+
+  const token = channel.whapiChannelToken;
+  if (!token) return { lid: null, ok: false };
+
+  const result = await getWhapiContactLid(token, phone);
+  if (!result.ok) return { lid: null, ok: false };
+  if (!result.lid) return { lid: null, ok: true };
+
+  await db
+    .update(chatContacts)
+    .set({ whapiLid: result.lid, historySyncedAt: null, updatedAt: new Date() })
+    .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
+
+  return { lid: result.lid, ok: true };
+}
+
 /**
  * Sync one chat.
  *
- * Full backfill (first run for a chat, or the manual "Sync"/"Load More") pages
- * `/messages/list` by `offset` until `offset >= total`, then stamps
- * `history_synced_at`. Steady-state only pulls messages newer than our newest
- * (`time_from`), keeping the periodic job cheap so it doesn't exhaust WHAPI's
- * trial-plan limits.
+ * Full backfill (first run for a chat, an empty chat, or the manual "Sync")
+ * pages `/messages/list` by `offset` until `offset >= total`. A LID-migrated
+ * chat answers `total: 0` on its phone JID, so when the phone walk finds
+ * nothing we resolve the LID and walk `<lid>@lid` as well. `history_synced_at`
+ * is only stamped after a definitive walk: a failed LID lookup leaves the chat
+ * unstamped so the next run retries instead of silently skipping it forever.
+ *
+ * Steady-state only pulls messages newer than our newest (`time_from`), keeping
+ * the periodic job cheap so it doesn't exhaust WHAPI's limits.
  */
 async function syncChatMessages(
   channel: Channel,
   phone: string,
   options: { full?: boolean } = {}
-): Promise<number> {
+): Promise<ChatSyncOutcome> {
   const token = channel.whapiChannelToken;
-  if (!token) return 0;
+  if (!token) return { messages: 0, status: "empty", reason: "Channel has no WHAPI token" };
 
   const [contact] = await db
     .select({ historySyncedAt: chatContacts.historySyncedAt, whapiLid: chatContacts.whapiLid })
@@ -312,40 +370,97 @@ async function syncChatMessages(
 
   const needsBackfill = options.full === true || contact?.historySyncedAt == null;
 
-  // A LID-migrated chat answers `total: 0` on its phone JID; the history lives
-  // under `<lid>@lid`. Ask both ids and store everything under the phone, which
-  // is how the rest of the inbox identifies the conversation.
-  const chatIds = inboxMessageChatIds(phone, contact?.whapiLid);
-
   if (needsBackfill) {
     let inserted = 0;
+    // What WHAPI claims exists across the ids we asked. `total: 0` is a
+    // definitive empty chat; `total > 0` with nothing stored means the events
+    // were not displayable (edits, system notices).
+    let reportedTotal = 0;
 
-    for (const chatId of chatIds) {
+    const walk = async (chatId: string): Promise<number> => {
+      let found = 0;
       let offset = 0;
       let total = Infinity;
 
       while (offset < total && offset < MAX_HISTORY_PAGES * MESSAGES_PER_CHAT) {
-        const { messages, total: reportedTotal } = await listWhapiChatMessages(token, chatId, {
+        const page = await listWhapiChatMessages(token, chatId, {
           count: MESSAGES_PER_CHAT,
           offset,
         });
-        if (offset === 0) total = reportedTotal > 0 ? reportedTotal : total;
-        if (messages.length === 0) break;
-        inserted += await upsertChatMessages(channel, phone, messages);
-        offset += messages.length;
-        if (messages.length < MESSAGES_PER_CHAT) break;
+        if (offset === 0) {
+          if (page.total > 0) total = page.total;
+          reportedTotal += page.total;
+        }
+        if (page.messages.length === 0) break;
+        found += await upsertChatMessages(channel, phone, page.messages);
+        offset += page.messages.length;
+        if (page.messages.length < MESSAGES_PER_CHAT) break;
       }
+
+      return found;
+    };
+
+    // Phone JID first: that is the common case and the cheap one.
+    inserted += await walk(`${phone}@s.whatsapp.net`);
+
+    const knownLid = isValidLid(contact?.whapiLid) ? contact!.whapiLid : null;
+    let lidOk = true;
+
+    if (knownLid) {
+      // A migrated chat can keep some history under each id; walk both.
+      inserted += await walk(knownLid.trim());
+    } else if (inserted === 0) {
+      // Nothing under the phone JID: it may be a LID-migrated chat. Resolve
+      // the LID (fail-soft) and retry under `<lid>@lid`.
+      const resolved = await resolveContactLid(channel, phone, null);
+      lidOk = resolved.ok;
+      if (!resolved.ok) {
+        // Inconclusive — leave the chat unstamped so the next run retries.
+        return {
+          messages: 0,
+          status: "lid-unresolved",
+          reason: "Could not resolve the contact LID from WHAPI; will retry",
+        };
+      }
+      if (resolved.lid) inserted += await walk(resolved.lid);
     }
 
-    // Stamp only after a successful walk. A thrown request keeps the contact
-    // unstamped so the next run retries; an empty chat is stamped so we do not
-    // pay for it on every run.
-    await db
-      .update(chatContacts)
-      .set({ historySyncedAt: new Date() })
-      .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
+    if (lidOk) {
+      await db
+        .update(chatContacts)
+        .set({ historySyncedAt: new Date() })
+        .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
+    }
 
-    return inserted;
+    if (inserted > 0) return { messages: inserted, status: "synced", reason: null };
+
+    // Nothing new this walk. If the chat already has stored history it is
+    // healthy — a re-sync of a complete chat inserts zero rows.
+    const [stored] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(chatMessages)
+      .where(
+        and(
+          eq(chatMessages.channelId, channel.id),
+          eq(chatMessages.contactPhone, phone)
+        )
+      );
+    if ((stored?.count ?? 0) > 0) {
+      return { messages: 0, status: "synced", reason: null };
+    }
+
+    if (reportedTotal > 0) {
+      return {
+        messages: 0,
+        status: "empty",
+        reason: `WHAPI holds ${reportedTotal} non-displayable event(s) (edits/system notices) for this chat`,
+      };
+    }
+    return {
+      messages: 0,
+      status: "empty",
+      reason: "WHAPI reports no messages for this chat (phone JID and LID)",
+    };
   }
 
   // Steady-state: forward walk for messages newer than the newest we store.
@@ -362,6 +477,7 @@ async function syncChatMessages(
       : nowSeconds - FIRST_SYNC_LOOKBACK_SECONDS;
 
   let inserted = 0;
+  const chatIds = inboxMessageChatIds(phone, contact?.whapiLid);
   for (const chatId of chatIds) {
     for (
       let offset = 0;
@@ -379,7 +495,13 @@ async function syncChatMessages(
     }
   }
 
-  return inserted;
+  return {
+    messages: inserted,
+    // Steady-state runs only happen for a chat that was already walked to the
+    // end, so a quiet run is still a healthy one — never report it as empty.
+    status: "synced",
+    reason: null,
+  };
 }
 
 /** Sync a single chat's history (used by the "Load More" button). */
@@ -387,9 +509,9 @@ export async function syncChatHistory(
   channel: Channel,
   phone: string,
   options: { full?: boolean } = {}
-): Promise<{ channelId: number; messages: number }> {
-  const messages = await syncChatMessages(channel, phone, options);
-  return { channelId: channel.id, messages };
+): Promise<ChatSyncOutcome & { channelId: number }> {
+  const outcome = await syncChatMessages(channel, phone, options);
+  return { channelId: channel.id, ...outcome };
 }
 
 /**
@@ -400,7 +522,13 @@ export async function syncChannelHistory(
   channel: Channel,
   options: { full?: boolean } = {}
 ): Promise<InboxSyncResult> {
-  const result: InboxSyncResult = { channelId: channel.id, chats: 0, messages: 0, errors: 0 };
+  const result: InboxSyncResult = {
+    channelId: channel.id,
+    chats: 0,
+    messages: 0,
+    errors: 0,
+    empty: 0,
+  };
 
   try {
     result.chats = await syncChannelChats(channel);
@@ -426,7 +554,15 @@ export async function syncChannelHistory(
 
   for (const contact of contacts) {
     try {
-      result.messages += await syncChatMessages(channel, contact.contactPhone, options);
+      const outcome = await syncChatMessages(channel, contact.contactPhone, options);
+      result.messages += outcome.messages;
+      if (outcome.status === "empty") result.empty += 1;
+      if (outcome.status === "lid-unresolved") {
+        result.errors += 1;
+        console.warn(
+          `[InboxSync] ${contact.contactPhone} (channel ${channel.id}): ${outcome.reason}`
+        );
+      }
     } catch (error: any) {
       result.errors += 1;
       console.warn(
@@ -467,6 +603,220 @@ export async function syncChannelHistory(
   }
 
   return result;
+}
+
+/**
+ * Full-channel sync job.
+ *
+ * The manual "Sync" button used to call `syncChannelHistory`, which is capped at
+ * `CHATS_PER_RUN` so the periodic job stays cheap — on a 92-chat channel that
+ * silently left most chats untouched. A full sync instead walks every chat and
+ * reports progress, so the UI can show "Syncing X of N chats…" and the reason
+ * for any chat that comes back empty.
+ */
+export interface InboxSyncFailure {
+  phone: string;
+  name: string | null;
+  reason: string;
+}
+
+export interface InboxSyncJob {
+  id: string;
+  userId: number;
+  channelId: number;
+  channelLabel: string;
+  status: "running" | "done" | "error";
+  total: number;
+  done: number;
+  messages: number;
+  chatsWithHistory: number;
+  emptyChats: number;
+  errors: number;
+  currentPhone: string | null;
+  failures: InboxSyncFailure[];
+  startedAt: string;
+  finishedAt: string | null;
+  error: string | null;
+}
+
+const SYNC_JOB_TTL_MS = 60 * 60 * 1000;
+const syncJobs = new Map<string, InboxSyncJob>();
+const channelSyncJobs = new Map<number, string>();
+
+function pruneSyncJobs(): void {
+  const cutoff = Date.now() - SYNC_JOB_TTL_MS;
+  for (const [id, job] of Array.from(syncJobs.entries())) {
+    if (job.status === "running") continue;
+    if (new Date(job.startedAt).getTime() >= cutoff) continue;
+    syncJobs.delete(id);
+    if (channelSyncJobs.get(job.channelId) === id) channelSyncJobs.delete(job.channelId);
+  }
+}
+
+/** Look up a running or recent full sync job (used by the progress poller). */
+export function getInboxSyncJob(jobId: string): InboxSyncJob | null {
+  return syncJobs.get(jobId) ?? null;
+}
+
+interface FullSyncContact {
+  contactPhone: string;
+  contactName: string | null;
+  hasMessages: boolean;
+}
+
+async function runFullChannelSync(
+  job: InboxSyncJob,
+  channel: Channel,
+  contacts: FullSyncContact[]
+): Promise<void> {
+  const started = Date.now();
+
+  try {
+    for (const contact of contacts) {
+      job.currentPhone = contact.contactPhone;
+      try {
+        // A full sync re-walks every chat: it is the explicit "fix everything"
+        // action, and the walk is cheap for chats that are already complete.
+        const outcome = await syncChatMessages(channel, contact.contactPhone, { full: true });
+        job.messages += outcome.messages;
+
+        if (outcome.messages > 0 || contact.hasMessages) {
+          job.chatsWithHistory += 1;
+        }
+
+        if (outcome.status === "empty") {
+          job.emptyChats += 1;
+          // Only surface chats the user sees as empty; a chat that already has
+          // stored history is not a failure.
+          if (!contact.hasMessages) {
+            job.failures.push({
+              phone: contact.contactPhone,
+              name: contact.contactName,
+              reason: outcome.reason ?? "WHAPI returned no messages",
+            });
+          }
+        } else if (outcome.status === "lid-unresolved") {
+          job.errors += 1;
+          job.failures.push({
+            phone: contact.contactPhone,
+            name: contact.contactName,
+            reason: outcome.reason ?? "Could not resolve LID",
+          });
+          console.warn(
+            `[InboxSync] Full sync: ${contact.contactPhone} (channel ${channel.id}) — ${outcome.reason}`
+          );
+        }
+      } catch (error: any) {
+        job.errors += 1;
+        const reason = error?.message || String(error);
+        job.failures.push({ phone: contact.contactPhone, name: contact.contactName, reason });
+        console.warn(
+          `[InboxSync] Full sync failed for ${contact.contactPhone} (channel ${channel.id}): ${reason}`
+        );
+      } finally {
+        job.done += 1;
+      }
+    }
+    job.status = "done";
+  } catch (error: any) {
+    job.status = "error";
+    job.error = error?.message || String(error);
+    console.warn(
+      `[InboxSync] Full sync crashed for channel ${channel.id}:`,
+      error?.message || error
+    );
+  } finally {
+    job.currentPhone = null;
+    job.finishedAt = new Date().toISOString();
+    const seconds = Math.round((Date.now() - started) / 1000);
+    console.log(
+      `[InboxSync] Full sync channel ${channel.id} (${channel.label}): ` +
+        `${job.done}/${job.total} chats, ${job.messages} new messages, ` +
+        `${job.chatsWithHistory} with history, ${job.emptyChats} empty, ` +
+        `${job.errors} errors (${seconds}s)`
+    );
+    if (job.failures.length > 0) {
+      console.log(
+        `[InboxSync] Channel ${channel.id} chats without history: ` +
+          job.failures.map((f) => `${f.phone} (${f.reason})`).join("; ")
+      );
+    }
+    pruneSyncJobs();
+  }
+}
+
+/**
+ * Start a full-channel sync. Returns immediately with the job state; the work
+ * continues in the background and is polled via `getInboxSyncJob`.
+ *
+ * If a job is already running for this channel, that job is returned instead of
+ * starting a second one, so a double click cannot hammer WHAPI.
+ */
+export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJob> {
+  const runningId = channelSyncJobs.get(channel.id);
+  if (runningId) {
+    const running = syncJobs.get(runningId);
+    if (running && running.status === "running") return running;
+  }
+
+  // Refresh the chat list first so newly active chats are included and `total`
+  // is accurate. A failure here must not abort the message walk.
+  let chatListError: string | null = null;
+  try {
+    await syncChannelChats(channel);
+  } catch (error: any) {
+    chatListError = error?.message || String(error);
+    console.warn(
+      `[InboxSync] Full sync chat list failed for channel ${channel.id}: ${chatListError}`
+    );
+  }
+
+  const contacts = await db
+    .select({
+      contactPhone: chatContacts.contactPhone,
+      contactName: chatContacts.contactName,
+      hasMessages: sql<boolean>`EXISTS (
+        SELECT 1 FROM ${chatMessages}
+        WHERE ${chatMessages.channelId} = ${chatContacts.channelId}
+          AND ${chatMessages.contactPhone} = ${chatContacts.contactPhone}
+      )`,
+    })
+    .from(chatContacts)
+    .where(eq(chatContacts.channelId, channel.id))
+    .orderBy(desc(sql`COALESCE(${chatContacts.lastMessageAt}, ${chatContacts.createdAt})`));
+
+  const job: InboxSyncJob = {
+    id: randomUUID(),
+    userId: channel.userId,
+    channelId: channel.id,
+    channelLabel: channel.label,
+    status: "running",
+    total: contacts.length,
+    done: 0,
+    messages: 0,
+    chatsWithHistory: 0,
+    emptyChats: 0,
+    errors: chatListError ? 1 : 0,
+    currentPhone: null,
+    failures: chatListError
+      ? [{ phone: "", name: null, reason: `Chat list refresh failed: ${chatListError}` }]
+      : [],
+    startedAt: new Date().toISOString(),
+    finishedAt: null,
+    error: null,
+  };
+
+  syncJobs.set(job.id, job);
+  channelSyncJobs.set(channel.id, job.id);
+  console.log(
+    `[InboxSync] Full sync started for channel ${channel.id} (${channel.label}): ${job.total} chats`
+  );
+
+  void runFullChannelSync(job, channel, contacts).catch((error: any) => {
+    console.warn(`[InboxSync] Full sync job crashed:`, error?.message || error);
+  });
+
+  return job;
 }
 
 async function activeWhapiChannels(): Promise<Channel[]> {

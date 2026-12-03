@@ -19,8 +19,9 @@ import {
 import { isSubscriptionExempt } from "./demo-account";
 import {
   buildChatMessageRow,
+  getInboxSyncJob,
   refreshContactProfile,
-  syncChannelHistory,
+  startFullChannelSync,
   syncChatHistory,
 } from "./inbox-sync";
 import { UPLOADS_ROOT, UPLOADS_URL_PREFIX } from "./uploads";
@@ -550,7 +551,9 @@ export function registerInboxRoutes(app: Express) {
     }
   });
 
-  // Manual "Sync History": pull the chat list + newest messages from WHAPI.
+  // Manual "Sync": re-sync EVERY chat in the channel, not just the newest 30.
+  // Returns a job immediately; the client polls GET /api/chats/sync/:jobId so
+  // the UI can show "Syncing X of N chats…" and then the per-chat failures.
   app.post("/api/chats/sync", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const userId = effectiveUserId(req);
@@ -569,14 +572,23 @@ export function registerInboxRoutes(app: Express) {
           .json({ error: "Inbox sync currently supports QR (WHAPI) channels only." });
       }
 
-      const result = await syncChannelHistory(channel, { full: true });
-      res.json({ success: true, ...result });
+      const job = await startFullChannelSync(channel);
+      res.status(202).json({ success: true, job });
     } catch (error: any) {
       console.error("[Inbox] Sync error:", error);
       res.status(502).json({
         error: error?.message || "Failed to sync history from WHAPI",
       });
     }
+  });
+
+  // Progress for a full-channel sync started by POST /api/chats/sync.
+  app.get("/api/chats/sync/:jobId", requireAuth, async (req: AuthRequest, res: Response) => {
+    const job = getInboxSyncJob(req.params.jobId);
+    if (!job || job.userId !== effectiveUserId(req)) {
+      return res.status(404).json({ error: "Sync job not found" });
+    }
+    res.json({ success: true, job });
   });
 
   // Per-chat "Load More": backfill one conversation's older history from WHAPI.

@@ -93,6 +93,38 @@ export async function listWhapiContacts(
   });
 }
 
+/** Result of a single-contact LID lookup. */
+export interface WhapiContactLid {
+  /** True when the gateway answered (even if the contact has no LID). */
+  ok: boolean;
+  lid: string | null;
+}
+
+/**
+ * Resolve one contact's LID (`GET /contacts/{id}`).
+ *
+ * The bulk `GET /contacts` list only contains contacts the account has saved —
+ * on a busy channel it covers barely half of the chats — so a LID-migrated chat
+ * can be missing from it. The per-contact endpoint resolves any chat the
+ * gateway knows and is the reliable fallback for the history sync.
+ *
+ * `ok: false` means the request itself failed (402/429/network) and the caller
+ * must retry later; `ok: true, lid: null` is a definitive "no LID".
+ */
+export async function getWhapiContactLid(
+  channelToken: string,
+  contactId: string
+): Promise<WhapiContactLid> {
+  const encoded = encodeURIComponent(contactId).replace(/%40/g, "@");
+  try {
+    const data = await readWhapiJson(`/contacts/${encoded}`, channelToken);
+    const lid = typeof data?.lid === "string" ? data.lid.trim() : "";
+    return { ok: true, lid: /^[0-9]+@lid$/.test(lid) ? lid : null };
+  } catch {
+    return { ok: false, lid: null };
+  }
+}
+
 /** Public WhatsApp profile fields we keep locally (Stage 2 CRM basics). */
 export interface WhapiContactProfile {
   name: string | null;
