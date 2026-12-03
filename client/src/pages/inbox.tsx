@@ -19,11 +19,13 @@ import {
   RotateCcw,
   Search,
   Send,
+  Settings,
   Smile,
   Star,
   StickyNote,
   Tag,
   Trash2,
+  Users,
   X,
 } from "lucide-react";
 import { Link } from "wouter";
@@ -50,6 +52,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import ContactAvatar from "@/components/contact-avatar";
 import { useToast } from "@/hooks/use-toast";
@@ -178,6 +181,30 @@ type QuickReply = {
   id: number;
   shortcut: string;
   content: string;
+};
+
+/** A WHAPI template from the Templates tab (bulk/campaign templates). */
+type WhapiTemplate = {
+  id: number;
+  title: string;
+  header: string | null;
+  body: string;
+  footer: string | null;
+  buttons: Array<{ text?: string; type?: string; value?: string; id?: string }> | null;
+  messageType: string;
+};
+
+type GroupMember = {
+  id: string;
+  name: string | null;
+  isAdmin: boolean;
+};
+
+type ChatsResponse = {
+  chats: Conversation[];
+  filter: ChatFilter;
+  counts: ChatCounts;
+  identityId: number;
 };
 
 const CHATS_POLL_MS = 7000;
@@ -320,6 +347,10 @@ export default function Inbox() {
   const [forwardMessage, setForwardMessage] = useState<InboxMessage | null>(null);
   const [forwardTo, setForwardTo] = useState("");
   const [reactionPickerFor, setReactionPickerFor] = useState<number | null>(null);
+  const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
+  const [markUnreadDraft, setMarkUnreadDraft] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const [attachment, setAttachment] = useState<{
     dataUrl: string;
     mediaType: "image" | "document";
@@ -364,21 +395,59 @@ export default function Inbox() {
     setSelectedChannelId((active ?? whapiChannels[0]).id);
   }, [whapiChannels, selectedChannelId]);
 
-  const { data: chatsData, isLoading: chatsLoading } = useQuery<{
-    chats: Conversation[];
-    filter: ChatFilter;
-    counts: ChatCounts;
-  }>({
-    queryKey: ["/api/chats", selectedChannelId, filter],
-    queryFn: () =>
-      getJson(`/api/chats?channelId=${selectedChannelId}&filter=${filter}`),
+  const { data: chatsData, isLoading: chatsLoading } = useQuery<ChatsResponse>({
+    // One cached list per channel (no filter in the key): tabs are derived on the
+    // client so switching All/Mine/Unassigned/Resolved/Groups is instant.
+    queryKey: ["/api/chats", selectedChannelId, "full"],
+    queryFn: () => getJson(`/api/chats?channelId=${selectedChannelId}&scope=full`),
     enabled: selectedChannelId !== null,
     placeholderData: keepPreviousData,
     refetchInterval: selectedChannelId !== null ? CHATS_POLL_MS : false,
   });
 
-  const conversations = chatsData?.chats ?? [];
-  const counts = chatsData?.counts ?? { all: 0, mine: 0, unassigned: 0, resolved: 0, groups: 0 };
+  const allConversations = chatsData?.chats ?? [];
+  const identityId = chatsData?.identityId ?? null;
+
+  const conversations = useMemo(() => {
+    const openOneToOne = allConversations.filter(
+      (conversation) => !conversation.isGroup && conversation.status !== "resolved"
+    );
+    switch (filter) {
+      case "mine":
+        return openOneToOne.filter(
+          (conversation) =>
+            conversation.assignedTo !== null && conversation.assignedTo === identityId
+        );
+      case "unassigned":
+        return openOneToOne.filter((conversation) => conversation.assignedTo === null);
+      case "resolved":
+        return allConversations.filter(
+          (conversation) => !conversation.isGroup && conversation.status === "resolved"
+        );
+      case "groups":
+        return allConversations.filter((conversation) => conversation.isGroup);
+      default:
+        return openOneToOne;
+    }
+  }, [allConversations, filter, identityId]);
+
+  const counts = useMemo<ChatCounts>(() => {
+    const openOneToOne = allConversations.filter(
+      (conversation) => !conversation.isGroup && conversation.status !== "resolved"
+    );
+    return {
+      all: openOneToOne.length,
+      mine: openOneToOne.filter(
+        (conversation) =>
+          conversation.assignedTo !== null && conversation.assignedTo === identityId
+      ).length,
+      unassigned: openOneToOne.filter((conversation) => conversation.assignedTo === null).length,
+      resolved: allConversations.filter(
+        (conversation) => !conversation.isGroup && conversation.status === "resolved"
+      ).length,
+      groups: allConversations.filter((conversation) => conversation.isGroup).length,
+    };
+  }, [allConversations, identityId]);
 
   const { data: assigneesData } = useQuery<{ assignees: Assignee[] }>({
     queryKey: ["/api/chats/assignees"],
@@ -414,6 +483,28 @@ export default function Inbox() {
   });
   const allLabels = labelsData?.labels ?? [];
 
+  // Group members are only fetched when the modal is open.
+  const { data: membersData, isLoading: membersLoading } = useQuery<{
+    members: GroupMember[];
+    name: string | null;
+  }>({
+    queryKey: ["/api/chats", selectedPhone, "members", selectedChannelId],
+    queryFn: () =>
+      getJson(
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/members?channelId=${selectedChannelId}`
+      ),
+    enabled: membersOpen && selectedPhone !== null && selectedChannelId !== null,
+  });
+  const groupMembers = membersData?.members ?? [];
+
+  // WHAPI templates (the "Templates" tab), loaded on demand for the composer.
+  const { data: whapiTemplates = [], isLoading: templatesLoading } = useQuery<
+    WhapiTemplate[]
+  >({
+    queryKey: ["/api/templates"],
+    enabled: templatesOpen,
+  });
+
   const filteredConversations = useMemo(() => {
     const term = search.trim().toLowerCase();
     if (!term) return conversations;
@@ -425,6 +516,10 @@ export default function Inbox() {
 
   const selectedConversation = conversations.find(
     (conversation) => conversation.contactPhone === selectedPhone
+  );
+
+  const isChatMuted = Boolean(
+    selectedConversation?.mutedUntil && new Date(selectedConversation.mutedUntil) > new Date()
   );
 
   const selectedLabels = selectedConversation?.labels ?? [];
@@ -989,6 +1084,93 @@ export default function Inbox() {
     messageActionMutation.mutate({ message, action, ...extra });
   };
 
+  type ChatSettingsPatch = {
+    pin?: boolean;
+    muted?: boolean;
+    markUnread?: boolean;
+    ephemeral?: "none" | "day" | "week" | "quarter";
+  };
+
+  // Chat-level settings (Stage 4). The conversation row updates optimistically;
+  // the provider call is mirrored locally by the server.
+  const chatSettingsMutation = useMutation({
+    mutationFn: async (patch: ChatSettingsPatch) => {
+      const res = await apiRequest(
+        "PATCH",
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/settings`,
+        { channelId: selectedChannelId, ...patch }
+      );
+      return (await res.json()) as {
+        success: boolean;
+        settings: {
+          pinned: boolean;
+          mutedUntil: string | null;
+          ephemeral: string | null;
+          markUnread?: boolean;
+        };
+      };
+    },
+    onMutate: async (patch) => {
+      await queryClient.cancelQueries({ queryKey: ["/api/chats"] });
+      const snapshot = queryClient.getQueriesData({ queryKey: ["/api/chats"] });
+      queryClient.setQueriesData({ queryKey: ["/api/chats"] }, (old) => {
+        if (!old) return old;
+        const data = old as Partial<ChatsResponse>;
+        if (!Array.isArray(data.chats)) return old;
+        return {
+          ...data,
+          chats: data.chats.map((conversation) => {
+            if (conversation.contactPhone !== selectedPhone) return conversation;
+            const next = { ...conversation };
+            if (patch.pin !== undefined) next.pinned = patch.pin;
+            if (patch.muted !== undefined) {
+              next.mutedUntil = patch.muted
+                ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()
+                : null;
+            }
+            if (patch.ephemeral !== undefined) next.ephemeral = patch.ephemeral;
+            return next;
+          }),
+        };
+      });
+      return { snapshot };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      if (selectedPhone && selectedChannelId !== null) {
+        queryClient.invalidateQueries({ queryKey: messagesKey });
+      }
+    },
+    onError: (error: any, _patch, context) => {
+      if (context?.snapshot) {
+        for (const [key, data] of context.snapshot) {
+          queryClient.setQueryData(key, data);
+        }
+      }
+      toast({
+        title: "Could not update chat settings",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const insertTemplate = (template: WhapiTemplate) => {
+    const parts: string[] = [];
+    if (template.header) parts.push(template.header);
+    if (template.body) parts.push(template.body);
+    if (template.footer) parts.push(template.footer);
+    const buttonLines = (template.buttons ?? [])
+      .map((button) => button?.text)
+      .filter((text): text is string => Boolean(text))
+      .map((text) => `• ${text}`);
+    if (buttonLines.length > 0) parts.push(buttonLines.join("\n"));
+    const text = parts.join("\n\n");
+    setDraft((current) => (current.trim() ? `${current}\n\n${text}` : text));
+    setTemplatesOpen(false);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
   const createLabelMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/labels", { name: newLabelName.trim() });
@@ -1370,6 +1552,18 @@ export default function Inbox() {
                 )}
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {selectedConversation?.isGroup && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-8 gap-1 px-2 text-xs"
+                    onClick={() => setMembersOpen(true)}
+                    data-testid="button-chat-members"
+                  >
+                    <Users className="h-3.5 w-3.5" />
+                    Members
+                  </Button>
+                )}
                 <Popover open={labelsOpen} onOpenChange={setLabelsOpen}>
                   <PopoverTrigger asChild>
                     <Button
@@ -1535,6 +1729,20 @@ export default function Inbox() {
                     <History className="h-3.5 w-3.5" />
                   )}
                   Load More
+                </Button>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  className="h-8 w-8"
+                  onClick={() => {
+                    setMarkUnreadDraft(false);
+                    setChatSettingsOpen(true);
+                  }}
+                  title="Chat settings"
+                  aria-label="Chat settings"
+                  data-testid="button-chat-settings"
+                >
+                  <Settings className="h-4 w-4" />
                 </Button>
               </div>
             </div>
@@ -1900,6 +2108,17 @@ export default function Inbox() {
                 >
                   <Paperclip className="h-5 w-5" />
                 </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  type="button"
+                  onClick={() => setTemplatesOpen(true)}
+                  aria-label="Insert a template"
+                  title="Templates"
+                  data-testid="button-inbox-template"
+                >
+                  <FileText className="h-5 w-5" />
+                </Button>
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -2179,6 +2398,199 @@ export default function Inbox() {
               Forward
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Chat settings: pin, mute, read/unread, disappearing messages */}
+      <Dialog open={chatSettingsOpen} onOpenChange={setChatSettingsOpen}>
+        <DialogContent className="sm:max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Chat settings</DialogTitle>
+            <DialogDescription>
+              These preferences are saved to WhatsApp and to this inbox.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-1">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">Pin chat</p>
+                <p className="text-xs text-muted-foreground">Keep this chat at the top.</p>
+              </div>
+              <Switch
+                checked={Boolean(selectedConversation?.pinned)}
+                disabled={chatSettingsMutation.isPending}
+                onCheckedChange={(checked) => chatSettingsMutation.mutate({ pin: checked })}
+                data-testid="switch-chat-pin"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">Mute notifications</p>
+                <p className="text-xs text-muted-foreground">Silence alerts for this chat.</p>
+              </div>
+              <Switch
+                checked={isChatMuted}
+                disabled={chatSettingsMutation.isPending}
+                onCheckedChange={(checked) => chatSettingsMutation.mutate({ muted: checked })}
+                data-testid="switch-chat-mute"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">Mark as unread</p>
+                <p className="text-xs text-muted-foreground">Show the unread badge again.</p>
+              </div>
+              <Switch
+                checked={markUnreadDraft}
+                disabled={chatSettingsMutation.isPending}
+                onCheckedChange={(checked) => {
+                  setMarkUnreadDraft(checked);
+                  chatSettingsMutation.mutate({ markUnread: checked });
+                }}
+                data-testid="switch-chat-unread"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">Disappearing messages</p>
+              <Select
+                value={selectedConversation?.ephemeral ?? "none"}
+                disabled={chatSettingsMutation.isPending}
+                onValueChange={(value) =>
+                  chatSettingsMutation.mutate({
+                    ephemeral: value as "none" | "day" | "week" | "quarter",
+                  })
+                }
+              >
+                <SelectTrigger data-testid="select-chat-ephemeral">
+                  <SelectValue placeholder="Off" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Off</SelectItem>
+                  <SelectItem value="day">24 hours</SelectItem>
+                  <SelectItem value="week">7 days</SelectItem>
+                  <SelectItem value="quarter">90 days</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setChatSettingsOpen(false)}>
+              Done
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Group members */}
+      <Dialog open={membersOpen} onOpenChange={setMembersOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{membersData?.name || selectedConversation?.contactName || "Group members"}</DialogTitle>
+            <DialogDescription>
+              {groupMembers.length > 0
+                ? `${groupMembers.length} participant${groupMembers.length === 1 ? "" : "s"}`
+                : "Participants in this group."}
+            </DialogDescription>
+          </DialogHeader>
+          {membersLoading ? (
+            <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              Loading members…
+            </div>
+          ) : groupMembers.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              No members found for this group.
+            </p>
+          ) : (
+            <ScrollArea className="max-h-80">
+              <ul className="space-y-1 pr-2">
+                {groupMembers.map((member) => (
+                  <li
+                    key={member.id}
+                    className="flex items-center gap-2 rounded-md px-2 py-1.5"
+                    data-testid="group-member-row"
+                  >
+                    <ContactAvatar
+                      name={member.name}
+                      phone={member.id.split("@")[0]}
+                      src={null}
+                      className="h-7 w-7 text-xs"
+                    />
+                    <span className="min-w-0 flex-1 truncate text-sm">
+                      {member.name || member.id.split("@")[0]}
+                    </span>
+                    {member.isAdmin && (
+                      <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
+                        Admin
+                      </Badge>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </ScrollArea>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Templates from the Templates tab */}
+      <Dialog open={templatesOpen} onOpenChange={setTemplatesOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>Templates</DialogTitle>
+            <DialogDescription>Insert a saved template into your message.</DialogDescription>
+          </DialogHeader>
+          {templatesLoading ? (
+            <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              Loading templates…
+            </div>
+          ) : whapiTemplates.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              No templates yet. Create one in the Templates tab.
+            </p>
+          ) : (
+            <ScrollArea className="max-h-96">
+              <div className="space-y-2 pr-2">
+                {whapiTemplates.map((template) => (
+                  <button
+                    key={template.id}
+                    type="button"
+                    onClick={() => insertTemplate(template)}
+                    className="w-full rounded-md border p-2.5 text-left transition-colors hover:bg-accent"
+                    data-testid="template-row"
+                  >
+                    <p className="truncate text-sm font-medium">{template.title}</p>
+                    {template.header && (
+                      <p className="truncate text-xs font-medium text-muted-foreground">
+                        {template.header}
+                      </p>
+                    )}
+                    <p className="line-clamp-2 whitespace-pre-wrap text-xs text-muted-foreground">
+                      {template.body}
+                    </p>
+                    {(template.buttons?.length ?? 0) > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {template.buttons!.map((button, index) =>
+                          button?.text ? (
+                            <Badge
+                              key={`${template.id}-${index}`}
+                              variant="outline"
+                              className="text-[10px]"
+                            >
+                              {button.text}
+                            </Badge>
+                          ) : null
+                        )}
+                      </div>
+                    )}
+                  </button>
+                ))}
+              </div>
+            </ScrollArea>
+          )}
         </DialogContent>
       </Dialog>
     </div>

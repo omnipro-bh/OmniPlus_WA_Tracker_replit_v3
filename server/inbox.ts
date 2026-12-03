@@ -13,6 +13,8 @@ import { fetchWhapiMedia } from "./whapi";
 import {
   deleteWhapiMessage,
   forwardWhapiMessage,
+  getWhapiGroup,
+  patchWhapiChat,
   pinWhapiMessage,
   reactToWhapiMessage,
   starWhapiMessage,
@@ -350,7 +352,7 @@ async function loadChatCounts(
 async function loadDbConversations(
   userId: number,
   channelId: number | null,
-  filter: ChatFilter,
+  filter: ChatFilter | null,
   identityId: number
 ): Promise<InboxConversation[]> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
@@ -359,15 +361,17 @@ async function loadDbConversations(
   const statusExpr = sql`COALESCE(ct.status, 'open')`;
   const notGroup = sql`COALESCE(ct.is_group, false) = false`;
   const filterClause =
-    filter === "groups"
-      ? sql`ct.is_group = true`
-      : filter === "resolved"
-        ? sql`${statusExpr} = 'resolved' AND ${notGroup}`
-        : filter === "unassigned"
-          ? sql`${statusExpr} = 'open' AND ct.assigned_to IS NULL AND ${notGroup}`
-          : filter === "mine"
-            ? sql`${statusExpr} = 'open' AND ct.assigned_to = ${identityId} AND ${notGroup}`
-            : sql`${statusExpr} = 'open' AND ${notGroup}`;
+    filter === null
+      ? sql`TRUE`
+      : filter === "groups"
+        ? sql`ct.is_group = true`
+        : filter === "resolved"
+          ? sql`${statusExpr} = 'resolved' AND ${notGroup}`
+          : filter === "unassigned"
+            ? sql`${statusExpr} = 'open' AND ct.assigned_to IS NULL AND ${notGroup}`
+            : filter === "mine"
+              ? sql`${statusExpr} = 'open' AND ct.assigned_to = ${identityId} AND ${notGroup}`
+              : sql`${statusExpr} = 'open' AND ${notGroup}`;
 
   const result = await db.execute(sql`
     WITH last AS (
@@ -401,19 +405,7 @@ async function loadDbConversations(
       COALESCE(l.contact_phone, ct.contact_phone) AS "contactPhone",
       COALESCE(ct.is_group, false) AS "isGroup",
       ct.id AS "contactId",
-      COALESCE(
-        ct.contact_name,
-        l.contact_name,
-        (
-          SELECT n.contact_name
-          FROM chat_messages n
-          WHERE n.channel_id = COALESCE(l.channel_id, ct.channel_id)
-            AND n.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
-            AND n.contact_name IS NOT NULL
-          ORDER BY n.created_at DESC
-          LIMIT 1
-        )
-      ) AS "contactName",
+      COALESCE(ct.contact_name, l.contact_name) AS "contactName",
       COALESCE(l.content, '') AS "lastMessage",
       COALESCE(l.direction, 'in') AS "lastDirection",
       COALESCE(l.created_at, ct.last_message_at) AS "lastMessageAt",
@@ -537,11 +529,15 @@ export function registerInboxRoutes(app: Express) {
       const channelId = parseOptionalId(req.query.channelId);
       const filter = parseChatFilter(req.query.filter);
       const identityId = identityUserId(req);
+      // `scope=full` returns every conversation (open + resolved + groups) in a
+      // single query so the client can switch tabs instantly from cache instead
+      // of re-fetching per filter.
+      const fullScope = String(req.query.scope ?? "").trim().toLowerCase() === "full";
       const [conversations, counts] = await Promise.all([
-        loadDbConversations(userId, channelId, filter, identityId),
+        loadDbConversations(userId, channelId, fullScope ? null : filter, identityId),
         loadChatCounts(userId, channelId, identityId),
       ]);
-      res.json({ chats: conversations, filter, counts });
+      res.json({ chats: conversations, filter, counts, identityId });
     } catch (error: any) {
       console.error("[Inbox] List chats error:", error);
       res.status(500).json({ error: "Failed to load conversations" });
@@ -1244,7 +1240,8 @@ export function registerInboxRoutes(app: Express) {
           if (!providerId) {
             return res.status(400).json({ error: "This message cannot be reacted to." });
           }
-          await reactToWhapiMessage(token, providerId, emoji);
+          const providerResult = await reactToWhapiMessage(token, providerId, emoji);
+          console.log(`[Inbox] react ${providerId} ->`, JSON.stringify(providerResult));
           [updated] = await db
             .update(chatMessages)
             .set({ reaction: emoji || null, updatedAt: now })
@@ -1255,31 +1252,34 @@ export function registerInboxRoutes(app: Express) {
           if (!providerId) {
             return res.status(400).json({ error: "This message cannot be starred." });
           }
-          await starWhapiMessage(token, providerId, starred);
+          const providerResult = await starWhapiMessage(token, providerId, starred);
+          console.log(`[Inbox] star ${providerId} (${starred}) ->`, JSON.stringify(providerResult));
           [updated] = await db
             .update(chatMessages)
             .set({ starred, updatedAt: now })
             .where(eq(chatMessages.id, row.id))
             .returning();
+          console.log(`[Inbox] star local row ${row.id} -> starred=${updated?.starred}`);
         } else if (action === "pin") {
           const pinned = Boolean(req.body?.value);
           if (!providerId) {
             return res.status(400).json({ error: "This message cannot be pinned." });
           }
-          if (pinned) {
-            await pinWhapiMessage(token, providerId, "day");
-          } else {
-            await unpinWhapiMessage(token, providerId);
-          }
+          const providerResult = pinned
+            ? await pinWhapiMessage(token, providerId, "day")
+            : await unpinWhapiMessage(token, providerId);
+          console.log(`[Inbox] pin ${providerId} (${pinned}) ->`, JSON.stringify(providerResult));
           [updated] = await db
             .update(chatMessages)
             .set({ pinned, updatedAt: now })
             .where(eq(chatMessages.id, row.id))
             .returning();
+          console.log(`[Inbox] pin local row ${row.id} -> pinned=${updated?.pinned}`);
         } else if (action === "delete") {
           if (providerId) {
             try {
-              await deleteWhapiMessage(token, providerId);
+              const providerResult = await deleteWhapiMessage(token, providerId);
+              console.log(`[Inbox] delete ${providerId} ->`, JSON.stringify(providerResult));
             } catch (error: any) {
               // 404 = already gone on WhatsApp; the local row can still go.
               if (error?.status !== 404) throw error;
@@ -1295,7 +1295,8 @@ export function registerInboxRoutes(app: Express) {
           if (!providerId) {
             return res.status(400).json({ error: "This message cannot be forwarded." });
           }
-          await forwardWhapiMessage(token, providerId, to);
+          const providerResult = await forwardWhapiMessage(token, providerId, to);
+          console.log(`[Inbox] forward ${providerId} -> ${to}:`, JSON.stringify(providerResult));
           return res.json({ success: true, forwardedTo: to });
         }
 
@@ -1307,6 +1308,238 @@ export function registerInboxRoutes(app: Express) {
         const status =
           error?.status && error.status >= 400 && error.status < 500 ? 400 : 502;
         res.status(status).json({ error: providerMessage });
+      }
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // Chat settings (Stage 4): pin, mute, read/unread, disappearing messages
+  // ---------------------------------------------------------------------------
+
+  app.patch(
+    "/api/chats/:contactPhone/settings",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.body?.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+        if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+          return res
+            .status(400)
+            .json({ error: "Chat settings are only available for connected channels." });
+        }
+
+        const [contact] = await db
+          .select()
+          .from(chatContacts)
+          .where(
+            and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone))
+          )
+          .limit(1);
+        const isGroup = contact?.isGroup ?? false;
+
+        const body = req.body ?? {};
+        const has = (key: string) => body[key] !== undefined;
+
+        const providerPatch: {
+          pin?: boolean;
+          muteUntil?: number;
+          markUnread?: boolean;
+          ephemeral?: "none" | "day" | "week" | "quarter";
+        } = {};
+        const dbPatch: Record<string, unknown> = {};
+        const now = new Date();
+
+        if (has("pin")) {
+          const pin = Boolean(body.pin);
+          providerPatch.pin = pin;
+          dbPatch.pinned = pin;
+        }
+        if (has("muted")) {
+          const muted = Boolean(body.muted);
+          // WHAPI takes milliseconds; 0 unmutes. We mirror a 1-year mute locally.
+          const oneYearMs = 365 * 24 * 60 * 60 * 1000;
+          providerPatch.muteUntil = muted ? Date.now() + oneYearMs : 0;
+          dbPatch.mutedUntil = muted ? new Date(Date.now() + oneYearMs) : null;
+        }
+        if (has("markUnread")) {
+          providerPatch.markUnread = Boolean(body.markUnread);
+        }
+        if (has("ephemeral")) {
+          const ephemeral = String(body.ephemeral ?? "").trim().toLowerCase();
+          if (!["none", "day", "week", "quarter"].includes(ephemeral)) {
+            return res.status(400).json({ error: "Invalid disappearing-messages value" });
+          }
+          providerPatch.ephemeral = ephemeral as "none" | "day" | "week" | "quarter";
+          dbPatch.ephemeral = ephemeral;
+        }
+
+        if (Object.keys(providerPatch).length === 0) {
+          return res.status(400).json({ error: "No settings to update" });
+        }
+
+        const providerResult = await patchWhapiChat(
+          channel.whapiChannelToken,
+          whapiChatId(phone, isGroup),
+          providerPatch
+        );
+        console.log(
+          `[Inbox] chat settings ${phone} ->`,
+          JSON.stringify({ patch: providerPatch, result: providerResult })
+        );
+
+        // Mirror the settings locally so the UI reflects them without a round-trip.
+        if (Object.keys(dbPatch).length > 0) {
+          dbPatch.updatedAt = now;
+          await db
+            .insert(chatContacts)
+            .values({
+              userId,
+              channelId: channel.id,
+              provider: "whapi" as const,
+              contactPhone: phone,
+              contactName: contact?.contactName ?? null,
+              lastSyncedAt: now,
+              updatedAt: now,
+              ...dbPatch,
+            })
+            .onConflictDoUpdate({
+              target: [chatContacts.channelId, chatContacts.contactPhone],
+              set: dbPatch,
+            });
+        }
+
+        // Mark read/unread affects the local unread badge.
+        if (has("markUnread")) {
+          if (Boolean(body.markUnread)) {
+            const [lastInbound] = await db
+              .select({ id: chatMessages.id })
+              .from(chatMessages)
+              .where(
+                and(
+                  eq(chatMessages.channelId, channel.id),
+                  eq(chatMessages.contactPhone, phone),
+                  eq(chatMessages.direction, "in")
+                )
+              )
+              .orderBy(desc(chatMessages.createdAt), desc(chatMessages.id))
+              .limit(1);
+            if (lastInbound) {
+              await db
+                .update(chatMessages)
+                .set({ readAt: null, updatedAt: now })
+                .where(eq(chatMessages.id, lastInbound.id));
+            }
+          } else {
+            await db
+              .update(chatMessages)
+              .set({ readAt: now, updatedAt: now })
+              .where(
+                and(
+                  eq(chatMessages.channelId, channel.id),
+                  eq(chatMessages.contactPhone, phone),
+                  eq(chatMessages.direction, "in"),
+                  isNull(chatMessages.readAt)
+                )
+              );
+          }
+        }
+
+        const [updatedContact] = await db
+          .select({
+            pinned: chatContacts.pinned,
+            mutedUntil: chatContacts.mutedUntil,
+            ephemeral: chatContacts.ephemeral,
+          })
+          .from(chatContacts)
+          .where(
+            and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone))
+          )
+          .limit(1);
+
+        res.json({
+          success: true,
+          settings: {
+            pinned: Boolean(updatedContact?.pinned),
+            mutedUntil: updatedContact?.mutedUntil
+              ? updatedContact.mutedUntil.toISOString()
+              : null,
+            ephemeral: updatedContact?.ephemeral ?? null,
+            markUnread: has("markUnread") ? Boolean(body.markUnread) : undefined,
+          },
+        });
+      } catch (error: any) {
+        const providerMessage =
+          neutralSyncError(error?.message) || "Could not update chat settings.";
+        console.error("[Inbox] Chat settings error:", providerMessage, error?.status);
+        const status =
+          error?.status && error.status >= 400 && error.status < 500 ? 400 : 502;
+        res.status(status).json({ error: providerMessage });
+      }
+    }
+  );
+
+  // Group members (`GET /groups/{id}` participants) for the "View Members" modal.
+  app.get(
+    "/api/chats/:contactPhone/members",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.query.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+        if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+          return res
+            .status(400)
+            .json({ error: "Group details are only available for connected channels." });
+        }
+
+        const [contact] = await db
+          .select({ isGroup: chatContacts.isGroup })
+          .from(chatContacts)
+          .where(
+            and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone))
+          )
+          .limit(1);
+
+        if (!contact?.isGroup) {
+          return res.json({ members: [], name: null });
+        }
+
+        const group = await getWhapiGroup(channel.whapiChannelToken, `${phone}@g.us`);
+        if (!group) {
+          return res.json({ members: [], name: null });
+        }
+
+        res.json({ members: group.participants, name: group.name });
+      } catch (error: any) {
+        console.error("[Inbox] Group members error:", error);
+        res.status(502).json({ error: "Could not load group members." });
       }
     }
   );
