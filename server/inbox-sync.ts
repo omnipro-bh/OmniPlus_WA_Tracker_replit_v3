@@ -201,8 +201,9 @@ async function syncChannelChats(channel: Channel): Promise<number> {
         contactName: sql`COALESCE(excluded.contact_name, ${chatContacts.contactName})`,
         // Same rule for the avatar, which only arrives when the chat list does.
         profilePicUrl: sql`COALESCE(excluded.profile_pic_url, ${chatContacts.profilePicUrl})`,
-        // Keep the group flag accurate across chat-list resyncs.
-        isGroup: sql`excluded.is_group`,
+        // A group stays a group: never flip a previously-detected group back to
+        // a 1:1 chat just because WHAPI re-listed it under a different id.
+        isGroup: sql`${chatContacts.isGroup} OR excluded.is_group`,
         // LIDs come from `/contacts`; a run that could not fetch them must not
         // erase a LID we already know.
         whapiLid: sql`COALESCE(excluded.whapi_lid, ${chatContacts.whapiLid})`,
