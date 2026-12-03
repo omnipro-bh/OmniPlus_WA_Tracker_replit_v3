@@ -191,7 +191,13 @@ type WhapiTemplate = {
   header: string | null;
   body: string;
   footer: string | null;
-  buttons: Array<{ text?: string; type?: string; value?: string; id?: string }> | null;
+  buttons: Array<{
+    text?: string;
+    title?: string;
+    type?: string;
+    value?: string | null;
+    id?: string;
+  }> | null;
   messageType: string;
 };
 
@@ -1168,7 +1174,7 @@ export default function Inbox() {
     if (template.body) parts.push(template.body);
     if (template.footer) parts.push(template.footer);
     const buttonLines = (template.buttons ?? [])
-      .map((button) => button?.text)
+      .map((button) => button?.text ?? button?.title)
       .filter((text): text is string => Boolean(text))
       .map((text) => `• ${text}`);
     if (buttonLines.length > 0) parts.push(buttonLines.join("\n"));
@@ -2595,17 +2601,18 @@ export default function Inbox() {
                     </p>
                     {(template.buttons?.length ?? 0) > 0 && (
                       <div className="mt-1 flex flex-wrap gap-1">
-                        {template.buttons!.map((button, index) =>
-                          button?.text ? (
+                        {template.buttons!.map((button, index) => {
+                          const label = button?.text ?? button?.title;
+                          return label ? (
                             <Badge
                               key={`${template.id}-${index}`}
                               variant="outline"
                               className="text-[10px]"
                             >
-                              {button.text}
+                              {label}
                             </Badge>
-                          ) : null
-                        )}
+                          ) : null;
+                        })}
                       </div>
                     )}
                   </button>
