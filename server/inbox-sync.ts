@@ -72,6 +72,20 @@ export interface ChatSyncOutcome {
 }
 
 /**
+ * Strip provider names from any message that can reach the UI. The inbox is
+ * white-labelled: users see "the provider", never WHAPI/WAIA/Meta.
+ */
+export function neutralSyncError(message: unknown): string {
+  const text = typeof message === "string" ? message : String(message ?? "");
+  const cleaned = text
+    .replace(/\bWHAPI\b/gi, "the provider")
+    .replace(/\bWAIA\b/gi, "the provider")
+    .replace(/\bMeta\b/gi, "the provider")
+    .trim();
+  return cleaned || "Something went wrong. Please try again.";
+}
+
+/**
  * Convert one WHAPI message into a `chat_messages` row. Shared by the webhook
  * and the sync job so both paths store identical media/status fields.
  */
@@ -369,10 +383,16 @@ async function syncChatMessages(
   options: { full?: boolean } = {}
 ): Promise<ChatSyncOutcome> {
   const token = channel.whapiChannelToken;
-  if (!token) return { messages: 0, status: "empty", reason: "Channel has no WHAPI token" };
+  if (!token) {
+    return { messages: 0, status: "empty", reason: "This channel is not connected." };
+  }
 
   const [contact] = await db
-    .select({ historySyncedAt: chatContacts.historySyncedAt, whapiLid: chatContacts.whapiLid })
+    .select({
+      historySyncedAt: chatContacts.historySyncedAt,
+      whapiLid: chatContacts.whapiLid,
+      lastMessageAt: chatContacts.lastMessageAt,
+    })
     .from(chatContacts)
     .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)))
     .limit(1);
@@ -399,6 +419,15 @@ async function syncChatMessages(
         if (offset === 0) {
           if (page.total > 0) total = page.total;
           reportedTotal += page.total;
+          if (process.env.INBOX_SYNC_DEBUG === "1") {
+            console.log(
+              `[InboxSync] ${chatId}: total=${page.total} returned=${page.messages.length} ` +
+                `types=${page.messages
+                  .slice(0, 5)
+                  .map((message: any) => message?.type ?? "?")
+                  .join(",")}`
+            );
+          }
         }
         if (page.messages.length === 0) break;
         found += await upsertChatMessages(channel, phone, page.messages);
@@ -418,11 +447,11 @@ async function syncChatMessages(
     if (knownLid) {
       // A migrated chat can keep some history under each id; walk both.
       inserted += await walk(knownLid.trim());
-    } else if (inserted === 0 && (await storedMessageCount(channel.id, phone)) === 0) {
-      // Nothing under the phone JID and nothing stored yet: it may be a
-      // LID-migrated chat. Resolve the LID (fail-soft) and retry under
-      // `<lid>@lid`. A chat that already has history is complete, so it is not
-      // worth a LID lookup (and group ids do not have one).
+    } else {
+      // Always resolve the LID on a backfill, even when the phone JID returned
+      // some messages: a migrated chat can hold older history only under
+      // `<lid>@lid`. The lookup is one request and the result is persisted, so
+      // each chat pays for it at most once.
       const resolved = await resolveContactLid(channel, phone, null);
       lidOk = resolved.ok;
       if (!resolved.ok) {
@@ -430,7 +459,7 @@ async function syncChatMessages(
         return {
           messages: 0,
           status: "lid-unresolved",
-          reason: "Could not resolve the contact LID from WHAPI; will retry",
+          reason: "Could not resolve this contact with the provider; will retry",
         };
       }
       if (resolved.lid) inserted += await walk(resolved.lid);
@@ -455,13 +484,21 @@ async function syncChatMessages(
       return {
         messages: 0,
         status: "empty",
-        reason: `WHAPI holds ${reportedTotal} non-displayable event(s) (edits/system notices) for this chat`,
+        reason: "No displayable messages were found (only edits or system notices).",
       };
     }
+
+    if (contact?.lastMessageAt) {
+      console.warn(
+        `[InboxSync] ${phone} (channel ${channel.id}): no cached history although the chat has activity ` +
+          `(${new Date(contact.lastMessageAt).toISOString()}); the channel's full_history setting may be off`
+      );
+    }
+
     return {
       messages: 0,
       status: "empty",
-      reason: "WHAPI reports no messages for this chat (phone JID and LID)",
+      reason: "No messages were found for this chat.",
     };
   }
 
@@ -633,6 +670,12 @@ export interface InboxSyncJob {
   messages: number;
   chatsWithHistory: number;
   emptyChats: number;
+  /**
+   * Empty chats that still show recent activity — the provider has no cached
+   * history for them, which usually means full-history caching is off. The UI
+   * uses this to suggest enabling it.
+   */
+  missingHistory: number;
   errors: number;
   currentPhone: string | null;
   failures: InboxSyncFailure[];
@@ -664,6 +707,7 @@ interface FullSyncContact {
   contactPhone: string;
   contactName: string | null;
   hasMessages: boolean;
+  lastMessageAt: Date | null;
 }
 
 async function runFullChannelSync(
@@ -672,6 +716,7 @@ async function runFullChannelSync(
   contacts: FullSyncContact[]
 ): Promise<void> {
   const started = Date.now();
+  let missingCachedHistory = 0;
 
   try {
     for (const contact of contacts) {
@@ -688,13 +733,14 @@ async function runFullChannelSync(
 
         if (outcome.status === "empty") {
           job.emptyChats += 1;
+          if (contact.lastMessageAt) missingCachedHistory += 1;
           // Only surface chats the user sees as empty; a chat that already has
           // stored history is not a failure.
           if (!contact.hasMessages) {
             job.failures.push({
               phone: contact.contactPhone,
               name: contact.contactName,
-              reason: outcome.reason ?? "WHAPI returned no messages",
+              reason: outcome.reason ?? "No messages were found for this chat.",
             });
           }
         } else if (outcome.status === "lid-unresolved") {
@@ -702,7 +748,7 @@ async function runFullChannelSync(
           job.failures.push({
             phone: contact.contactPhone,
             name: contact.contactName,
-            reason: outcome.reason ?? "Could not resolve LID",
+            reason: outcome.reason ?? "Could not resolve this contact with the provider.",
           });
           console.warn(
             `[InboxSync] Full sync: ${contact.contactPhone} (channel ${channel.id}) — ${outcome.reason}`
@@ -710,7 +756,7 @@ async function runFullChannelSync(
         }
       } catch (error: any) {
         job.errors += 1;
-        const reason = error?.message || String(error);
+        const reason = neutralSyncError(error?.message || error);
         job.failures.push({ phone: contact.contactPhone, name: contact.contactName, reason });
         console.warn(
           `[InboxSync] Full sync failed for ${contact.contactPhone} (channel ${channel.id}): ${reason}`
@@ -722,13 +768,14 @@ async function runFullChannelSync(
     job.status = "done";
   } catch (error: any) {
     job.status = "error";
-    job.error = error?.message || String(error);
+    job.error = neutralSyncError(error?.message || error);
     console.warn(
       `[InboxSync] Full sync crashed for channel ${channel.id}:`,
       error?.message || error
     );
   } finally {
     job.currentPhone = null;
+    job.missingHistory = missingCachedHistory;
     job.finishedAt = new Date().toISOString();
     const seconds = Math.round((Date.now() - started) / 1000);
     console.log(
@@ -737,6 +784,12 @@ async function runFullChannelSync(
         `${job.chatsWithHistory} with history, ${job.emptyChats} empty, ` +
         `${job.errors} errors (${seconds}s)`
     );
+    if (missingCachedHistory > 0) {
+      console.log(
+        `[InboxSync] Channel ${channel.id}: ${missingCachedHistory} empty chats show recent activity — ` +
+          `enable full_history and reconnect the channel to backfill older messages`
+      );
+    }
     if (job.failures.length > 0) {
       console.log(
         `[InboxSync] Channel ${channel.id} chats without history: ` +
@@ -777,6 +830,7 @@ export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJ
     .select({
       contactPhone: chatContacts.contactPhone,
       contactName: chatContacts.contactName,
+      lastMessageAt: chatContacts.lastMessageAt,
     })
     .from(chatContacts)
     .where(eq(chatContacts.channelId, channel.id))
@@ -807,10 +861,17 @@ export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJ
     messages: 0,
     chatsWithHistory: 0,
     emptyChats: 0,
+    missingHistory: 0,
     errors: chatListError ? 1 : 0,
     currentPhone: null,
     failures: chatListError
-      ? [{ phone: "", name: null, reason: `Chat list refresh failed: ${chatListError}` }]
+      ? [
+          {
+            phone: "",
+            name: null,
+            reason: `Could not refresh the chat list: ${neutralSyncError(chatListError)}`,
+          },
+        ]
       : [],
     startedAt: new Date().toISOString(),
     finishedAt: null,
@@ -821,6 +882,7 @@ export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJ
     contactPhone: contact.contactPhone,
     contactName: contact.contactName,
     hasMessages: chatsWithMessages.has(contact.contactPhone),
+    lastMessageAt: contact.lastMessageAt,
   }));
 
   syncJobs.set(job.id, job);

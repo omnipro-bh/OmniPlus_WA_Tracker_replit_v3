@@ -120,8 +120,63 @@ export async function getWhapiContactLid(
     const data = await readWhapiJson(`/contacts/${encoded}`, channelToken);
     const lid = typeof data?.lid === "string" ? data.lid.trim() : "";
     return { ok: true, lid: /^[0-9]+@lid$/.test(lid) ? lid : null };
-  } catch {
+  } catch (error: any) {
+    // A 404 is definitive: this id has no contact/LID (groups, deleted
+    // contacts). Only transport/quota failures are worth retrying.
+    if (error?.status === 404) return { ok: true, lid: null };
     return { ok: false, lid: null };
+  }
+}
+
+/**
+ * Read the channel's settings (`GET /settings`).
+ *
+ * Returns null when the gateway cannot answer, so callers can treat the
+ * settings as "unknown" instead of failing the request.
+ */
+export async function getWhapiChannelSettings(channelToken: string): Promise<any | null> {
+  try {
+    return await readWhapiJson("/settings", channelToken);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Enable/disable full-history caching (`PATCH /settings`).
+ *
+ * `full_history` is a channel setting, not a per-request flag: when it is
+ * false, WhatsApp only caches messages from around the moment the channel was
+ * linked, so older conversations are simply absent from `/messages/list`.
+ * Enabling it on an already-authorized channel takes effect on the next
+ * authorization (logout + QR scan).
+ *
+ * The API docs note that omitted default-valued settings reset to their
+ * defaults; `webhooks` and `media` are preserved when omitted, so sending only
+ * `full_history` is safe.
+ */
+export async function setWhapiFullHistory(
+  channelToken: string,
+  enabled: boolean
+): Promise<{ ok: boolean; fullHistory: boolean | null }> {
+  try {
+    const response = await fetch(`${WHAPI_GATE_URL}/settings`, {
+      method: "PATCH",
+      headers: {
+        Authorization: channelAuthHeader(channelToken),
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ full_history: enabled }),
+    });
+
+    if (!response.ok) return { ok: false, fullHistory: null };
+
+    const data = await response.json().catch(() => ({}));
+    const value = typeof data?.full_history === "boolean" ? data.full_history : null;
+    return { ok: true, fullHistory: value };
+  } catch {
+    return { ok: false, fullHistory: null };
   }
 }
 

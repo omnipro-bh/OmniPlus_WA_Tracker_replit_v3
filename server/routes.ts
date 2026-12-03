@@ -9,6 +9,7 @@ import { generateToken as generateShareToken, hashToken as hashShareToken, assig
 import { createWebChatLink, rotateWebChatLink, serializeWebChatLink } from "./chat-links";
 import { registerApiV1Routes } from "./api-v1";
 import { registerInboxRoutes } from "./inbox";
+import { neutralSyncError } from "./inbox-sync";
 import { registerQuickReplyRoutes } from "./quick-replies";
 import { registerLabelRoutes } from "./labels";
 import { registerChatContactRoutes } from "./chat-contacts";
@@ -1164,7 +1165,7 @@ export function registerRoutes(app: Express) {
         
         return res.status(500).json({ 
           error: "Failed to activate channel", 
-          details: whapiError.message 
+          details: neutralSyncError(whapiError.message)
         });
       }
 
@@ -1472,8 +1473,20 @@ export function registerRoutes(app: Express) {
         console.error("WHAPI channel creation failed:", whapiError.message);
         return res.status(500).json({ 
           error: "Failed to create channel", 
-          details: whapiError.message 
+          details: neutralSyncError(whapiError.message)
         });
+      }
+
+      // Ask WhatsApp to cache the full history before the user scans the QR
+      // code. Doing it now avoids the "reconnect required" step later; if the
+      // call fails the channel still works, just with a shorter cache.
+      try {
+        const fullHistory = await whapi.setWhapiFullHistory(whapiResponse.token, true);
+        if (!fullHistory.ok) {
+          console.warn("Could not enable full history for new channel:", whapiResponse.id);
+        }
+      } catch (fullHistoryError: any) {
+        console.warn("Full history setup failed:", fullHistoryError?.message || fullHistoryError);
       }
 
       // Store channel with all WHAPI response data
@@ -2127,6 +2140,58 @@ export function registerRoutes(app: Express) {
     }
   });
 
+  // Enable/disable full-history caching for a channel. `full_history` is a
+  // channel setting, not a per-request flag: on an already-authorized channel
+  // it takes effect after reconnecting (logout + QR scan), which is what lets
+  // WhatsApp backfill messages older than the link date.
+  app.post(
+    "/api/channels/:id/full-history",
+    requireAuth,
+    requireOwner,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const channelId = parseInt(req.params.id, 10);
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== getEffectiveUserId(req)) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+        if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+          return res
+            .status(400)
+            .json({ error: "This setting is only available for connected channels." });
+        }
+
+        const enabled = req.body?.enabled !== false;
+        const result = await whapi.setWhapiFullHistory(channel.whapiChannelToken, enabled);
+        if (!result.ok) {
+          return res
+            .status(502)
+            .json({ error: "Could not update history settings. Please try again." });
+        }
+
+        await storage.createAuditLog({
+          actorUserId: req.userId!,
+          action: "UPDATE",
+          meta: {
+            entity: "channel",
+            entityId: channelId,
+            field: "full_history",
+            newValue: enabled,
+          },
+        });
+
+        res.json({
+          success: true,
+          fullHistory: result.fullHistory ?? enabled,
+          reconnectRequired: channel.authStatus === "AUTHORIZED",
+        });
+      } catch (error: any) {
+        console.error("Full history setting error:", error);
+        res.status(500).json({ error: "Could not update history settings. Please try again." });
+      }
+    }
+  );
+
   // Extend channel (add days to activate/renew)
   app.post("/api/channels/:id/extend", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
@@ -2144,7 +2209,7 @@ export function registerRoutes(app: Express) {
       // extend via the WHAPI Partner API.
       const isWaia = channel.provider === "waia";
       if (!isWaia && !channel.whapiChannelId) {
-        return res.status(400).json({ error: "Channel not connected to WHAPI" });
+        return res.status(400).json({ error: "Channel is not connected." });
       }
 
       const { days, comment } = req.body;
@@ -3313,11 +3378,11 @@ export function registerRoutes(app: Express) {
                 ? result.error 
                 : JSON.stringify(result.error);
             } else if (result === undefined) {
-              errorMessage = "WHAPI returned undefined";
+              errorMessage = "The provider returned an empty response";
             } else if (result === null) {
-              errorMessage = "WHAPI returned null";
+              errorMessage = "The provider returned an empty response";
             } else {
-              errorMessage = `WHAPI returned unexpected result: ${JSON.stringify(result)}`;
+              errorMessage = `The provider returned an unexpected response: ${JSON.stringify(result)}`;
             }
             throw new Error(errorMessage);
           }
@@ -3891,7 +3956,7 @@ export function registerRoutes(app: Express) {
       if (!response.ok) {
         const errText = await response.text();
         console.error("[Export Contacts] WHAPI error:", response.status, errText);
-        return res.status(500).json({ error: "Failed to fetch contacts from WhatsApp. WHAPI returned: " + response.status });
+        return res.status(500).json({ error: "Could not fetch contacts from WhatsApp. Please try again." });
       }
 
       const data = await response.json() as any;

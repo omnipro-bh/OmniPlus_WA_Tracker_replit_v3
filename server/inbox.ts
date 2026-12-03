@@ -20,6 +20,7 @@ import { isSubscriptionExempt } from "./demo-account";
 import {
   buildChatMessageRow,
   getInboxSyncJob,
+  neutralSyncError,
   refreshContactProfile,
   startFullChannelSync,
   syncChatHistory,
@@ -466,7 +467,7 @@ async function loadDbConversations(
 
 function channelSendError(channel: Channel, userEmail?: string | null): string | null {
   if (channel.provider !== "whapi") {
-    return "Inbox currently supports QR (WHAPI) channels only.";
+    return "This inbox is only available for QR-connected channels.";
   }
   if (channel.status !== "ACTIVE" || channel.authStatus !== "AUTHORIZED") {
     return "Channel must be active and authorized.";
@@ -569,7 +570,7 @@ export function registerInboxRoutes(app: Express) {
       if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
         return res
           .status(400)
-          .json({ error: "Inbox sync currently supports QR (WHAPI) channels only." });
+          .json({ error: "Sync is only available for QR-connected channels." });
       }
 
       const job = await startFullChannelSync(channel);
@@ -577,7 +578,7 @@ export function registerInboxRoutes(app: Express) {
     } catch (error: any) {
       console.error("[Inbox] Sync error:", error);
       res.status(502).json({
-        error: error?.message || "Failed to sync history from WHAPI",
+        error: neutralSyncError(error?.message) || "Could not sync history. Please try again.",
       });
     }
   });
@@ -591,7 +592,7 @@ export function registerInboxRoutes(app: Express) {
     res.json({ success: true, job });
   });
 
-  // Per-chat "Load More": backfill one conversation's older history from WHAPI.
+  // Per-chat "Load More": backfill one conversation's older history from the provider.
   app.post(
     "/api/chats/:contactPhone/sync",
     requireAuth,
@@ -615,7 +616,7 @@ export function registerInboxRoutes(app: Express) {
         if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
           return res
             .status(400)
-            .json({ error: "Inbox sync currently supports QR (WHAPI) channels only." });
+            .json({ error: "Sync is only available for QR-connected channels." });
         }
 
         const result = await syncChatHistory(channel, phone, { full: true });
@@ -623,7 +624,7 @@ export function registerInboxRoutes(app: Express) {
       } catch (error: any) {
         console.error("[Inbox] Chat sync error:", error);
         res.status(502).json({
-          error: error?.message || "Failed to sync chat history from WHAPI",
+          error: neutralSyncError(error?.message) || "Could not load older messages. Please try again.",
         });
       }
     }
@@ -872,7 +873,7 @@ export function registerInboxRoutes(app: Express) {
         if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
           return res
             .status(400)
-            .json({ error: "Profiles are only available for WHAPI channels." });
+            .json({ error: "Profiles are only available for connected channels." });
         }
 
         const refreshed = await refreshContactProfile(channel, phone, { force: true });
@@ -1149,7 +1150,7 @@ export function registerInboxRoutes(app: Express) {
         return res.status(404).json({ error: "Channel not found" });
       }
       if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
-        return res.status(400).json({ error: "Media is only available for WHAPI channels." });
+        return res.status(400).json({ error: "Media is only available for connected channels." });
       }
 
       const upstream = await fetchWhapiMedia(channel.whapiChannelToken, mediaId);
@@ -1162,7 +1163,7 @@ export function registerInboxRoutes(app: Express) {
           error:
             upstream.status === 404
               ? "Media not found or expired"
-              : "Failed to fetch media from WHAPI",
+              : "Could not load this attachment. Please try again.",
         });
       }
 

@@ -67,6 +67,7 @@ type SyncJob = {
   messages: number;
   chatsWithHistory: number;
   emptyChats: number;
+  missingHistory: number;
   errors: number;
   currentPhone: string | null;
   failures: Array<{ phone: string; name: string | null; reason: string }>;
@@ -559,6 +560,20 @@ export default function Inbox() {
           duration: 8000,
         });
       }
+
+      // Some chats have activity but no cached history. That is a channel-wide
+      // setting, not a per-chat problem, so explain the fix instead of listing
+      // them as failures.
+      if (job.missingHistory > 0) {
+        toast({
+          title: "Older messages are unavailable",
+          description:
+            `${job.missingHistory} chat${job.missingHistory === 1 ? "" : "s"} ` +
+            `show recent activity but no cached history. Enable full history for ` +
+            `this channel and reconnect it to load older messages.`,
+          duration: 10000,
+        });
+      }
     },
     onError: (error: any) => {
       toast({
@@ -872,7 +887,7 @@ export default function Inbox() {
                 className="h-8 gap-1 px-2 text-xs"
                 onClick={handleSyncHistory}
                 disabled={!selectedChannelId || syncMutation.isPending}
-                title="Re-sync every chat in this channel from WHAPI"
+                title="Re-sync every chat in this channel"
                 data-testid="button-inbox-sync-history"
               >
                 {syncMutation.isPending ? (
@@ -1056,7 +1071,7 @@ export default function Inbox() {
 
         <div className="space-y-1 border-t p-2 text-[10px] text-muted-foreground">
           <div className="flex items-center gap-1">
-            <span className="shrink-0">WHAPI webhook:</span>
+            <span className="shrink-0">Webhook URL:</span>
             <code className="truncate">{webhookUrl}</code>
             <Button
               variant="ghost"
@@ -1068,7 +1083,7 @@ export default function Inbox() {
               {copiedWebhook ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
             </Button>
           </div>
-          <p>Add this URL in the channel's WHAPI settings for the “messages” event.</p>
+          <p>Add this URL in the channel settings for the “messages” event.</p>
         </div>
       </Card>
 
@@ -1283,7 +1298,7 @@ export default function Inbox() {
                   className="h-8 gap-1 px-2 text-xs"
                   onClick={handleLoadMore}
                   disabled={loadMoreMutation.isPending || !messagesData?.hasMore}
-                  title="Fetch older messages for this chat from WHAPI"
+                  title="Fetch older messages for this chat"
                   data-testid="button-inbox-load-more"
                 >
                   {loadMoreMutation.isPending ? (

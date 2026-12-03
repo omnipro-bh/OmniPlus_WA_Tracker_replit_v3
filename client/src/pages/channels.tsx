@@ -72,7 +72,7 @@ export default function Channels() {
     onSuccess: (data) => {
       toast({
         title: "WhatsApp signup opened",
-        description: "Complete Meta's signup in the new window.",
+        description: "Complete the signup in the new window.",
       });
       const popup = waiaPopupRef.current;
       if (popup && !popup.closed) {
@@ -127,7 +127,7 @@ export default function Channels() {
       } else {
         toast({
           title: "Still connecting",
-          description: "No completed connection found yet. Try again after finishing Meta's signup.",
+          description: "No completed connection found yet. Try again after finishing the signup.",
         });
       }
     },
@@ -177,6 +177,30 @@ export default function Channels() {
       toast({
         title: "Failed to logout channel",
         description: error.message || "Could not logout channel",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const fullHistoryMutation = useMutation({
+    mutationFn: async (channelId: number) => {
+      const res = await apiRequest("POST", `/api/channels/${channelId}/full-history`, {
+        enabled: true,
+      });
+      return (await res.json()) as { fullHistory: boolean; reconnectRequired: boolean };
+    },
+    onSuccess: (data) => {
+      toast({
+        title: "Full history enabled",
+        description: data.reconnectRequired
+          ? "Log out and scan the QR code again so WhatsApp can backfill older messages."
+          : "Older messages will be cached as soon as this channel connects.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not enable full history",
+        description: error?.message || "Please try again.",
         variant: "destructive",
       });
     },
@@ -752,20 +776,33 @@ export default function Channels() {
               </CardContent>
               <CardFooter className="flex gap-2">
                 {channel.provider !== "waia" && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => {
-                      if (confirm("Are you sure you want to logout this channel from WhatsApp? You will need to scan the QR code again to reconnect.")) {
-                        logoutChannelMutation.mutate(channel.id);
-                      }
-                    }}
-                    disabled={logoutChannelMutation.isPending || !channel.whapiChannelToken}
-                    data-testid={`button-logout-${channel.id}`}
-                  >
-                    <LogOut className="h-4 w-4 mr-2" />
-                    Logout
-                  </Button>
+                  <>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => fullHistoryMutation.mutate(channel.id)}
+                      disabled={fullHistoryMutation.isPending || !channel.whapiChannelToken}
+                      title="Cache older messages so they appear in the inbox"
+                      data-testid={`button-full-history-${channel.id}`}
+                    >
+                      <RefreshCw className="h-4 w-4 mr-2" />
+                      Enable full history
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        if (confirm("Are you sure you want to logout this channel from WhatsApp? You will need to scan the QR code again to reconnect.")) {
+                          logoutChannelMutation.mutate(channel.id);
+                        }
+                      }}
+                      disabled={logoutChannelMutation.isPending || !channel.whapiChannelToken}
+                      data-testid={`button-logout-${channel.id}`}
+                    >
+                      <LogOut className="h-4 w-4 mr-2" />
+                      Logout
+                    </Button>
+                  </>
                 )}
                 <Button
                   variant="outline"
@@ -840,7 +877,7 @@ export default function Channels() {
             <DialogTitle>Connect WhatsApp (Coexistence)</DialogTitle>
             <DialogDescription>
               Keep using your existing WhatsApp Business app on the same number.
-              A new window will open to complete Meta's signup.
+              A new window will open to complete the signup.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-4">

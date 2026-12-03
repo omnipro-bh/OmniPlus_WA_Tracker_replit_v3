@@ -1211,7 +1211,7 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
           <Label htmlFor="url">URL *</Label>
           <Input
             id="url"
-            placeholder="https://whapi.cloud"
+            placeholder="https://example.com/page"
             value={config.url || ''}
             onChange={(e) => updateConfig('url', e.target.value)}
             data-testid="input-url"
