@@ -162,10 +162,16 @@ async function syncChannelChats(channel: Channel): Promise<number> {
   }
   const now = new Date();
 
+  // A single INSERT ... ON CONFLICT cannot update the same (channel, phone)
+  // key twice, and WHAPI occasionally lists the same chat under more than one
+  // id (e.g. a group plus its migrated LID). Keep only the first row per phone.
+  const seenPhones = new Set<string>();
   const rows = chats.flatMap((chat: any) => {
     const groupDigits = groupDigitsFromChatId(chat?.id);
     const phone = groupDigits ?? normalizeInboxPhone(chat?.id);
     if (!phone) return [];
+    if (seenPhones.has(phone)) return [];
+    seenPhones.add(phone);
     return [
       {
         userId: channel.userId,
