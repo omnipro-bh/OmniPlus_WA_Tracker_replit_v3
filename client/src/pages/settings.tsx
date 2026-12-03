@@ -20,6 +20,8 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Lock, XCircle, Calendar, Clock, KeyRound, Copy, Check, ShieldAlert, ExternalLink } from "lucide-react";
 import { format } from "date-fns";
 import { Link } from "wouter";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import QuickRepliesSettings from "@/components/quick-replies-settings";
 
 type ApiKeyRow = {
   id: number;
@@ -205,6 +207,17 @@ export default function Settings() {
         </p>
       </div>
 
+      <Tabs defaultValue="account" className="space-y-6">
+        <TabsList>
+          <TabsTrigger value="account" data-testid="tab-account-settings">
+            Account
+          </TabsTrigger>
+          <TabsTrigger value="quick-replies" data-testid="tab-quick-replies">
+            Quick Replies
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="account" className="space-y-6">
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -528,6 +541,12 @@ export default function Settings() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+        </TabsContent>
+
+        <TabsContent value="quick-replies">
+          <QuickRepliesSettings />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

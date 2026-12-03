@@ -606,6 +606,10 @@ export const chatMessages = pgTable("chat_messages", {
   // Structured rich-message payload (header, footer, buttons, list sections) for
   // template/interactive/list messages, kept alongside the flattened `content`.
   payload: jsonb("payload"),
+  // Latest emoji reaction on this message (Stage 3). WHAPI sends reactions as
+  // separate `type: "action"` events targeting a message id; an empty/removed
+  // reaction clears it.
+  reaction: text("reaction"),
   // Inbound messages start unread; opening the chat stamps this.
   readAt: timestamp("read_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -672,7 +676,62 @@ export const chatContacts = pgTable("chat_contacts", {
   statusIdx: index("chat_contacts_status_idx").on(table.userId, table.status),
 }));
 
-export const chatContactsRelations = relations(chatContacts, ({ one }) => ({
+// Stage 3 — Agent productivity tools.
+//
+// Quick replies: a tenant-shared library of canned responses (`/shortcut`).
+// `userId` is the tenant owner (effectiveUserId), not the agent who uses it.
+export const quickReplies = pgTable("quick_replies", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  // Stored lowercase, without the leading slash: "price" renders as "/price".
+  shortcut: varchar("shortcut", { length: 32 }).notNull(),
+  content: text("content").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  userShortcutIdx: uniqueIndex("quick_replies_user_shortcut_idx").on(
+    table.userId,
+    table.shortcut
+  ),
+}));
+
+// Labels: local CRM only. These are NOT mirrored to WhatsApp, so they do not
+// consume WHAPI quota and do not touch the workflow Chatbot/Inquiries labeling.
+export const labels = pgTable("labels", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  name: varchar("name", { length: 50 }).notNull(),
+  // #rrggbb
+  color: varchar("color", { length: 7 }).notNull().default("#6366f1"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  userNameIdx: uniqueIndex("labels_user_name_idx").on(
+    table.userId,
+    sql`lower(${table.name})`
+  ),
+}));
+
+// Which labels are applied to which conversation. Keyed by `chat_contacts.id`
+// so a label follows the conversation (channel + phone), not just the number.
+export const chatLabels = pgTable("chat_labels", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  chatContactId: integer("chat_contact_id")
+    .notNull()
+    .references(() => chatContacts.id, { onDelete: "cascade" }),
+  labelId: integer("label_id")
+    .notNull()
+    .references(() => labels.id, { onDelete: "cascade" }),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => ({
+  contactLabelIdx: uniqueIndex("chat_labels_contact_label_idx").on(
+    table.chatContactId,
+    table.labelId
+  ),
+  labelIdx: index("chat_labels_label_idx").on(table.labelId),
+}));
+
+export const chatContactsRelations = relations(chatContacts, ({ one, many }) => ({
   user: one(users, {
     fields: [chatContacts.userId],
     references: [users.id],
@@ -684,6 +743,24 @@ export const chatContactsRelations = relations(chatContacts, ({ one }) => ({
     relationName: "chatContactAssignee",
   }),
   channel: one(channels, { fields: [chatContacts.channelId], references: [channels.id] }),
+  labels: many(chatLabels),
+}));
+
+export const quickRepliesRelations = relations(quickReplies, ({ one }) => ({
+  user: one(users, { fields: [quickReplies.userId], references: [users.id] }),
+}));
+
+export const labelsRelations = relations(labels, ({ one, many }) => ({
+  user: one(users, { fields: [labels.userId], references: [users.id] }),
+  chats: many(chatLabels),
+}));
+
+export const chatLabelsRelations = relations(chatLabels, ({ one }) => ({
+  chatContact: one(chatContacts, {
+    fields: [chatLabels.chatContactId],
+    references: [chatContacts.id],
+  }),
+  label: one(labels, { fields: [chatLabels.labelId], references: [labels.id] }),
 }));
 
 // Workflows table (for Chatbot)

@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Paperclip,
   Phone,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -39,6 +40,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import ContactAvatar from "@/components/contact-avatar";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
@@ -88,6 +90,14 @@ type Conversation = {
   assignedAt: string | null;
   assignedToName: string | null;
   status: ChatStatus;
+  contactId: number | null;
+  labels: Label[];
+};
+
+type Label = {
+  id: number;
+  name: string;
+  color: string;
 };
 
 type InboxPayload = {
@@ -121,11 +131,18 @@ type InboxMessage = {
   caption: string | null;
   payload: InboxPayload | null;
   status: string | null;
+  reaction: string | null;
   createdAt: string;
   readAt: string | null;
 };
 
 type MessagesResponse = { messages: InboxMessage[]; hasMore: boolean };
+
+type QuickReply = {
+  id: number;
+  shortcut: string;
+  content: string;
+};
 
 const CHATS_POLL_MS = 7000;
 const MESSAGES_POLL_MS = 5000;
@@ -151,50 +168,6 @@ const FILTER_TABS: Array<{ key: ChatFilter; label: string }> = [
 ];
 
 /** WhatsApp avatar with an initials fallback (and for expired image URLs). */
-function ContactAvatar({
-  name,
-  phone,
-  src,
-  className,
-}: {
-  name: string | null;
-  phone: string;
-  src: string | null;
-  className?: string;
-}) {
-  const [failed, setFailed] = useState(false);
-
-  useEffect(() => {
-    setFailed(false);
-  }, [src]);
-
-  if (src && !failed) {
-    return (
-      <img
-        src={src}
-        alt={name?.trim() || `+${phone}`}
-        loading="lazy"
-        onError={() => setFailed(true)}
-        className={cn("shrink-0 rounded-full bg-muted object-cover", className)}
-        data-testid={`avatar-${phone}`}
-      />
-    );
-  }
-
-  const initial = (name?.trim() || `+${phone}`).charAt(0).toUpperCase();
-  return (
-    <div
-      className={cn(
-        "flex shrink-0 items-center justify-center rounded-full bg-primary/10 font-semibold text-primary",
-        className
-      )}
-      data-testid={`avatar-${phone}`}
-    >
-      {initial}
-    </div>
-  );
-}
-
 function conversationTime(iso: string | null): string {
   if (!iso) return "";
   const date = new Date(iso);
@@ -276,6 +249,10 @@ export default function Inbox() {
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [messageLimit, setMessageLimit] = useState(100);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [quickReplyIndex, setQuickReplyIndex] = useState(0);
+  const [quickReplyDismissed, setQuickReplyDismissed] = useState(false);
+  const [labelsOpen, setLabelsOpen] = useState(false);
+  const [newLabelName, setNewLabelName] = useState("");
   const [attachment, setAttachment] = useState<{
     dataUrl: string;
     mediaType: "image" | "document";
@@ -324,6 +301,34 @@ export default function Inbox() {
   const assignees = assigneesData?.assignees ?? [];
   const assigneeIds = useMemo(() => new Set(assignees.map((a) => a.id)), [assignees]);
 
+  const { data: quickRepliesData } = useQuery<{ quickReplies: QuickReply[] }>({
+    queryKey: ["/api/quick-replies"],
+  });
+  const quickReplies = quickRepliesData?.quickReplies ?? [];
+
+  // The picker only appears while the whole draft is "/xxx" — never for a
+  // normal message that happens to contain a slash (URLs, paths, dates).
+  const quickReplyPrefix = /^\/([a-z0-9_-]*)$/i.exec(draft)?.[1]?.toLowerCase() ?? null;
+  const quickReplyMatches = useMemo(() => {
+    if (quickReplyPrefix === null) return [];
+    const matches = quickReplyPrefix
+      ? quickReplies.filter((reply) => reply.shortcut.startsWith(quickReplyPrefix))
+      : quickReplies;
+    return matches.slice(0, 8);
+  }, [quickReplies, quickReplyPrefix]);
+  const quickReplyOpen = quickReplyMatches.length > 0 && !quickReplyDismissed;
+  const activeQuickReplyIndex = Math.min(
+    quickReplyIndex,
+    Math.max(quickReplyMatches.length - 1, 0)
+  );
+
+  const { data: labelsData } = useQuery<{
+    labels: Array<Label & { chatCount: number }>;
+  }>({
+    queryKey: ["/api/labels"],
+  });
+  const allLabels = labelsData?.labels ?? [];
+
   const filteredConversations = useMemo(() => {
     const term = search.trim().toLowerCase();
     if (!term) return conversations;
@@ -335,6 +340,12 @@ export default function Inbox() {
 
   const selectedConversation = conversations.find(
     (conversation) => conversation.contactPhone === selectedPhone
+  );
+
+  const selectedLabels = selectedConversation?.labels ?? [];
+  const selectedLabelIds = useMemo(
+    () => new Set(selectedLabels.map((label) => label.id)),
+    [selectedLabels]
   );
 
   // Sync the contact panel's notes/tags whenever the open conversation changes.
@@ -422,6 +433,7 @@ export default function Inbox() {
         caption: isMedia ? payload.caption ?? null : null,
         payload: null,
         status: "pending",
+        reaction: null,
         createdAt: new Date().toISOString(),
         readAt: new Date().toISOString(),
       };
@@ -631,6 +643,59 @@ export default function Inbox() {
     },
   });
 
+  const applyLabelsMutation = useMutation({
+    mutationFn: async (labelIds: number[]) => {
+      const res = await apiRequest(
+        "PUT",
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/labels`,
+        { channelId: selectedChannelId, labelIds }
+      );
+      return (await res.json()) as { success: boolean; labels: Label[] };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/labels"] });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to update labels",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const toggleLabel = (labelId: number) => {
+    if (!selectedPhone || selectedChannelId === null) return;
+    const current = selectedLabels.map((label) => label.id);
+    const next = current.includes(labelId)
+      ? current.filter((id) => id !== labelId)
+      : [...current, labelId];
+    applyLabelsMutation.mutate(next);
+  };
+
+  const createLabelMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/labels", { name: newLabelName.trim() });
+      return (await res.json()) as Label;
+    },
+    onSuccess: (label) => {
+      setNewLabelName("");
+      queryClient.invalidateQueries({ queryKey: ["/api/labels"] });
+      // Creating from the chat header applies the new label immediately.
+      if (selectedPhone && selectedChannelId !== null) {
+        applyLabelsMutation.mutate([...selectedLabels.map((item) => item.id), label.id]);
+      }
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to create label",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
   const profileMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest(
@@ -691,6 +756,18 @@ export default function Inbox() {
     };
     reader.readAsDataURL(file);
     event.target.value = "";
+  };
+
+  const applyQuickReply = (reply: QuickReply) => {
+    setDraft(reply.content);
+    setQuickReplyIndex(0);
+    setQuickReplyDismissed(false);
+    requestAnimationFrame(() => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      textarea.focus();
+      textarea.selectionStart = textarea.selectionEnd = reply.content.length;
+    });
   };
 
   const handleEmojiSelect = (emoji: { native: string }) => {
@@ -884,6 +961,19 @@ export default function Inbox() {
                         )}
                       </span>
                     </div>
+                    {conversation.labels.length > 0 && (
+                      <div className="mt-1 flex flex-wrap gap-1">
+                        {conversation.labels.map((label) => (
+                          <span
+                            key={label.id}
+                            className="inline-flex max-w-[90px] items-center truncate rounded-full px-1.5 py-0.5 text-[9px] font-medium text-white"
+                            style={{ backgroundColor: label.color }}
+                          >
+                            {label.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </button>
               );
@@ -948,8 +1038,108 @@ export default function Inbox() {
                     </>
                   )}
                 </p>
+                {selectedLabels.length > 0 && (
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {selectedLabels.map((label) => (
+                      <span
+                        key={label.id}
+                        className="inline-flex max-w-[120px] items-center truncate rounded-full px-1.5 py-0.5 text-[10px] font-medium text-white"
+                        style={{ backgroundColor: label.color }}
+                        data-testid={`chat-label-chip-${label.id}`}
+                      >
+                        {label.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                <Popover open={labelsOpen} onOpenChange={setLabelsOpen}>
+                  <PopoverTrigger asChild>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 gap-1 px-2 text-xs"
+                      data-testid="button-chat-labels"
+                    >
+                      <Tag className="h-3.5 w-3.5" />
+                      Labels
+                      {selectedLabels.length > 0 && (
+                        <Badge variant="secondary" className="ml-1 h-4 px-1 text-[10px]">
+                          {selectedLabels.length}
+                        </Badge>
+                      )}
+                    </Button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-64 p-0">
+                    <div className="max-h-64 overflow-y-auto p-2">
+                      {allLabels.length === 0 ? (
+                        <p className="px-1 py-2 text-xs text-muted-foreground">
+                          No labels yet. Create one below.
+                        </p>
+                      ) : (
+                        allLabels.map((label) => {
+                          const checked = selectedLabelIds.has(label.id);
+                          return (
+                            <button
+                              key={label.id}
+                              type="button"
+                              onClick={() => toggleLabel(label.id)}
+                              disabled={applyLabelsMutation.isPending}
+                              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
+                              data-testid={`label-option-${label.id}`}
+                            >
+                              <span
+                                className="flex h-4 w-4 shrink-0 items-center justify-center rounded border"
+                                style={
+                                  checked
+                                    ? { backgroundColor: label.color, borderColor: label.color }
+                                    : undefined
+                                }
+                              >
+                                {checked && <Check className="h-3 w-3 text-white" />}
+                              </span>
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: label.color }}
+                              />
+                              <span className="flex-1 truncate">{label.name}</span>
+                              <span className="text-[10px] text-muted-foreground">
+                                {label.chatCount}
+                              </span>
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 border-t p-2">
+                      <Input
+                        value={newLabelName}
+                        onChange={(event) => setNewLabelName(event.target.value)}
+                        placeholder="New label"
+                        maxLength={50}
+                        className="h-8 text-xs"
+                        onKeyDown={(event) => {
+                          if (event.key === "Enter") {
+                            event.preventDefault();
+                            if (newLabelName.trim()) createLabelMutation.mutate();
+                          }
+                        }}
+                        data-testid="input-new-label"
+                      />
+                      <Button
+                        size="sm"
+                        className="h-8 px-2"
+                        onClick={() => createLabelMutation.mutate()}
+                        disabled={!newLabelName.trim() || createLabelMutation.isPending}
+                        aria-label="Create label"
+                        data-testid="button-create-label"
+                      >
+                        <Plus className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  </PopoverContent>
+                </Popover>
                 <Select
                   value={
                     selectedConversation?.assignedTo != null
@@ -1103,6 +1293,15 @@ export default function Inbox() {
                           )}
                           {message.content && !MEDIA_PLACEHOLDER.test(message.content) && (
                             <p className="whitespace-pre-wrap break-words">{message.content}</p>
+                          )}
+                          {message.reaction && (
+                            <span
+                              className="mt-1 inline-flex items-center rounded-full border bg-background px-1.5 py-0.5 text-xs shadow-sm"
+                              title="Reaction"
+                              data-testid={`message-reaction-${message.id}`}
+                            >
+                              {message.reaction}
+                            </span>
                           )}
                           {message.payload?.buttons && message.payload.buttons.length > 0 && (
                             <div className="mt-2 flex flex-wrap gap-1.5">
@@ -1260,21 +1459,87 @@ export default function Inbox() {
                   className="hidden"
                   onChange={handleFileSelect}
                 />
-                <Textarea
-                  ref={textareaRef}
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter" && !event.shiftKey) {
-                      event.preventDefault();
-                      handleSend();
+                <div className="relative min-w-0 flex-1">
+                  {quickReplyOpen && (
+                    <div
+                      className="absolute bottom-full left-0 z-50 mb-2 w-full overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md"
+                      role="listbox"
+                      data-testid="list-quick-replies"
+                    >
+                      {quickReplyMatches.map((reply, index) => (
+                        <button
+                          key={reply.id}
+                          type="button"
+                          role="option"
+                          aria-selected={index === activeQuickReplyIndex}
+                          onMouseDown={(event) => {
+                            event.preventDefault();
+                            applyQuickReply(reply);
+                          }}
+                          className={cn(
+                            "flex w-full flex-col items-start gap-0.5 px-3 py-2 text-left",
+                            index === activeQuickReplyIndex ? "bg-accent" : "hover:bg-accent/60"
+                          )}
+                          data-testid={`option-quick-reply-${reply.id}`}
+                        >
+                          <span className="font-mono text-xs font-semibold">/{reply.shortcut}</span>
+                          <span className="line-clamp-1 text-xs text-muted-foreground">
+                            {reply.content}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <Textarea
+                    ref={textareaRef}
+                    value={draft}
+                    onChange={(event) => {
+                      setDraft(event.target.value);
+                      setQuickReplyIndex(0);
+                      setQuickReplyDismissed(false);
+                    }}
+                    onKeyDown={(event) => {
+                      if (quickReplyOpen) {
+                        if (event.key === "ArrowDown") {
+                          event.preventDefault();
+                          setQuickReplyIndex(
+                            (index) => (index + 1) % quickReplyMatches.length
+                          );
+                          return;
+                        }
+                        if (event.key === "ArrowUp") {
+                          event.preventDefault();
+                          setQuickReplyIndex(
+                            (index) =>
+                              (index - 1 + quickReplyMatches.length) %
+                              quickReplyMatches.length
+                          );
+                          return;
+                        }
+                        if (event.key === "Escape") {
+                          event.preventDefault();
+                          setQuickReplyDismissed(true);
+                          return;
+                        }
+                        if (event.key === "Enter" || event.key === "Tab") {
+                          event.preventDefault();
+                          applyQuickReply(quickReplyMatches[activeQuickReplyIndex]);
+                          return;
+                        }
+                      }
+                      if (event.key === "Enter" && !event.shiftKey) {
+                        event.preventDefault();
+                        handleSend();
+                      }
+                    }}
+                    placeholder={
+                      attachment ? "Add a caption…" : "Type a message…  (type / for quick replies)"
                     }
-                  }}
-                  placeholder={attachment ? "Add a caption…" : "Type a message…"}
-                  rows={1}
-                  className="max-h-32 min-h-[40px] resize-none"
-                  data-testid="textarea-inbox-message"
-                />
+                    rows={1}
+                    className="max-h-32 min-h-[40px] w-full resize-none"
+                    data-testid="textarea-inbox-message"
+                  />
+                </div>
                 <Button
                   type="submit"
                   size="icon"

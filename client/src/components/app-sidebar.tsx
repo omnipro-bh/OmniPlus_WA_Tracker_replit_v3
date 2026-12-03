@@ -98,6 +98,13 @@ export function AppSidebar() {
       pageKey: "inbox",
     },
     {
+      // Read-only CRM directory; shares the inbox plan gate.
+      title: "Contacts",
+      url: "/contacts",
+      icon: Users,
+      pageKey: "inbox",
+    },
+    {
       title: "Safety Meter",
       url: "/safety-meter",
       icon: ShieldCheck,

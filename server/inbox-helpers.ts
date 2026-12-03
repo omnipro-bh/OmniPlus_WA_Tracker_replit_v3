@@ -81,7 +81,8 @@ export interface WhapiInboxMessage {
     quoted_content?: Record<string, unknown>;
     quoted_author?: unknown;
   };
-  action?: { type?: string; emoji?: string };
+  action?: { type?: string; emoji?: string; target?: string; msg_id?: string; message_id?: string };
+  reaction?: { emoji?: string; text?: string; msg_id?: string; message_id?: string; target?: string };
   system?: { body?: string };
 }
 
@@ -409,8 +410,45 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
   }
 }
 
-function normalizeButtons(buttons: unknown): InboxPayload["buttons"] {
-  if (!Array.isArray(buttons)) return null;
+/**
+ * Reaction events are not inbox rows: they target an existing message. WHAPI
+ * has shipped two shapes, so accept both:
+ *   1. { type: "action", action: { type: "reaction", target, emoji } }
+ *   2. { type: "reaction", reaction: { emoji|text, msg_id|message_id } }
+ * An empty emoji means the reaction was removed.
+ */
+export function extractInboxReaction(
+  message: WhapiInboxMessage
+): { targetId: string; emoji: string } | null {
+  const type = String(message?.type ?? "").toLowerCase();
+
+  if (type === "action") {
+    const action = message.action;
+    if (!action || String(action.type ?? "").toLowerCase() !== "reaction") return null;
+    const targetId = firstText(action.target, action.msg_id, action.message_id);
+    if (!targetId) return null;
+    return { targetId, emoji: firstText(action.emoji) };
+  }
+
+  if (type === "reaction") {
+    const reaction = message.reaction;
+    const targetId = firstText(
+      reaction?.msg_id,
+      reaction?.message_id,
+      reaction?.target,
+      (message as any)?.target
+    );
+    if (!targetId) return null;
+    return {
+      targetId,
+      emoji: firstText(reaction?.emoji, reaction?.text, (message as any)?.emoji),
+    };
+  }
+
+  return null;
+}
+
+function normalizeButtons(buttons: unknown): InboxPayload["buttons"] {  if (!Array.isArray(buttons)) return null;
   const normalized: Array<{ id: string; text: string }> = [];
   for (const button of buttons) {
     const record = button as Record<string, unknown> | null;
@@ -575,6 +613,17 @@ export interface InboxConversation {
   assignedAt: string | null;
   assignedToName: string | null;
   status: ChatStatus;
+  // Stage 3: the `chat_contacts` row (null when the chat only exists as
+  // messages) and the labels applied to this conversation.
+  contactId: number | null;
+  labels: InboxLabel[];
+}
+
+/** A CRM label applied to a conversation (Stage 3). */
+export interface InboxLabel {
+  id: number;
+  name: string;
+  color: string;
 }
 
 /** Resolved state of a conversation (Stage 2). */

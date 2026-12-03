@@ -23,6 +23,7 @@ import PublicChatPage from "@/pages/public-chat";
 import Dashboard from "@/pages/dashboard";
 import Channels from "@/pages/channels";
 import Inbox from "@/pages/inbox";
+import Contacts from "@/pages/contacts";
 import Send from "@/pages/send";
 import Templates from "@/pages/templates";
 import MetaTemplates from "@/pages/meta-templates";
@@ -81,6 +82,13 @@ function Router() {
         <DashboardLayout fullWidth>
           <ProtectedRoute requiredKey="inbox">
             <Inbox />
+          </ProtectedRoute>
+        </DashboardLayout>
+      </Route>
+      <Route path="/contacts">
+        <DashboardLayout>
+          <ProtectedRoute requiredKey="inbox">
+            <Contacts />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>

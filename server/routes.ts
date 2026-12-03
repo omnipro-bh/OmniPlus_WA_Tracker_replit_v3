@@ -9,6 +9,9 @@ import { generateToken as generateShareToken, hashToken as hashShareToken, assig
 import { createWebChatLink, rotateWebChatLink, serializeWebChatLink } from "./chat-links";
 import { registerApiV1Routes } from "./api-v1";
 import { registerInboxRoutes } from "./inbox";
+import { registerQuickReplyRoutes } from "./quick-replies";
+import { registerLabelRoutes } from "./labels";
+import { registerChatContactRoutes } from "./chat-contacts";
 import { registerAgentRoutes } from "./agents";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
@@ -15326,6 +15329,15 @@ export function registerRoutes(app: Express) {
 
   // WHAPI Inbox: webhook receiver + conversation APIs.
   registerInboxRoutes(app);
+
+  // Stage 3 — tenant-shared canned responses for the inbox composer.
+  registerQuickReplyRoutes(app);
+
+  // Stage 3 — local CRM labels (catalog + per-conversation application).
+  registerLabelRoutes(app);
+
+  // Stage 3 — read-only CRM contact directory.
+  registerChatContactRoutes(app);
 
   // Team management: owner-scoped agent (sub-user) CRUD.
   registerAgentRoutes(app);

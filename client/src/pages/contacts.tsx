@@ -1,0 +1,238 @@
+import { useEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { format } from "date-fns";
+import { Search, Users } from "lucide-react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Badge } from "@/components/ui/badge";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import ContactAvatar from "@/components/contact-avatar";
+
+type Label = { id: number; name: string; color: string };
+
+type ChatContact = {
+  id: number;
+  channelId: number;
+  channelLabel: string;
+  contactPhone: string;
+  contactName: string | null;
+  profilePicUrl: string | null;
+  about: string | null;
+  notes: string | null;
+  tags: string[] | null;
+  assignedTo: number | null;
+  assignedToName: string | null;
+  status: "open" | "resolved";
+  lastMessageAt: string | null;
+  labels: Label[];
+};
+
+type ChatContactsResponse = {
+  contacts: ChatContact[];
+  total: number;
+};
+
+type Channel = { id: number; label: string };
+
+const SEARCH_DEBOUNCE_MS = 300;
+
+export default function Contacts() {
+  const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [channelId, setChannelId] = useState<string>("all");
+
+  // Debounce so typing does not fire a request per keystroke.
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedSearch(search.trim()), SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(id);
+  }, [search]);
+
+  const { data: channels = [] } = useQuery<Channel[]>({
+    queryKey: ["/api/channels"],
+  });
+
+  const params = new URLSearchParams();
+  if (debouncedSearch) params.set("search", debouncedSearch);
+  if (channelId !== "all") params.set("channelId", channelId);
+  const queryString = params.toString();
+
+  const { data, isLoading } = useQuery<ChatContactsResponse>({
+    queryKey: ["/api/chat-contacts", debouncedSearch, channelId],
+    queryFn: async () => {
+      const res = await fetch(`/api/chat-contacts${queryString ? `?${queryString}` : ""}`, {
+        credentials: "include",
+      });
+      if (!res.ok) throw new Error("Failed to load contacts");
+      return res.json();
+    },
+  });
+
+  const contacts = data?.contacts ?? [];
+  const total = data?.total ?? 0;
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-3xl font-bold">Contacts</h1>
+        <p className="mt-2 text-muted-foreground">
+          Everyone who has messaged your channels, with their labels, notes and About info.
+        </p>
+      </div>
+
+      <Card>
+        <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <CardTitle className="flex items-center gap-2">
+            <Users className="h-5 w-5" />
+            Contact directory
+            <Badge variant="secondary" className="ml-1">
+              {total}
+            </Badge>
+          </CardTitle>
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search name or phone"
+                className="pl-8 sm:w-64"
+                data-testid="input-contacts-search"
+              />
+            </div>
+            <Select value={channelId} onValueChange={setChannelId}>
+              <SelectTrigger className="sm:w-44" data-testid="select-contacts-channel">
+                <SelectValue placeholder="All channels" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All channels</SelectItem>
+                {channels.map((channel) => (
+                  <SelectItem key={channel.id} value={String(channel.id)}>
+                    {channel.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </CardHeader>
+        <CardContent>
+          {isLoading ? (
+            <p className="py-6 text-sm text-muted-foreground">Loading contacts…</p>
+          ) : contacts.length === 0 ? (
+            <p className="py-6 text-sm text-muted-foreground">
+              {debouncedSearch
+                ? "No contacts match your search."
+                : "No contacts yet. Conversations will appear here as messages arrive."}
+            </p>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Contact</TableHead>
+                    <TableHead>Labels</TableHead>
+                    <TableHead>Notes</TableHead>
+                    <TableHead>About</TableHead>
+                    <TableHead>Status</TableHead>
+                    <TableHead>Channel</TableHead>
+                    <TableHead>Last message</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {contacts.map((contact) => (
+                    <TableRow key={contact.id} data-testid={`contact-row-${contact.id}`}>
+                      <TableCell>
+                        <div className="flex items-center gap-2">
+                          <ContactAvatar
+                            name={contact.contactName}
+                            phone={contact.contactPhone}
+                            src={contact.profilePicUrl}
+                            className="h-8 w-8 text-xs"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium">
+                              {contact.contactName?.trim() || `+${contact.contactPhone}`}
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              +{contact.contactPhone}
+                            </p>
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        {contact.labels.length === 0 ? (
+                          <span className="text-xs text-muted-foreground">—</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1">
+                            {contact.labels.map((label) => (
+                              <span
+                                key={label.id}
+                                className="inline-flex max-w-[90px] items-center truncate rounded-full px-1.5 py-0.5 text-[10px] font-medium text-white"
+                                style={{ backgroundColor: label.color }}
+                              >
+                                {label.name}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className="max-w-[180px]">
+                        <p className="truncate text-xs text-muted-foreground">
+                          {contact.notes?.trim() || "—"}
+                        </p>
+                      </TableCell>
+                      <TableCell className="max-w-[200px]">
+                        <p className="truncate text-xs text-muted-foreground">
+                          {contact.about?.trim() || "—"}
+                        </p>
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex flex-col gap-1">
+                          <Badge
+                            variant={contact.status === "resolved" ? "secondary" : "default"}
+                            className="w-fit text-[10px]"
+                          >
+                            {contact.status === "resolved" ? "Resolved" : "Open"}
+                          </Badge>
+                          <span className="text-[10px] text-muted-foreground">
+                            {contact.assignedToName ?? "Unassigned"}
+                          </span>
+                        </div>
+                      </TableCell>
+                      <TableCell className="text-xs text-muted-foreground">
+                        {contact.channelLabel}
+                      </TableCell>
+                      <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                        {contact.lastMessageAt
+                          ? format(new Date(contact.lastMessageAt), "MMM dd, yyyy")
+                          : "—"}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              {total > contacts.length && (
+                <p className="pt-3 text-xs text-muted-foreground">
+                  Showing {contacts.length} of {total}. Narrow the search to see more.
+                </p>
+              )}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}

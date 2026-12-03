@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   extractInboxContent,
   extractInboxPayload,
+  extractInboxReaction,
   inboxMessageChatIds,
   inboxTimestampDate,
   normalizeInboxPhone,
@@ -51,6 +52,44 @@ test("inboxMessageChatIds asks for the phone JID first, then the LID", () => {
     "97366696076@s.whatsapp.net",
     "97366696076@lid",
   ]);
+});
+
+test("extractInboxReaction parses both WHAPI reaction shapes", () => {
+  // Current shape: action event targeting a message id.
+  assert.deepEqual(
+    extractInboxReaction({
+      type: "action",
+      action: { type: "reaction", target: "ABC123", emoji: "👍" },
+    }),
+    { targetId: "ABC123", emoji: "👍" }
+  );
+
+  // Alternate shape: dedicated reaction event.
+  assert.deepEqual(
+    extractInboxReaction({ type: "reaction", reaction: { emoji: "❤️", msg_id: "XYZ789" } }),
+    { targetId: "XYZ789", emoji: "❤️" }
+  );
+  assert.deepEqual(
+    extractInboxReaction({ type: "reaction", reaction: { text: "😂", message_id: "M1" } }),
+    { targetId: "M1", emoji: "😂" }
+  );
+
+  // Removing a reaction is still an event for the target message.
+  assert.deepEqual(
+    extractInboxReaction({
+      type: "action",
+      action: { type: "reaction", target: "ABC123", emoji: "" },
+    }),
+    { targetId: "ABC123", emoji: "" }
+  );
+
+  // Edits, plain messages and reactions without a target are ignored.
+  assert.equal(
+    extractInboxReaction({ type: "action", action: { type: "edit", target: "ABC123" } }),
+    null
+  );
+  assert.equal(extractInboxReaction({ type: "text", text: { body: "hi" } }), null);
+  assert.equal(extractInboxReaction({ type: "reaction", reaction: { emoji: "👍" } }), null);
 });
 
 test("extractInboxContent reads text, captions and reply titles", () => {

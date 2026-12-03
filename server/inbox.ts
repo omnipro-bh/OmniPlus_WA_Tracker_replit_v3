@@ -25,6 +25,7 @@ import {
 } from "./inbox-sync";
 import { UPLOADS_ROOT, UPLOADS_URL_PREFIX } from "./uploads";
 import {
+  extractInboxReaction,
   normalizeInboxPhone,
   parseChatFilter,
   parseChatStatus,
@@ -164,14 +165,14 @@ async function applyWhapiStatuses(channel: Channel, statuses: any[]): Promise<nu
  */
 export async function processWhapiInboxPayload(
   payload: any
-): Promise<{ stored: number; statuses: number; reason?: string }> {
+): Promise<{ stored: number; statuses: number; reactions: number; reason?: string }> {
   const whapiChannelId = String(payload?.channel_id ?? "").trim();
   const messages: WhapiInboxMessage[] = Array.isArray(payload?.messages) ? payload.messages : [];
   const statuses: any[] = Array.isArray(payload?.statuses) ? payload.statuses : [];
 
-  if (!whapiChannelId) return { stored: 0, statuses: 0, reason: "missing_channel_id" };
+  if (!whapiChannelId) return { stored: 0, statuses: 0, reactions: 0, reason: "missing_channel_id" };
   if (messages.length === 0 && statuses.length === 0) {
-    return { stored: 0, statuses: 0, reason: "no_messages" };
+    return { stored: 0, statuses: 0, reactions: 0, reason: "no_messages" };
   }
 
   const [channel] = await db
@@ -182,12 +183,22 @@ export async function processWhapiInboxPayload(
 
   if (!channel || channel.provider !== "whapi") {
     console.warn(`[Inbox] WHAPI webhook for unknown channel: ${whapiChannelId}`);
-    return { stored: 0, statuses: 0, reason: "unknown_channel" };
+    return { stored: 0, statuses: 0, reactions: 0, reason: "unknown_channel" };
   }
 
   let stored = 0;
+  let reactions = 0;
 
   for (const message of messages) {
+    // Reactions target an existing message; they never become rows of their own.
+    const reaction = extractInboxReaction(message);
+    if (reaction) {
+      if (await applyInboxReaction(channel.id, reaction.targetId, reaction.emoji)) {
+        reactions += 1;
+      }
+      continue;
+    }
+
     const phone = normalizeInboxPhone(message?.chat_id);
     if (!phone) continue;
 
@@ -226,7 +237,26 @@ export async function processWhapiInboxPayload(
 
   const statusUpdates = statuses.length > 0 ? await applyWhapiStatuses(channel, statuses) : 0;
 
-  return { stored, statuses: statusUpdates };
+  return { stored, statuses: statusUpdates, reactions };
+}
+
+/** Store the latest reaction on the target message. False when it is not stored yet. */
+async function applyInboxReaction(
+  channelId: number,
+  targetId: string,
+  emoji: string
+): Promise<boolean> {
+  const [updated] = await db
+    .update(chatMessages)
+    .set({ reaction: emoji || null, updatedAt: new Date() })
+    .where(
+      and(
+        eq(chatMessages.channelId, channelId),
+        eq(chatMessages.providerMessageId, targetId)
+      )
+    )
+    .returning({ id: chatMessages.id });
+  return Boolean(updated);
 }
 
 /** Sidebar counters for the four filter tabs (same join as the list). */
@@ -344,6 +374,7 @@ async function loadDbConversations(
       COALESCE(l.channel_id, ct.channel_id) AS "channelId",
       ch.label AS "channelLabel",
       COALESCE(l.contact_phone, ct.contact_phone) AS "contactPhone",
+      ct.id AS "contactId",
       COALESCE(
         ct.contact_name,
         l.contact_name,
@@ -381,6 +412,35 @@ async function loadDbConversations(
   `);
 
   const rows = ((result as any).rows ?? []) as Array<Record<string, unknown>>;
+
+  // Labels are a separate small table; load them in one query for the page.
+  const contactIds = rows
+    .map((row) => Number(row.contactId))
+    .filter((id) => Number.isFinite(id) && id > 0);
+  const labelsByContact = new Map<number, Array<{ id: number; name: string; color: string }>>();
+  if (contactIds.length > 0) {
+    const labelResult = await db.execute(sql`
+      SELECT cl.chat_contact_id AS "contactId", l.id, l.name, l.color
+      FROM chat_labels cl
+      JOIN labels l ON l.id = cl.label_id
+      WHERE cl.chat_contact_id IN (${sql.join(
+        contactIds.map((id) => sql`${id}`),
+        sql`, `
+      )})
+      ORDER BY l.name
+    `);
+    for (const row of (((labelResult as any).rows ?? []) as Array<Record<string, unknown>>)) {
+      const contactId = Number(row.contactId);
+      const list = labelsByContact.get(contactId) ?? [];
+      list.push({
+        id: Number(row.id),
+        name: String(row.name ?? ""),
+        color: String(row.color ?? "#6366f1"),
+      });
+      labelsByContact.set(contactId, list);
+    }
+  }
+
   return rows.map((row) => ({
     channelId: Number(row.channelId),
     channelLabel: String(row.channelLabel ?? ""),
@@ -398,6 +458,8 @@ async function loadDbConversations(
     assignedAt: toIsoTimestamp(row.assignedAt),
     assignedToName: (row.assignedToName as string | null) ?? null,
     status: parseChatStatus(row.status),
+    contactId: row.contactId == null ? null : Number(row.contactId),
+    labels: labelsByContact.get(Number(row.contactId)) ?? [],
   }));
 }
 
