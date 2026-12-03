@@ -2,10 +2,11 @@ import { and, desc, eq, isNotNull, isNull, lt, max, or, sql } from "drizzle-orm"
 import { db } from "./db";
 import { channels, chatContacts, chatMessages } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
-import { getWhapiContactProfile, listWhapiChatMessages, listWhapiChats } from "./whapi";
+import { getWhapiContactProfile, listWhapiChatMessages, listWhapiChats, listWhapiContacts } from "./whapi";
 import {
   extractInboxContent,
   extractInboxPayload,
+  inboxMessageChatIds,
   inboxTimestampDate,
   normalizeInboxPhone,
   secondsToIso,
@@ -107,6 +108,15 @@ async function syncChannelChats(channel: Channel): Promise<number> {
   if (!token) return 0;
 
   const chats = await listWhapiChats(token, CHAT_PAGE_SIZE);
+  // `/chats` does not carry LIDs; `/contacts` is the only place WHAPI exposes
+  // them, and it is also the endpoint that fails on a trial plan. Losing it
+  // must not stop the chat list, so it degrades to an empty list.
+  const whapiContacts = await listWhapiContacts(token, 200);
+  const lidByPhone = new Map<string, string>();
+  for (const contact of whapiContacts) {
+    const phone = normalizeInboxPhone(contact.id);
+    if (phone && contact.lid) lidByPhone.set(phone, contact.lid);
+  }
   const now = new Date();
 
   const rows = chats.flatMap((chat: any) => {
@@ -119,6 +129,7 @@ async function syncChannelChats(channel: Channel): Promise<number> {
         provider: "whapi" as const,
         contactPhone: phone,
         contactName: typeof chat?.name === "string" && chat.name.trim() ? chat.name.trim() : null,
+        whapiLid: lidByPhone.get(phone) ?? null,
         profilePicUrl: whapiChatAvatar(chat),
         lastMessageAt: secondsToIso(chat?.last_message?.timestamp ?? chat?.timestamp),
         lastSyncedAt: now,
@@ -139,6 +150,14 @@ async function syncChannelChats(channel: Channel): Promise<number> {
         contactName: sql`COALESCE(excluded.contact_name, ${chatContacts.contactName})`,
         // Same rule for the avatar, which only arrives when the chat list does.
         profilePicUrl: sql`COALESCE(excluded.profile_pic_url, ${chatContacts.profilePicUrl})`,
+        // LIDs come from `/contacts`; a run that could not fetch them must not
+        // erase a LID we already know.
+        whapiLid: sql`COALESCE(excluded.whapi_lid, ${chatContacts.whapiLid})`,
+        // A newly discovered (or changed) LID invalidates "history is complete":
+        // the previous backfill may have queried the phone JID, which reports
+        // zero messages for a LID-migrated chat. NULL makes the next sync
+        // backfill again, this time against `<lid>@lid`.
+        historySyncedAt: sql`CASE WHEN excluded.whapi_lid IS NOT NULL AND ${chatContacts.whapiLid} IS DISTINCT FROM excluded.whapi_lid THEN NULL ELSE ${chatContacts.historySyncedAt} END`,
         // GREATEST returns NULL if either side is NULL, so COALESCE each side to
         // the other first — keeps the newest non-NULL timestamp in every case.
         lastMessageAt: sql`GREATEST(COALESCE(${chatContacts.lastMessageAt}, excluded.last_message_at), COALESCE(excluded.last_message_at, ${chatContacts.lastMessageAt}))`,
@@ -286,31 +305,41 @@ async function syncChatMessages(
   if (!token) return 0;
 
   const [contact] = await db
-    .select({ historySyncedAt: chatContacts.historySyncedAt })
+    .select({ historySyncedAt: chatContacts.historySyncedAt, whapiLid: chatContacts.whapiLid })
     .from(chatContacts)
     .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)))
     .limit(1);
 
   const needsBackfill = options.full === true || contact?.historySyncedAt == null;
 
+  // A LID-migrated chat answers `total: 0` on its phone JID; the history lives
+  // under `<lid>@lid`. Ask both ids and store everything under the phone, which
+  // is how the rest of the inbox identifies the conversation.
+  const chatIds = inboxMessageChatIds(phone, contact?.whapiLid);
+
   if (needsBackfill) {
     let inserted = 0;
-    let offset = 0;
-    let total = Infinity;
 
-    while (offset < total && offset < MAX_HISTORY_PAGES * MESSAGES_PER_CHAT) {
-      const { messages, total: reportedTotal } = await listWhapiChatMessages(
-        token,
-        `${phone}@s.whatsapp.net`,
-        { count: MESSAGES_PER_CHAT, offset }
-      );
-      if (offset === 0) total = reportedTotal > 0 ? reportedTotal : total;
-      if (messages.length === 0) break;
-      inserted += await upsertChatMessages(channel, phone, messages);
-      offset += messages.length;
-      if (messages.length < MESSAGES_PER_CHAT) break;
+    for (const chatId of chatIds) {
+      let offset = 0;
+      let total = Infinity;
+
+      while (offset < total && offset < MAX_HISTORY_PAGES * MESSAGES_PER_CHAT) {
+        const { messages, total: reportedTotal } = await listWhapiChatMessages(token, chatId, {
+          count: MESSAGES_PER_CHAT,
+          offset,
+        });
+        if (offset === 0) total = reportedTotal > 0 ? reportedTotal : total;
+        if (messages.length === 0) break;
+        inserted += await upsertChatMessages(channel, phone, messages);
+        offset += messages.length;
+        if (messages.length < MESSAGES_PER_CHAT) break;
+      }
     }
 
+    // Stamp only after a successful walk. A thrown request keeps the contact
+    // unstamped so the next run retries; an empty chat is stamped so we do not
+    // pay for it on every run.
     await db
       .update(chatContacts)
       .set({ historySyncedAt: new Date() })
@@ -333,19 +362,21 @@ async function syncChatMessages(
       : nowSeconds - FIRST_SYNC_LOOKBACK_SECONDS;
 
   let inserted = 0;
-  for (
-    let offset = 0;
-    offset < MAX_HISTORY_PAGES * MESSAGES_PER_CHAT;
-    offset += MESSAGES_PER_CHAT
-  ) {
-    const { messages } = await listWhapiChatMessages(token, `${phone}@s.whatsapp.net`, {
-      count: MESSAGES_PER_CHAT,
-      offset,
-      timeFrom,
-    });
-    if (messages.length === 0) break;
-    inserted += await upsertChatMessages(channel, phone, messages);
-    if (messages.length < MESSAGES_PER_CHAT) break;
+  for (const chatId of chatIds) {
+    for (
+      let offset = 0;
+      offset < MAX_HISTORY_PAGES * MESSAGES_PER_CHAT;
+      offset += MESSAGES_PER_CHAT
+    ) {
+      const { messages } = await listWhapiChatMessages(token, chatId, {
+        count: MESSAGES_PER_CHAT,
+        offset,
+        timeFrom,
+      });
+      if (messages.length === 0) break;
+      inserted += await upsertChatMessages(channel, phone, messages);
+      if (messages.length < MESSAGES_PER_CHAT) break;
+    }
   }
 
   return inserted;
@@ -385,7 +416,12 @@ export async function syncChannelHistory(
     .select({ contactPhone: chatContacts.contactPhone })
     .from(chatContacts)
     .where(eq(chatContacts.channelId, channel.id))
-    .orderBy(desc(sql`COALESCE(${chatContacts.lastMessageAt}, ${chatContacts.createdAt})`))
+    // Never-synced chats first (a 92-chat channel must not starve chats 31+),
+    // then the longest-waiting ones, so every chat gets a turn.
+    .orderBy(
+      sql`${chatContacts.historySyncedAt} ASC NULLS FIRST`,
+      desc(sql`COALESCE(${chatContacts.lastMessageAt}, ${chatContacts.createdAt})`)
+    )
     .limit(CHATS_PER_RUN);
 
   for (const contact of contacts) {

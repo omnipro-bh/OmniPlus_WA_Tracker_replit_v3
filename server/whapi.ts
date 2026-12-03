@@ -52,6 +52,47 @@ export async function listWhapiChats(channelToken: string, count: number = 100):
   return Array.isArray(data?.chats) ? data.chats : [];
 }
 
+/**
+ * List the channel's contacts (`GET /contacts`). This is the only WHAPI endpoint
+ * that exposes the LID of a migrated contact (`{ id: "973…", lid: "268…@lid" }`),
+ * which the history sync needs because `/messages/list` returns nothing for the
+ * phone JID of such a chat. The inbox treats this as enrichment, so a failure
+ * (402 on a trial plan, 429 while throttled) degrades to an empty list.
+ */
+export async function listWhapiContacts(
+  channelToken: string,
+  count: number = 200
+): Promise<Array<{ id: string; lid: string | null; name: string | null }>> {
+  let data: any;
+  try {
+    data = await readWhapiJson(
+      `/contacts?count=${Math.min(Math.max(count, 1), 500)}`,
+      channelToken
+    );
+  } catch {
+    return [];
+  }
+
+  const list: any[] = Array.isArray(data?.contacts)
+    ? data.contacts
+    : Array.isArray(data)
+      ? data
+      : [];
+
+  return list.flatMap((contact: any) => {
+    const id = typeof contact?.id === "string" ? contact.id.trim() : "";
+    if (!id) return [];
+    const lid = typeof contact?.lid === "string" ? contact.lid.trim() : "";
+    const name =
+      typeof contact?.pushname === "string"
+        ? contact.pushname.trim()
+        : typeof contact?.name === "string"
+          ? contact.name.trim()
+          : "";
+    return [{ id, lid: lid || null, name: name || null }];
+  });
+}
+
 /** Public WhatsApp profile fields we keep locally (Stage 2 CRM basics). */
 export interface WhapiContactProfile {
   name: string | null;

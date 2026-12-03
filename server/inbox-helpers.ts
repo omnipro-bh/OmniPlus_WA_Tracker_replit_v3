@@ -103,6 +103,26 @@ export function normalizeInboxPhone(chatId: unknown): string | null {
   return digits.length >= 5 ? digits : null;
 }
 
+/**
+ * The chat ids to ask WHAPI for, in order, when reading one conversation.
+ *
+ * A contact migrated to a LID is still listed in `GET /chats` under its phone
+ * JID, but `/messages/list/<phone>@s.whatsapp.net` answers `total: 0`; the
+ * history only exists under `<lid>@lid`. Returns the phone JID first (the
+ * common case) and the LID second, deduplicated and only when the LID is a
+ * plausible `<digits>@lid` value.
+ */
+export function inboxMessageChatIds(phone: string, lid?: string | null): string[] {
+  const digits = String(phone ?? "").replace(/[^0-9]/g, "");
+  const ids: string[] = [];
+  if (digits) ids.push(`${digits}@s.whatsapp.net`);
+
+  const lidValue = typeof lid === "string" ? lid.trim() : "";
+  if (/^[0-9]+@lid$/.test(lidValue) && !ids.includes(lidValue)) ids.push(lidValue);
+
+  return ids;
+}
+
 function firstText(...values: Array<unknown>): string {
   for (const value of values) {
     if (typeof value !== "string") continue;

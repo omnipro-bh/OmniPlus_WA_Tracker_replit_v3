@@ -638,6 +638,10 @@ export const chatContacts = pgTable("chat_contacts", {
   provider: providerEnum("provider").notNull().default("whapi"),
   contactPhone: text("contact_phone").notNull(),
   contactName: text("contact_name"),
+  // WhatsApp migrated some contacts to LIDs (privacy identifiers). Their chat is
+  // still listed under the phone JID, but `/messages/list` only answers for
+  // `<lid>@lid` — so history sync needs both ids. See `inboxMessageChatIds`.
+  whapiLid: text("whapi_lid"),
   lastMessageAt: timestamp("last_message_at"),
   lastSyncedAt: timestamp("last_synced_at").notNull().defaultNow(),
   // When the full message history was last backfilled. NULL = never; the sync

@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   extractInboxContent,
   extractInboxPayload,
+  inboxMessageChatIds,
   inboxTimestampDate,
   normalizeInboxPhone,
   parseChatFilter,
@@ -26,6 +27,30 @@ test("normalizeInboxPhone rejects groups, channels, broadcasts and junk", () => 
   assert.equal(normalizeInboxPhone(""), null);
   assert.equal(normalizeInboxPhone(undefined), null);
   assert.equal(normalizeInboxPhone("123"), null);
+});
+
+test("inboxMessageChatIds asks for the phone JID first, then the LID", () => {
+  assert.deepEqual(inboxMessageChatIds("97366696076", "268873744044242@lid"), [
+    "97366696076@s.whatsapp.net",
+    "268873744044242@lid",
+  ]);
+  // No LID known: only the phone JID.
+  assert.deepEqual(inboxMessageChatIds("97366696076"), ["97366696076@s.whatsapp.net"]);
+  assert.deepEqual(inboxMessageChatIds("97366696076", null), ["97366696076@s.whatsapp.net"]);
+  // Normalize spacing/formatting, and ignore a malformed LID.
+  assert.deepEqual(inboxMessageChatIds("+973 6669 6076", " 268873744044242@lid "), [
+    "97366696076@s.whatsapp.net",
+    "268873744044242@lid",
+  ]);
+  assert.deepEqual(inboxMessageChatIds("97366696076", "268873744044242"), [
+    "97366696076@s.whatsapp.net",
+  ]);
+  // An empty phone still yields the LID alone, and duplicates are dropped.
+  assert.deepEqual(inboxMessageChatIds("", "268873744044242@lid"), ["268873744044242@lid"]);
+  assert.deepEqual(inboxMessageChatIds("97366696076", "97366696076@lid"), [
+    "97366696076@s.whatsapp.net",
+    "97366696076@lid",
+  ]);
 });
 
 test("extractInboxContent reads text, captions and reply titles", () => {
