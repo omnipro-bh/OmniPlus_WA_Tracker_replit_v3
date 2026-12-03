@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, isNotNull, isNull, lt, max, or, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, lt, max, or, sql } from "drizzle-orm";
 import { db } from "./db";
 import { channels, chatContacts, chatMessages } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
@@ -7,6 +7,7 @@ import {
   getWhapiChannelSettings,
   getWhapiContactLid,
   getWhapiContactProfile,
+  getWhapiGroup,
   listWhapiChatMessages,
   listWhapiChats,
   listWhapiContacts,
@@ -136,6 +137,14 @@ export function whapiChatAvatar(chat: any): string | null {
   return small || null;
 }
 
+/** Extract the digits-only id from a `@g.us` chat id, or null when it is not a group. */
+function groupDigitsFromChatId(chatId: unknown): string | null {
+  const raw = typeof chatId === "string" ? chatId.trim() : "";
+  if (!raw.endsWith("@g.us")) return null;
+  const digits = raw.slice(0, -"@g.us".length).replace(/[^0-9]/g, "");
+  return digits.length >= 10 ? digits : null;
+}
+
 /** Upsert the channel's chat list into `chat_contacts`. */
 async function syncChannelChats(channel: Channel): Promise<number> {
   const token = channel.whapiChannelToken;
@@ -154,7 +163,8 @@ async function syncChannelChats(channel: Channel): Promise<number> {
   const now = new Date();
 
   const rows = chats.flatMap((chat: any) => {
-    const phone = normalizeInboxPhone(chat?.id);
+    const groupDigits = groupDigitsFromChatId(chat?.id);
+    const phone = groupDigits ?? normalizeInboxPhone(chat?.id);
     if (!phone) return [];
     return [
       {
@@ -163,7 +173,8 @@ async function syncChannelChats(channel: Channel): Promise<number> {
         provider: "whapi" as const,
         contactPhone: phone,
         contactName: typeof chat?.name === "string" && chat.name.trim() ? chat.name.trim() : null,
-        whapiLid: lidByPhone.get(phone) ?? null,
+        isGroup: groupDigits !== null,
+        whapiLid: groupDigits ? null : lidByPhone.get(phone) ?? null,
         profilePicUrl: whapiChatAvatar(chat),
         lastMessageAt: secondsToIso(chat?.last_message?.timestamp ?? chat?.timestamp),
         lastSyncedAt: now,
@@ -184,6 +195,8 @@ async function syncChannelChats(channel: Channel): Promise<number> {
         contactName: sql`COALESCE(excluded.contact_name, ${chatContacts.contactName})`,
         // Same rule for the avatar, which only arrives when the chat list does.
         profilePicUrl: sql`COALESCE(excluded.profile_pic_url, ${chatContacts.profilePicUrl})`,
+        // Keep the group flag accurate across chat-list resyncs.
+        isGroup: sql`excluded.is_group`,
         // LIDs come from `/contacts`; a run that could not fetch them must not
         // erase a LID we already know.
         whapiLid: sql`COALESCE(excluded.whapi_lid, ${chatContacts.whapiLid})`,
@@ -200,7 +213,57 @@ async function syncChannelChats(channel: Channel): Promise<number> {
       },
     });
 
+  // Groups carry their subject in `/chats`, but the icon only comes from
+  // `GET /groups/{id}`. Backfill it for groups that do not have one yet.
+  const groupRows = rows.filter((row) => row.isGroup);
+  if (groupRows.length > 0) {
+    await backfillGroupMetadata(channel, groupRows.map((row) => row.contactPhone));
+  }
+
   return rows.length;
+}
+
+/** Fetch and store subject/icon for groups missing them (`GET /groups/{id}`). */
+async function backfillGroupMetadata(channel: Channel, groupPhones: string[]): Promise<void> {
+  const token = channel.whapiChannelToken;
+  if (!token || groupPhones.length === 0) return;
+
+  // Only fetch groups that are still missing a name or icon, so a steady-state
+  // sync does not re-request the same groups every 10 minutes.
+  const existing = await db
+    .select({
+      contactPhone: chatContacts.contactPhone,
+      contactName: chatContacts.contactName,
+      profilePicUrl: chatContacts.profilePicUrl,
+    })
+    .from(chatContacts)
+    .where(
+      and(
+        eq(chatContacts.channelId, channel.id),
+        inArray(chatContacts.contactPhone, groupPhones)
+      )
+    );
+
+  const now = new Date();
+  for (const group of existing) {
+    if (group.contactName && group.profilePicUrl) continue;
+    const meta = await getWhapiGroup(token, `${group.contactPhone}@g.us`);
+    if (!meta) continue;
+
+    await db
+      .update(chatContacts)
+      .set({
+        contactName: sql`COALESCE(${chatContacts.contactName}, ${meta.name ?? null})`,
+        profilePicUrl: sql`COALESCE(${chatContacts.profilePicUrl}, ${meta.profilePicUrl ?? null})`,
+        updatedAt: now,
+      })
+      .where(
+        and(
+          eq(chatContacts.channelId, channel.id),
+          eq(chatContacts.contactPhone, group.contactPhone)
+        )
+      );
+  }
 }
 
 /**
@@ -403,6 +466,7 @@ async function syncChatMessages(
       historySyncedAt: chatContacts.historySyncedAt,
       whapiLid: chatContacts.whapiLid,
       lastMessageAt: chatContacts.lastMessageAt,
+      isGroup: chatContacts.isGroup,
     })
     .from(chatContacts)
     .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)))
@@ -449,8 +513,9 @@ async function syncChatMessages(
       return found;
     };
 
-    // Groups live under `@g.us`; private chats under `@s.whatsapp.net`.
-    const group = isGroupChatId(phone);
+    // Groups live under `@g.us`; private chats under `@s.whatsapp.net`. Prefer
+    // the persisted flag; fall back to the id heuristic for pre-migration rows.
+    const group = contact?.isGroup === true || isGroupChatId(phone);
     inserted += await walk(group ? `${phone}@g.us` : `${phone}@s.whatsapp.net`);
 
     const knownLid = isValidLid(contact?.whapiLid) ? contact!.whapiLid : null;
@@ -530,9 +595,10 @@ async function syncChatMessages(
       : nowSeconds - FIRST_SYNC_LOOKBACK_SECONDS;
 
   let inserted = 0;
-  const chatIds = isGroupChatId(phone)
-    ? [`${phone}@g.us`]
-    : inboxMessageChatIds(phone, contact?.whapiLid);
+  const chatIds =
+    contact?.isGroup === true || isGroupChatId(phone)
+      ? [`${phone}@g.us`]
+      : inboxMessageChatIds(phone, contact?.whapiLid);
   for (const chatId of chatIds) {
     for (
       let offset = 0;

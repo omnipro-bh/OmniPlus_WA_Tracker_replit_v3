@@ -600,6 +600,7 @@ export interface InboxConversation {
   channelLabel: string;
   contactPhone: string;
   contactName: string | null;
+  isGroup: boolean;
   lastMessage: string;
   lastDirection: "in" | "out";
   lastMessageAt: string | null;
@@ -631,14 +632,15 @@ export type ChatStatus = "open" | "resolved";
 
 /**
  * Sidebar filter (Stage 2):
- * - all:        every open conversation (resolved chats live in their own tab)
- * - mine:       open conversations assigned to the signed-in user
- * - unassigned: open conversations with no assignee
- * - resolved:   conversations whose status is resolved
+ * - all:        every open 1:1 conversation (resolved chats live in their own tab)
+ * - mine:       open 1:1 conversations assigned to the signed-in user
+ * - unassigned: open 1:1 conversations with no assignee
+ * - resolved:   resolved 1:1 conversations
+ * - groups:     group chats (isolated from the 1:1 tabs)
  */
-export type ChatFilter = "all" | "mine" | "unassigned" | "resolved";
+export type ChatFilter = "all" | "mine" | "unassigned" | "resolved" | "groups";
 
-export const CHAT_FILTERS: readonly ChatFilter[] = ["all", "mine", "unassigned", "resolved"];
+export const CHAT_FILTERS: readonly ChatFilter[] = ["all", "mine", "unassigned", "resolved", "groups"];
 
 /** Normalise the `?filter=` query string; unknown/missing values fall back to "all". */
 export function parseChatFilter(value: unknown): ChatFilter {

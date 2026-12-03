@@ -199,6 +199,34 @@ function profileText(value: unknown): string | null {
   return text ? text : null;
 }
 
+/** A WhatsApp group's public metadata (subject + icon). */
+export interface WhapiGroup {
+  name: string | null;
+  profilePicUrl: string | null;
+}
+
+/**
+ * Fetch a group's subject and icon (`GET /groups/{id}`). The id must include the
+ * `@g.us` suffix (e.g. `120363…@g.us`). Returns null on a 404 (group deleted /
+ * bot removed) or any transport/quota failure — group metadata is decorative.
+ */
+export async function getWhapiGroup(
+  channelToken: string,
+  groupId: string
+): Promise<WhapiGroup | null> {
+  const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
+  try {
+    const data = await readWhapiJson(`/groups/${encoded}`, channelToken);
+    if (!data || typeof data !== "object") return null;
+    return {
+      name: profileText(data.name) || profileText(data.subject),
+      profilePicUrl: profileText(data.chat_pic),
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Fetch a contact's public profile (`GET /contacts/{id}/profile`).
  *

@@ -261,12 +261,13 @@ async function applyInboxReaction(
   return Boolean(updated);
 }
 
-/** Sidebar counters for the four filter tabs (same join as the list). */
+/** Sidebar counters for the filter tabs (same join as the list). */
 export interface InboxChatCounts {
   all: number;
   mine: number;
   unassigned: number;
   resolved: number;
+  groups: number;
 }
 
 /**
@@ -296,14 +297,23 @@ async function loadChatCounts(
       WHERE ct.user_id = ${userId} ${contactFilter}
     )
     SELECT
-      COUNT(*) FILTER (WHERE COALESCE(ct.status, 'open') = 'open')::int AS "all",
       COUNT(*) FILTER (
-        WHERE COALESCE(ct.status, 'open') = 'open' AND ct.assigned_to = ${identityId}
+        WHERE COALESCE(ct.status, 'open') = 'open' AND COALESCE(ct.is_group, false) = false
+      )::int AS "all",
+      COUNT(*) FILTER (
+        WHERE COALESCE(ct.status, 'open') = 'open'
+          AND ct.assigned_to = ${identityId}
+          AND COALESCE(ct.is_group, false) = false
       )::int AS "mine",
       COUNT(*) FILTER (
-        WHERE COALESCE(ct.status, 'open') = 'open' AND ct.assigned_to IS NULL
+        WHERE COALESCE(ct.status, 'open') = 'open'
+          AND ct.assigned_to IS NULL
+          AND COALESCE(ct.is_group, false) = false
       )::int AS "unassigned",
-      COUNT(*) FILTER (WHERE COALESCE(ct.status, 'open') = 'resolved')::int AS "resolved"
+      COUNT(*) FILTER (
+        WHERE COALESCE(ct.status, 'open') = 'resolved' AND COALESCE(ct.is_group, false) = false
+      )::int AS "resolved",
+      COUNT(*) FILTER (WHERE ct.is_group = true)::int AS "groups"
     FROM contacts ct
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
@@ -316,6 +326,7 @@ async function loadChatCounts(
     mine: Number(row.mine ?? 0),
     unassigned: Number(row.unassigned ?? 0),
     resolved: Number(row.resolved ?? 0),
+    groups: Number(row.groups ?? 0),
   };
 }
 
@@ -337,14 +348,17 @@ async function loadDbConversations(
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
 
   const statusExpr = sql`COALESCE(ct.status, 'open')`;
+  const notGroup = sql`COALESCE(ct.is_group, false) = false`;
   const filterClause =
-    filter === "resolved"
-      ? sql`${statusExpr} = 'resolved'`
-      : filter === "unassigned"
-        ? sql`${statusExpr} = 'open' AND ct.assigned_to IS NULL`
-        : filter === "mine"
-          ? sql`${statusExpr} = 'open' AND ct.assigned_to = ${identityId}`
-          : sql`${statusExpr} = 'open'`;
+    filter === "groups"
+      ? sql`ct.is_group = true`
+      : filter === "resolved"
+        ? sql`${statusExpr} = 'resolved' AND ${notGroup}`
+        : filter === "unassigned"
+          ? sql`${statusExpr} = 'open' AND ct.assigned_to IS NULL AND ${notGroup}`
+          : filter === "mine"
+            ? sql`${statusExpr} = 'open' AND ct.assigned_to = ${identityId} AND ${notGroup}`
+            : sql`${statusExpr} = 'open' AND ${notGroup}`;
 
   const result = await db.execute(sql`
     WITH last AS (
@@ -376,6 +390,7 @@ async function loadDbConversations(
       COALESCE(l.channel_id, ct.channel_id) AS "channelId",
       ch.label AS "channelLabel",
       COALESCE(l.contact_phone, ct.contact_phone) AS "contactPhone",
+      COALESCE(ct.is_group, false) AS "isGroup",
       ct.id AS "contactId",
       COALESCE(
         ct.contact_name,
@@ -448,6 +463,7 @@ async function loadDbConversations(
     channelLabel: String(row.channelLabel ?? ""),
     contactPhone: String(row.contactPhone ?? ""),
     contactName: (row.contactName as string | null) ?? null,
+    isGroup: Boolean(row.isGroup),
     lastMessage: String(row.lastMessage ?? ""),
     lastDirection: row.lastDirection === "out" ? "out" : "in",
     lastMessageAt: toIsoTimestamp(row.lastMessageAt),
@@ -1114,7 +1130,22 @@ export function registerInboxRoutes(app: Express) {
 
         await touchChatContact(channel, phone, { lastMessageAt: now });
 
-        res.json({ success: true, message: saved });
+        // Shared-inbox claiming: the first agent to reply takes the chat, so a
+        // second agent does not answer the same customer. Only set when the chat
+        // is still unassigned; never steal a chat someone else already claimed.
+        const assigneeId = identityUserId(req);
+        await db
+          .update(chatContacts)
+          .set({ assignedTo: assigneeId, assignedAt: now, updatedAt: now })
+          .where(
+            and(
+              eq(chatContacts.channelId, channel.id),
+              eq(chatContacts.contactPhone, phone),
+              isNull(chatContacts.assignedTo)
+            )
+          );
+
+        res.json({ success: true, message: saved, assignedTo: assigneeId });
       } catch (error: any) {
         const providerMessage = neutralSyncError(error?.message) || "Failed to send message";
         console.error("[Inbox] Send error:", providerMessage, error?.data);

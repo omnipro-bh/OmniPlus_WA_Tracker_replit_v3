@@ -642,6 +642,10 @@ export const chatContacts = pgTable("chat_contacts", {
   provider: providerEnum("provider").notNull().default("whapi"),
   contactPhone: text("contact_phone").notNull(),
   contactName: text("contact_name"),
+  // Group chats vs 1:1. Groups are keyed by their `@g.us` id (digits only, like
+  // contactPhone); this flag distinguishes them from a long phone number and
+  // drives the Inbox "Groups" tab and the `/groups/{id}` metadata lookup.
+  isGroup: boolean("is_group").notNull().default(false),
   // WhatsApp migrated some contacts to LIDs (privacy identifiers). Their chat is
   // still listed under the phone JID, but `/messages/list` only answers for
   // `<lid>@lid` — so history sync needs both ids. See `inboxMessageChatIds`.

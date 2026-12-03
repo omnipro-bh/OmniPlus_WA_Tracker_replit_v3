@@ -55,7 +55,7 @@ type InboxChannel = {
   expiresAt: string | null;
 };
 
-type ChatFilter = "all" | "mine" | "unassigned" | "resolved";
+type ChatFilter = "all" | "mine" | "unassigned" | "resolved" | "groups";
 type ChatStatus = "open" | "resolved";
 
 /** Progress of a full-channel sync (GET /api/chats/sync/:jobId). */
@@ -80,6 +80,7 @@ type ChatCounts = {
   mine: number;
   unassigned: number;
   resolved: number;
+  groups: number;
 };
 
 type Assignee = {
@@ -95,6 +96,7 @@ type Conversation = {
   channelLabel: string;
   contactPhone: string;
   contactName: string | null;
+  isGroup: boolean;
   lastMessage: string;
   lastDirection: "in" | "out";
   lastMessageAt: string | null;
@@ -182,6 +184,7 @@ const FILTER_TABS: Array<{ key: ChatFilter; label: string }> = [
   { key: "mine", label: "Mine" },
   { key: "unassigned", label: "Unassigned" },
   { key: "resolved", label: "Resolved" },
+  { key: "groups", label: "Groups" },
 ];
 
 /** WhatsApp avatar with an initials fallback (and for expired image URLs). */
@@ -342,7 +345,7 @@ export default function Inbox() {
   });
 
   const conversations = chatsData?.chats ?? [];
-  const counts = chatsData?.counts ?? { all: 0, mine: 0, unassigned: 0, resolved: 0 };
+  const counts = chatsData?.counts ?? { all: 0, mine: 0, unassigned: 0, resolved: 0, groups: 0 };
 
   const { data: assigneesData } = useQuery<{ assignees: Assignee[] }>({
     queryKey: ["/api/chats/assignees"],
@@ -1073,9 +1076,11 @@ export default function Inbox() {
                 ? "No open conversations. New incoming messages will appear here."
                 : filter === "resolved"
                   ? "No resolved conversations yet."
-                  : filter === "mine"
-                    ? "No conversations assigned to you."
-                    : "No unassigned conversations."}
+                  : filter === "groups"
+                    ? "No group conversations yet."
+                    : filter === "mine"
+                      ? "No conversations assigned to you."
+                      : "No unassigned conversations."}
             </p>
           ) : (
             filteredConversations.map((conversation) => {
@@ -1124,9 +1129,9 @@ export default function Inbox() {
                           </span>
                         )}
                         {conversation.unreadCount > 0 && (
-                          <Badge className="h-5 min-w-5 shrink-0 justify-center px-1 text-[10px]">
-                            {conversation.unreadCount}
-                          </Badge>
+                          <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-green-500 px-1.5 text-[10px] font-semibold text-white">
+                            {conversation.unreadCount > 99 ? "99+" : conversation.unreadCount}
+                          </span>
                         )}
                       </span>
                     </div>
