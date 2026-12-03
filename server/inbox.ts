@@ -357,7 +357,7 @@ async function loadDbConversations(
 ): Promise<InboxConversation[]> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
-
+  const unreadFilter = channelId ? sql`AND u.channel_id = ${channelId}` : sql``;
   const statusExpr = sql`COALESCE(ct.status, 'open')`;
   const notGroup = sql`COALESCE(ct.is_group, false) = false`;
   const filterClause =
@@ -381,18 +381,21 @@ async function loadDbConversations(
         m.contact_name,
         m.content,
         m.direction,
-        m.created_at,
-        (
-          SELECT COUNT(*)::int
-          FROM chat_messages u
-          WHERE u.channel_id = m.channel_id
-            AND u.contact_phone = m.contact_phone
-            AND u.direction = 'in'
-            AND u.read_at IS NULL
-        ) AS unread_count
+        m.created_at
       FROM chat_messages m
       WHERE m.user_id = ${userId} ${messageFilter}
       ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
+    ),
+    unread AS (
+      SELECT
+        u.channel_id,
+        u.contact_phone,
+        COUNT(*)::int AS unread_count
+      FROM chat_messages u
+      WHERE u.user_id = ${userId} ${unreadFilter}
+        AND u.direction = 'in'
+        AND u.read_at IS NULL
+      GROUP BY u.channel_id, u.contact_phone
     ),
     contacts AS (
       SELECT ct.*
@@ -409,7 +412,7 @@ async function loadDbConversations(
       COALESCE(l.content, '') AS "lastMessage",
       COALESCE(l.direction, 'in') AS "lastDirection",
       COALESCE(l.created_at, ct.last_message_at) AS "lastMessageAt",
-      COALESCE(l.unread_count, 0) AS "unreadCount",
+      COALESCE(un.unread_count, 0) AS "unreadCount",
       ct.notes AS "notes",
       ct.tags AS "tags",
       ct.profile_pic_url AS "profilePicUrl",
@@ -425,6 +428,9 @@ async function loadDbConversations(
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
      AND l.contact_phone = ct.contact_phone
+    LEFT JOIN unread un
+      ON un.channel_id = COALESCE(l.channel_id, ct.channel_id)
+     AND un.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
     JOIN channels ch ON ch.id = COALESCE(l.channel_id, ct.channel_id)
     LEFT JOIN users a ON a.id = ct.assigned_to
     WHERE ${filterClause}
