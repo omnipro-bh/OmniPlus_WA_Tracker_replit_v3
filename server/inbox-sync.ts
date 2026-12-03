@@ -505,7 +505,7 @@ async function syncChatMessages(
     if (contact?.lastMessageAt) {
       console.warn(
         `[InboxSync] ${phone} (channel ${channel.id}): no cached history although the chat has activity ` +
-          `(${new Date(contact.lastMessageAt).toISOString()}); the channel's full_history setting may be off`
+          `(${new Date(contact.lastMessageAt).toISOString()}); the provider has no cached history for it`
       );
     }
 
@@ -807,8 +807,11 @@ async function runFullChannelSync(
     );
     if (missingCachedHistory > 0) {
       console.log(
-        `[InboxSync] Channel ${channel.id}: ${missingCachedHistory} empty chats show recent activity — ` +
-          `enable full_history and reconnect the channel to backfill older messages`
+        job.fullHistory === true
+          ? `[InboxSync] Channel ${channel.id}: ${missingCachedHistory} empty chats have no cached history ` +
+              `(full_history is on; the provider did not cache these before it was enabled)`
+          : `[InboxSync] Channel ${channel.id}: ${missingCachedHistory} empty chats show recent activity — ` +
+              `enable full_history and reconnect the channel to backfill older messages`
       );
     }
     if (job.failures.length > 0) {
