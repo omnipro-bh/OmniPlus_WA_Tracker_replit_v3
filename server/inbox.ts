@@ -1397,6 +1397,13 @@ export function registerInboxRoutes(app: Express) {
         const media = template.mediaUploadId
           ? await resolveTemplateMedia(template.mediaUploadId, template.messageType)
           : null;
+        if (template.mediaUploadId && !media) {
+          // Never quietly downgrade a media template to a text-only message.
+          return res.status(400).json({
+            error:
+              "This template's attachment is unavailable. Re-upload it in the Templates tab.",
+          });
+        }
 
         const disappearing = Boolean(req.body?.disappearing);
         const ephemeralSeconds = disappearing ? 24 * 60 * 60 : undefined;
