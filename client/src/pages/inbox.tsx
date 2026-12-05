@@ -5,6 +5,7 @@ import {
   BellOff,
   Check,
   CheckCircle2,
+  ChevronDown,
   Download,
   FileImage,
   FileText,
@@ -25,6 +26,7 @@ import {
   Star,
   StickyNote,
   Tag,
+  Timer,
   Trash2,
   Users,
   X,
@@ -356,6 +358,8 @@ export default function Inbox() {
   const [reactionPickerFor, setReactionPickerFor] = useState<number | null>(null);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
   const [markUnreadDraft, setMarkUnreadDraft] = useState(false);
+  const [sendDisappearing, setSendDisappearing] = useState(false);
+  const [highlightMessageId, setHighlightMessageId] = useState<number | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [attachment, setAttachment] = useState<{
@@ -527,6 +531,16 @@ export default function Inbox() {
     });
   }, [conversations, search]);
 
+  // Pinned chats render above the scroll area so they never scroll out of view.
+  const pinnedConversations = useMemo(
+    () => filteredConversations.filter((conversation) => conversation.pinned),
+    [filteredConversations]
+  );
+  const otherConversations = useMemo(
+    () => filteredConversations.filter((conversation) => !conversation.pinned),
+    [filteredConversations]
+  );
+
   const selectedConversation = conversations.find(
     (conversation) => conversation.contactPhone === selectedPhone
   );
@@ -548,6 +562,8 @@ export default function Inbox() {
     setTagInput("");
     setAttachment(null);
     setEmojiPickerOpen(false);
+    setSendDisappearing(false);
+    setHighlightMessageId(null);
   }, [selectedPhone, selectedConversation?.notes, selectedConversation?.tags]);
 
   const messagesKey = [
@@ -569,6 +585,54 @@ export default function Inbox() {
   });
 
   const messages = messagesData?.messages ?? [];
+
+  // WhatsApp-style pinned banner: the most recent pinned message in this chat.
+  const pinnedMessage = useMemo(() => {
+    let latest: InboxMessage | null = null;
+    for (const message of messages) {
+      if (!message.pinned) continue;
+      if (!latest || Date.parse(message.createdAt) >= Date.parse(latest.createdAt)) {
+        latest = message;
+      }
+    }
+    return latest;
+  }, [messages]);
+
+  const pinnedPreview = pinnedMessage
+    ? pinnedMessage.content && !MEDIA_PLACEHOLDER.test(pinnedMessage.content)
+      ? pinnedMessage.content
+      : pinnedMessage.caption ||
+        (pinnedMessage.mediaType ? `[${pinnedMessage.mediaType}]` : "Attachment")
+    : "";
+
+  const highlightTimerRef = useRef<number | null>(null);
+
+  const scrollToMessage = useCallback((messageId: number) => {
+    const container = messagesContainerRef.current;
+    const element = document.getElementById(`inbox-message-${messageId}`);
+    if (!container || !element) return;
+    // A deliberate jump should not be undone by the "stick to bottom" effect.
+    stickToBottomRef.current = false;
+    const containerRect = container.getBoundingClientRect();
+    const elementRect = element.getBoundingClientRect();
+    const target =
+      elementRect.top -
+      containerRect.top +
+      container.scrollTop -
+      container.clientHeight / 2 +
+      elementRect.height / 2;
+    container.scrollTo({ top: Math.max(0, target), behavior: "smooth" });
+    setHighlightMessageId(messageId);
+    if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = window.setTimeout(() => setHighlightMessageId(null), 2000);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
+    },
+    []
+  );
 
   // Reset the loaded-window size whenever the open chat changes.
   useEffect(() => {
@@ -629,6 +693,7 @@ export default function Inbox() {
     mediaType?: "image" | "document";
     caption?: string;
     fileName?: string;
+    disappearing?: boolean;
   };
 
   const sendMutation = useMutation({
@@ -642,6 +707,7 @@ export default function Inbox() {
           media: payload.media,
           mediaType: payload.mediaType,
           caption: payload.caption,
+          disappearing: payload.disappearing,
         }
       );
       const data = (await res.json()) as { success: boolean; message: InboxMessage };
@@ -720,13 +786,19 @@ export default function Inbox() {
         mediaType: att.mediaType,
         caption: body || undefined,
         fileName: att.fileName,
+        disappearing: sendDisappearing,
       });
       return;
     }
 
     if (!body) return;
     setDraft("");
-    sendMutation.mutate({ phone: selectedPhone, channelId: selectedChannelId, body });
+    sendMutation.mutate({
+      phone: selectedPhone,
+      channelId: selectedChannelId,
+      body,
+      disappearing: sendDisappearing,
+    });
   };
 
   const syncMutation = useMutation({
@@ -1101,7 +1173,6 @@ export default function Inbox() {
     pin?: boolean;
     muted?: boolean;
     markUnread?: boolean;
-    ephemeral?: "none" | "day" | "week" | "quarter";
   };
 
   // Chat-level settings (Stage 4). The conversation row updates optimistically;
@@ -1141,7 +1212,6 @@ export default function Inbox() {
                 ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()
                 : null;
             }
-            if (patch.ephemeral !== undefined) next.ephemeral = patch.ephemeral;
             return next;
           }),
         };
@@ -1168,21 +1238,42 @@ export default function Inbox() {
     },
   });
 
-  const insertTemplate = (template: WhapiTemplate) => {
-    const parts: string[] = [];
-    if (template.header) parts.push(template.header);
-    if (template.body) parts.push(template.body);
-    if (template.footer) parts.push(template.footer);
-    const buttonLines = (template.buttons ?? [])
-      .map((button) => button?.text ?? button?.title)
-      .filter((text): text is string => Boolean(text))
-      .map((text) => `• ${text}`);
-    if (buttonLines.length > 0) parts.push(buttonLines.join("\n"));
-    const text = parts.join("\n\n");
-    setDraft((current) => (current.trim() ? `${current}\n\n${text}` : text));
-    setTemplatesOpen(false);
-    requestAnimationFrame(() => textareaRef.current?.focus());
-  };
+  // Templates are sent as interactive button messages (not inserted as text).
+  const sendTemplateMutation = useMutation({
+    mutationFn: async (template: WhapiTemplate) => {
+      const res = await apiRequest(
+        "POST",
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/send-template`,
+        {
+          channelId: selectedChannelId,
+          templateId: template.id,
+          disappearing: sendDisappearing,
+        }
+      );
+      return (await res.json()) as { success: boolean; message: InboxMessage };
+    },
+    onSuccess: (data) => {
+      if (data.message) {
+        queryClient.setQueryData<MessagesResponse>(messagesKey, (old) => ({
+          messages: [...(old?.messages ?? []), data.message],
+          hasMore: old?.hasMore ?? false,
+        }));
+      }
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      setTemplatesOpen(false);
+      toast({
+        title: "Template sent",
+        description: "It was delivered with its buttons.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Template not sent",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
 
   const createLabelMutation = useMutation({
     mutationFn: async () => {
@@ -1297,6 +1388,92 @@ export default function Inbox() {
     }
   };
 
+  // One row renderer for both the fixed "Pinned" block and the scrollable list.
+  const renderConversationRow = (conversation: Conversation) => {
+    const active = conversation.contactPhone === selectedPhone;
+    return (
+      <button
+        key={`${conversation.channelId}-${conversation.contactPhone}`}
+        type="button"
+        onClick={() => setSelectedPhone(conversation.contactPhone)}
+        className={cn(
+          "flex w-full items-center gap-2.5 border-b px-3 py-3 text-left transition-colors hover:bg-accent",
+          active && "bg-accent"
+        )}
+        data-testid={`chat-conversation-${conversation.contactPhone}`}
+      >
+        <ContactAvatar
+          name={conversation.contactName}
+          phone={conversation.contactPhone}
+          src={conversation.profilePicUrl}
+          className="h-10 w-10 text-sm"
+        />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="truncate text-sm font-medium">
+              {displayName(conversation)}
+            </span>
+            <span className="flex shrink-0 items-center gap-1">
+              {conversation.pinned && (
+                <Pin
+                  className="h-3 w-3 fill-blue-400 text-blue-500"
+                  aria-label="Pinned chat"
+                />
+              )}
+              {conversation.mutedUntil &&
+                new Date(conversation.mutedUntil) > new Date() && (
+                  <BellOff
+                    className="h-3 w-3 text-muted-foreground"
+                    aria-label="Muted chat"
+                  />
+                )}
+              <span className="text-[10px] text-muted-foreground">
+                {conversationTime(conversation.lastMessageAt)}
+              </span>
+            </span>
+          </div>
+          <div className="mt-0.5 flex items-center justify-between gap-2">
+            <span className="truncate text-xs text-muted-foreground">
+              {conversation.lastDirection === "out" ? "You: " : ""}
+              {conversation.lastMessage || "No messages yet"}
+            </span>
+            <span className="flex shrink-0 items-center gap-1">
+              {conversation.status === "resolved" && (
+                <CheckCircle2
+                  className="h-3 w-3 text-emerald-600"
+                  aria-label="Resolved"
+                />
+              )}
+              {conversation.assignedToName && (
+                <span className="max-w-[72px] truncate text-[10px] text-muted-foreground">
+                  {conversation.assignedToName}
+                </span>
+              )}
+              {conversation.unreadCount > 0 && (
+                <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-green-500 px-1.5 text-[10px] font-semibold text-white">
+                  {conversation.unreadCount > 99 ? "99+" : conversation.unreadCount}
+                </span>
+              )}
+            </span>
+          </div>
+          {conversation.labels.length > 0 && (
+            <div className="mt-1 flex flex-wrap gap-1">
+              {conversation.labels.map((label) => (
+                <span
+                  key={label.id}
+                  className="inline-flex max-w-[90px] items-center truncate rounded-full px-1.5 py-0.5 text-[9px] font-medium text-white"
+                  style={{ backgroundColor: label.color }}
+                >
+                  {label.name}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </button>
+    );
+  };
+
   return (
     <div className="flex h-[calc(100vh-7rem)] min-h-[520px] gap-4">
       {/* Conversation list */}
@@ -1409,6 +1586,19 @@ export default function Inbox() {
           </div>
         </div>
 
+        {pinnedConversations.length > 0 && (
+          <div
+            className="max-h-[40%] shrink-0 overflow-y-auto border-b bg-muted/20"
+            data-testid="pinned-conversations"
+          >
+            <p className="sticky top-0 z-10 flex items-center gap-1 border-b bg-muted/95 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground backdrop-blur">
+              <Pin className="h-3 w-3" />
+              Pinned
+            </p>
+            {pinnedConversations.map(renderConversationRow)}
+          </div>
+        )}
+
         <ScrollArea className="flex-1">
           {whapiChannels.length === 0 ? (
             <div className="space-y-2 p-4 text-sm text-muted-foreground">
@@ -1432,90 +1622,7 @@ export default function Inbox() {
                       : "No unassigned conversations."}
             </p>
           ) : (
-            filteredConversations.map((conversation) => {
-              const active = conversation.contactPhone === selectedPhone;
-              return (
-                <button
-                  key={`${conversation.channelId}-${conversation.contactPhone}`}
-                  type="button"
-                  onClick={() => setSelectedPhone(conversation.contactPhone)}
-                  className={cn(
-                    "flex w-full items-center gap-2.5 border-b px-3 py-3 text-left transition-colors hover:bg-accent",
-                    active && "bg-accent"
-                  )}
-                  data-testid={`chat-conversation-${conversation.contactPhone}`}
-                >
-                  <ContactAvatar
-                    name={conversation.contactName}
-                    phone={conversation.contactPhone}
-                    src={conversation.profilePicUrl}
-                    className="h-10 w-10 text-sm"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-sm font-medium">
-                        {displayName(conversation)}
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1">
-                        {conversation.pinned && (
-                          <Pin
-                            className="h-3 w-3 fill-blue-400 text-blue-500"
-                            aria-label="Pinned chat"
-                          />
-                        )}
-                        {conversation.mutedUntil &&
-                          new Date(conversation.mutedUntil) > new Date() && (
-                            <BellOff
-                              className="h-3 w-3 text-muted-foreground"
-                              aria-label="Muted chat"
-                            />
-                          )}
-                        <span className="text-[10px] text-muted-foreground">
-                          {conversationTime(conversation.lastMessageAt)}
-                        </span>
-                      </span>
-                    </div>
-                    <div className="mt-0.5 flex items-center justify-between gap-2">
-                      <span className="truncate text-xs text-muted-foreground">
-                        {conversation.lastDirection === "out" ? "You: " : ""}
-                        {conversation.lastMessage || "No messages yet"}
-                      </span>
-                      <span className="flex shrink-0 items-center gap-1">
-                        {conversation.status === "resolved" && (
-                          <CheckCircle2
-                            className="h-3 w-3 text-emerald-600"
-                            aria-label="Resolved"
-                          />
-                        )}
-                        {conversation.assignedToName && (
-                          <span className="max-w-[72px] truncate text-[10px] text-muted-foreground">
-                            {conversation.assignedToName}
-                          </span>
-                        )}
-                        {conversation.unreadCount > 0 && (
-                          <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-green-500 px-1.5 text-[10px] font-semibold text-white">
-                            {conversation.unreadCount > 99 ? "99+" : conversation.unreadCount}
-                          </span>
-                        )}
-                      </span>
-                    </div>
-                    {conversation.labels.length > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {conversation.labels.map((label) => (
-                          <span
-                            key={label.id}
-                            className="inline-flex max-w-[90px] items-center truncate rounded-full px-1.5 py-0.5 text-[9px] font-medium text-white"
-                            style={{ backgroundColor: label.color }}
-                          >
-                            {label.name}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </button>
-              );
-            })
+            otherConversations.map(renderConversationRow)
           )}
         </ScrollArea>
       </Card>
@@ -1793,6 +1900,27 @@ export default function Inbox() {
               </div>
             )}
 
+            {pinnedMessage && (
+              <button
+                type="button"
+                onClick={() => scrollToMessage(pinnedMessage.id)}
+                className="flex w-full items-center gap-2 border-b bg-amber-50/70 px-3 py-2 text-left transition-colors hover:bg-amber-100/70 dark:bg-amber-950/20 dark:hover:bg-amber-950/30"
+                title="Jump to the pinned message"
+                data-testid="pinned-message-banner"
+              >
+                <Pin className="h-3.5 w-3.5 shrink-0 fill-amber-500 text-amber-600" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                    Pinned message
+                  </p>
+                  <p className="truncate text-xs text-amber-900/90 dark:text-amber-100/90">
+                    {pinnedPreview || "Attachment"}
+                  </p>
+                </div>
+                <ChevronDown className="h-4 w-4 shrink-0 text-amber-700 dark:text-amber-300" />
+              </button>
+            )}
+
             <div
               ref={messagesContainerRef}
               onScroll={handleMessagesScroll}
@@ -1812,6 +1940,7 @@ export default function Inbox() {
                     return (
                       <div
                         key={message.id}
+                        id={message.id > 0 ? `inbox-message-${message.id}` : undefined}
                         className={cn(
                           "group flex",
                           outbound ? "justify-end" : "justify-start"
@@ -1820,10 +1949,12 @@ export default function Inbox() {
                       >
                         <div
                           className={cn(
-                            "relative max-w-[78%] rounded-lg px-3 py-2 text-sm shadow-sm",
+                            "relative max-w-[78%] rounded-lg px-3 py-2 text-sm shadow-sm transition-shadow",
                             outbound
                               ? "rounded-br-none bg-primary text-primary-foreground"
-                              : "rounded-bl-none border bg-background"
+                              : "rounded-bl-none border bg-background",
+                            highlightMessageId === message.id &&
+                              "ring-2 ring-amber-400 ring-offset-2 ring-offset-background"
                           )}
                         >
                           {message.id > 0 && (
@@ -2075,6 +2206,25 @@ export default function Inbox() {
             </div>
 
             <div className="border-t p-3">
+              {sendDisappearing && (
+                <div
+                  className="mb-2 flex items-center gap-1.5 rounded-md border border-amber-300/60 bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
+                  data-testid="chip-inbox-disappearing"
+                >
+                  <Timer className="h-3.5 w-3.5" />
+                  <span className="flex-1">
+                    Disappearing 24h — this message will vanish after a day.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSendDisappearing(false)}
+                    className="rounded p-0.5 hover:bg-amber-200/60 dark:hover:bg-amber-900/60"
+                    aria-label="Turn off disappearing messages"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               {attachment && (
                 <div className="mb-2 flex items-center gap-2 rounded-md border p-2">
                   {attachment.mediaType === "image" ? (
@@ -2141,7 +2291,7 @@ export default function Inbox() {
                   size="icon"
                   type="button"
                   onClick={() => setTemplatesOpen(true)}
-                  aria-label="Insert a template"
+                  aria-label="Send a template"
                   title="Templates"
                   data-testid="button-inbox-template"
                 >
@@ -2235,6 +2385,25 @@ export default function Inbox() {
                     data-testid="textarea-inbox-message"
                   />
                 </div>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  type="button"
+                  onClick={() => setSendDisappearing((value) => !value)}
+                  aria-label={
+                    sendDisappearing
+                      ? "Send without disappearing"
+                      : "Send with disappearing messages"
+                  }
+                  aria-pressed={sendDisappearing}
+                  title="Send with disappearing"
+                  className={cn(
+                    sendDisappearing && "text-amber-600 hover:text-amber-700 dark:text-amber-400"
+                  )}
+                  data-testid="button-inbox-disappearing"
+                >
+                  <Timer className={cn("h-5 w-5", sendDisappearing && "fill-amber-500/20")} />
+                </Button>
                 <Button
                   type="submit"
                   size="icon"
@@ -2481,28 +2650,9 @@ export default function Inbox() {
               />
             </div>
 
-            <div className="space-y-1.5">
-              <p className="text-sm font-medium">Disappearing messages</p>
-              <Select
-                value={selectedConversation?.ephemeral ?? "none"}
-                disabled={chatSettingsMutation.isPending}
-                onValueChange={(value) =>
-                  chatSettingsMutation.mutate({
-                    ephemeral: value as "none" | "day" | "week" | "quarter",
-                  })
-                }
-              >
-                <SelectTrigger data-testid="select-chat-ephemeral">
-                  <SelectValue placeholder="Off" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">Off</SelectItem>
-                  <SelectItem value="day">24 hours</SelectItem>
-                  <SelectItem value="week">7 days</SelectItem>
-                  <SelectItem value="quarter">90 days</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
+            <p className="rounded-md bg-muted/50 px-2.5 py-2 text-[11px] text-muted-foreground">
+              To send a message that disappears, use the timer icon next to the send button.
+            </p>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setChatSettingsOpen(false)}>
@@ -2568,7 +2718,9 @@ export default function Inbox() {
         <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Templates</DialogTitle>
-            <DialogDescription>Insert a saved template into your message.</DialogDescription>
+            <DialogDescription>
+              Select a template to send it right away, with its buttons.
+            </DialogDescription>
           </DialogHeader>
           {templatesLoading ? (
             <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
@@ -2582,41 +2734,50 @@ export default function Inbox() {
           ) : (
             <ScrollArea className="max-h-96">
               <div className="space-y-2 pr-2">
-                {whapiTemplates.map((template) => (
-                  <button
-                    key={template.id}
-                    type="button"
-                    onClick={() => insertTemplate(template)}
-                    className="w-full rounded-md border p-2.5 text-left transition-colors hover:bg-accent"
-                    data-testid="template-row"
-                  >
-                    <p className="truncate text-sm font-medium">{template.title}</p>
-                    {template.header && (
-                      <p className="truncate text-xs font-medium text-muted-foreground">
-                        {template.header}
+                {whapiTemplates.map((template) => {
+                  const sending =
+                    sendTemplateMutation.isPending &&
+                    sendTemplateMutation.variables?.id === template.id;
+                  return (
+                    <button
+                      key={template.id}
+                      type="button"
+                      onClick={() => sendTemplateMutation.mutate(template)}
+                      disabled={sendTemplateMutation.isPending}
+                      className="w-full rounded-md border p-2.5 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
+                      data-testid="template-row"
+                    >
+                      <p className="flex items-center gap-1.5 truncate text-sm font-medium">
+                        {sending && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}
+                        {template.title}
                       </p>
-                    )}
-                    <p className="line-clamp-2 whitespace-pre-wrap text-xs text-muted-foreground">
-                      {template.body}
-                    </p>
-                    {(template.buttons?.length ?? 0) > 0 && (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        {template.buttons!.map((button, index) => {
-                          const label = button?.text ?? button?.title;
-                          return label ? (
-                            <Badge
-                              key={`${template.id}-${index}`}
-                              variant="outline"
-                              className="text-[10px]"
-                            >
-                              {label}
-                            </Badge>
-                          ) : null;
-                        })}
-                      </div>
-                    )}
-                  </button>
-                ))}
+                      {template.header && (
+                        <p className="truncate text-xs font-medium text-muted-foreground">
+                          {template.header}
+                        </p>
+                      )}
+                      <p className="line-clamp-2 whitespace-pre-wrap text-xs text-muted-foreground">
+                        {template.body}
+                      </p>
+                      {(template.buttons?.length ?? 0) > 0 && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {template.buttons!.map((button, index) => {
+                            const label = button?.text ?? button?.title;
+                            return label ? (
+                              <Badge
+                                key={`${template.id}-${index}`}
+                                variant="outline"
+                                className="text-[10px]"
+                              >
+                                {label}
+                              </Badge>
+                            ) : null;
+                          })}
+                        </div>
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </ScrollArea>
           )}

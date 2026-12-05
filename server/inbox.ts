@@ -36,7 +36,7 @@ import {
   startFullChannelSync,
   syncChatHistory,
 } from "./inbox-sync";
-import { UPLOADS_ROOT, UPLOADS_URL_PREFIX } from "./uploads";
+import { UPLOADS_ROOT, UPLOADS_URL_PREFIX, resolveUploadPath } from "./uploads";
 import {
   extractInboxReaction,
   normalizeInboxPhone,
@@ -115,8 +115,169 @@ function saveInboxMedia(dataUrl: string): { url: string; mimeType: string; fileN
   return { url: `${UPLOADS_URL_PREFIX}/${fileName}`, mimeType, fileName };
 }
 
-/** Keep the sidebar row in step with whatever the webhook just delivered. */
-async function touchChatContact(
+const TEMPLATE_MEDIA_MIME: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  mp4: "video/mp4",
+  mov: "video/quicktime",
+  pdf: "application/pdf",
+  doc: "application/msword",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+};
+
+/** Template buttons stored as `{id, type, text|title, value, url…}`. */
+function normalizeTemplateButtons(raw: unknown): Array<{
+  id: string;
+  type: string;
+  title: string;
+  url?: string;
+  phone_number?: string;
+  copy_code?: string;
+}> {
+  if (!Array.isArray(raw)) return [];
+  const buttons: Array<{
+    id: string;
+    type: string;
+    title: string;
+    url?: string;
+    phone_number?: string;
+    copy_code?: string;
+  }> = [];
+  raw.forEach((entry, index) => {
+    if (!entry || typeof entry !== "object") return;
+    const button = entry as Record<string, unknown>;
+    const title = String(button.title ?? button.text ?? "").trim();
+    if (!title) return;
+    const normalized: (typeof buttons)[number] = {
+      id: String(button.id ?? `btn-${index + 1}`),
+      type: String(button.type ?? "quick_reply"),
+      title,
+    };
+    if (button.url) normalized.url = String(button.url);
+    if (button.phone_number) normalized.phone_number = String(button.phone_number);
+    if (button.copy_code) normalized.copy_code = String(button.copy_code);
+    buttons.push(normalized);
+  });
+  // WhatsApp supports at most three reply buttons.
+  return buttons.slice(0, 3);
+}
+
+/**
+ * Resolve a template's media upload to something WHAPI can send: a base64 data
+ * URL for files kept on this server, or the provider media id otherwise.
+ */
+async function resolveTemplateMedia(
+  mediaUploadId: number,
+  messageType: string
+): Promise<{
+  media: string;
+  mediaUrl: string | null;
+  mediaId: string | null;
+  mediaType: "Image" | "Video" | "Document";
+  mimeType: string | null;
+  fileName: string | null;
+} | null> {
+  const upload = await storage.getMediaUpload(mediaUploadId);
+  if (!upload) return null;
+
+  const fileName = upload.fileName ?? null;
+  const extension = (fileName?.split(".").pop() ?? "").toLowerCase();
+  const mimeType = TEMPLATE_MEDIA_MIME[extension] ?? null;
+  const mediaType: "Image" | "Video" | "Document" = messageType.startsWith("image")
+    ? "Image"
+    : messageType.startsWith("video")
+      ? "Video"
+      : upload.fileType === "image"
+        ? "Image"
+        : upload.fileType === "video"
+          ? "Video"
+          : "Document";
+
+  if (upload.whapiMediaId?.startsWith("local-") && fileName) {
+    const filePath = resolveUploadPath(...fileName.split("/").filter(Boolean));
+    if (!filePath || !fs.existsSync(filePath)) {
+      console.warn(`[Inbox] Template media missing on disk: ${fileName}`);
+      return null;
+    }
+    const buffer = fs.readFileSync(filePath);
+    return {
+      media: `data:${mimeType ?? "application/octet-stream"};base64,${buffer.toString("base64")}`,
+      mediaUrl: `${UPLOADS_URL_PREFIX}/${fileName}`,
+      mediaId: null,
+      mediaType,
+      mimeType,
+      fileName,
+    };
+  }
+
+  if (upload.whapiMediaId) {
+    return {
+      media: upload.whapiMediaId,
+      mediaUrl: null,
+      mediaId: upload.whapiMediaId,
+      mediaType,
+      mimeType,
+      fileName,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * WhatsApp's disappearing messages is a chat-level setting. "Send with
+ * disappearing" enables a 24h TTL for the chat the first time it is used, so
+ * the provider actually expires the message.
+ */
+async function ensureDisappearingEnabled(channel: Channel, phone: string): Promise<void> {
+  const [contact] = await db
+    .select({ ephemeral: chatContacts.ephemeral, isGroup: chatContacts.isGroup })
+    .from(chatContacts)
+    .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)))
+    .limit(1);
+
+  if (contact?.ephemeral && contact.ephemeral !== "none") return;
+
+  try {
+    await patchWhapiChat(
+      channel.whapiChannelToken!,
+      whapiChatId(phone, Boolean(contact?.isGroup)),
+      { ephemeral: "day" }
+    );
+  } catch (error: any) {
+    // Send anyway; WHAPI may still apply the per-message TTL.
+    console.warn(
+      "[Inbox] Could not enable disappearing messages:",
+      neutralSyncError(error?.message) || error?.message
+    );
+    return;
+  }
+
+  const now = new Date();
+  await db
+    .insert(chatContacts)
+    .values({
+      userId: channel.userId,
+      channelId: channel.id,
+      provider: "whapi" as const,
+      contactPhone: phone,
+      contactName: null,
+      ephemeral: "day",
+      lastSyncedAt: now,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [chatContacts.channelId, chatContacts.contactPhone],
+      set: { ephemeral: "day", updatedAt: now },
+    });
+}
+
+/** Keep the sidebar row in step with whatever the webhook just delivered. */async function touchChatContact(
   channel: Channel,
   phone: string,
   options: { contactName?: string | null; lastMessageAt?: Date | null }
@@ -1043,6 +1204,10 @@ export function registerInboxRoutes(app: Express) {
         const mediaData = String(req.body?.media ?? "").trim();
         const caption = String(req.body?.caption ?? "").trim();
         const isMedia = mediaType === "image" || mediaType === "document";
+        // "Send with disappearing": per-message toggle in the composer. WhatsApp
+        // models this as a chat setting, so the first use enables a 24h TTL.
+        const disappearing = Boolean(req.body?.disappearing);
+        const ephemeralSeconds = disappearing ? 24 * 60 * 60 : undefined;
 
         if (!isMedia && !body) {
           return res.status(400).json({ error: "Message body is required" });
@@ -1084,6 +1249,10 @@ export function registerInboxRoutes(app: Express) {
 
         const now = new Date();
 
+        if (disappearing) {
+          await ensureDisappearingEnabled(channel, phone);
+        }
+
         // Resolve the outbound message and the row we store for it.
         let result: any;
         let row: InsertChatMessage;
@@ -1098,6 +1267,7 @@ export function registerInboxRoutes(app: Express) {
             media: mediaData,
             caption: caption || undefined,
             mediaType: mediaType === "image" ? "Image" : "Document",
+            ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
           });
           row = {
             userId,
@@ -1118,7 +1288,11 @@ export function registerInboxRoutes(app: Express) {
             readAt: now,
           };
         } else {
-          result = await messaging.sendMessage(channel, phone, { kind: "text", body });
+          result = await messaging.sendMessage(channel, phone, {
+            kind: "text",
+            body,
+            ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
+          });
           row = {
             userId,
             channelId: channel.id,
@@ -1173,10 +1347,219 @@ export function registerInboxRoutes(app: Express) {
     }
   );
 
+  // Send a saved template as an interactive (buttons) message. Templates come
+  // from the Templates tab (`templates` table), never Meta/HSM templates.
+  app.post(
+    "/api/chats/:contactPhone/send-template",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.body?.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+        const templateId = parseOptionalId(req.body?.templateId);
+        if (!templateId) {
+          return res.status(400).json({ error: "templateId is required" });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+        if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+          return res
+            .status(400)
+            .json({ error: "Templates are only available for connected channels." });
+        }
+
+        const user = await storage.getUser(userId);
+        const sendError = channelSendError(channel, user?.email);
+        if (sendError) {
+          return res.status(400).json({ error: sendError });
+        }
+
+        const template = await storage.getTemplate(templateId);
+        if (!template || template.userId !== userId) {
+          return res.status(404).json({ error: "Template not found" });
+        }
+
+        const bodyText = String(template.body ?? "").trim() || template.title;
+        const headerText = String(template.header ?? "").trim() || null;
+        const footerText = String(template.footer ?? "").trim() || null;
+        const buttons = normalizeTemplateButtons(template.buttons);
+        const media = template.mediaUploadId
+          ? await resolveTemplateMedia(template.mediaUploadId, template.messageType)
+          : null;
+
+        const disappearing = Boolean(req.body?.disappearing);
+        const ephemeralSeconds = disappearing ? 24 * 60 * 60 : undefined;
+        if (disappearing) {
+          await ensureDisappearingEnabled(channel, phone);
+        }
+
+        const [knownContact] = await db
+          .select({ contactName: chatMessages.contactName })
+          .from(chatMessages)
+          .where(
+            and(
+              eq(chatMessages.channelId, channel.id),
+              eq(chatMessages.contactPhone, phone),
+              sql`${chatMessages.contactName} IS NOT NULL`
+            )
+          )
+          .orderBy(desc(chatMessages.createdAt))
+          .limit(1);
+
+        const now = new Date();
+        const payload = {
+          header: headerText,
+          footer: footerText,
+          buttons: buttons.length
+            ? buttons.map((button) => ({ id: button.id, text: button.title }))
+            : null,
+          sections: null,
+          quoted: null,
+        };
+
+        let result: any;
+        let row: InsertChatMessage;
+
+        if (media) {
+          if (buttons.length > 0) {
+            // Media goes at the root level for interactive payloads; the media
+            // itself is the header, so a text header is omitted.
+            result = await messaging.sendMessage(channel, phone, {
+              kind: "interactive",
+              type: "button",
+              media: media.media,
+              body: { text: bodyText },
+              footer: footerText ? { text: footerText } : undefined,
+              action: { buttons },
+              ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
+            });
+          } else {
+            result = await messaging.sendMessage(channel, phone, {
+              kind: "media",
+              media: media.media,
+              caption: bodyText,
+              mediaType: media.mediaType,
+              ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
+            });
+          }
+          row = {
+            userId,
+            channelId: channel.id,
+            provider: "whapi",
+            providerMessageId: providerMessageIdOf(result),
+            contactPhone: phone,
+            contactName: knownContact?.contactName ?? null,
+            direction: "out",
+            content: bodyText,
+            messageType: buttons.length ? "interactive" : media.mediaType.toLowerCase(),
+            mediaUrl: media.mediaUrl,
+            mediaId: media.mediaId,
+            mediaType: media.mediaType.toLowerCase(),
+            mediaMimeType: media.mimeType,
+            mediaFileName: media.fileName,
+            caption: bodyText || null,
+            payload,
+            status: "sent",
+            readAt: now,
+          };
+        } else if (buttons.length > 0) {
+          result = await messaging.sendMessage(channel, phone, {
+            kind: "interactive",
+            type: "button",
+            header: headerText ? { text: headerText } : undefined,
+            body: { text: bodyText },
+            footer: footerText ? { text: footerText } : undefined,
+            action: { buttons },
+            ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
+          });
+          row = {
+            userId,
+            channelId: channel.id,
+            provider: "whapi",
+            providerMessageId: providerMessageIdOf(result),
+            contactPhone: phone,
+            contactName: knownContact?.contactName ?? null,
+            direction: "out",
+            content: bodyText,
+            messageType: "interactive",
+            payload,
+            status: "sent",
+            readAt: now,
+          };
+        } else {
+          result = await messaging.sendMessage(channel, phone, {
+            kind: "text",
+            body: bodyText,
+            ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
+          });
+          row = {
+            userId,
+            channelId: channel.id,
+            provider: "whapi",
+            providerMessageId: providerMessageIdOf(result),
+            contactPhone: phone,
+            contactName: knownContact?.contactName ?? null,
+            direction: "out",
+            content: bodyText,
+            messageType: "text",
+            payload,
+            status: "sent",
+            readAt: now,
+          };
+        }
+
+        const [saved] = await db
+          .insert(chatMessages)
+          .values(row)
+          .onConflictDoUpdate({
+            target: [chatMessages.channelId, chatMessages.providerMessageId],
+            set: { status: "sent", updatedAt: now },
+          })
+          .returning();
+
+        await touchChatContact(channel, phone, { lastMessageAt: now });
+
+        const assigneeId = identityUserId(req);
+        await db
+          .update(chatContacts)
+          .set({ assignedTo: assigneeId, assignedAt: now, updatedAt: now })
+          .where(
+            and(
+              eq(chatContacts.channelId, channel.id),
+              eq(chatContacts.contactPhone, phone),
+              isNull(chatContacts.assignedTo)
+            )
+          );
+
+        console.log(
+          `[Inbox] template ${template.id} sent to ${phone}: buttons=${buttons.length} media=${media ? media.mediaType : "none"}`
+        );
+        res.json({ success: true, message: saved, assignedTo: assigneeId });
+      } catch (error: any) {
+        const providerMessage =
+          neutralSyncError(error?.message) || "Failed to send the template";
+        console.error("[Inbox] Send template error:", providerMessage, error?.data);
+        const status =
+          error?.status && error.status >= 400 && error.status < 500 ? 400 : 502;
+        res.status(status).json({ success: false, error: providerMessage });
+      }
+    }
+  );
+
   // ---------------------------------------------------------------------------
   // Message actions (Stage 4): react, star, pin, delete, forward
   // ---------------------------------------------------------------------------
-
   app.post(
     "/api/chats/:contactPhone/messages/:messageId/action",
     requireAuth,

@@ -40,6 +40,8 @@ export interface InteractiveAction {
 export interface TextMessage {
   kind: "text";
   body: string;
+  /** Disappearing-message TTL in seconds (sent to the provider when supported). */
+  ephemeral?: number;
 }
 
 export interface InteractiveMessage {
@@ -51,6 +53,8 @@ export interface InteractiveMessage {
   type: string;
   media?: string;
   no_encode?: boolean;
+  /** Disappearing-message TTL in seconds. */
+  ephemeral?: number;
 }
 
 export interface MediaMessage {
@@ -58,6 +62,8 @@ export interface MediaMessage {
   media: string;
   caption?: string;
   mediaType?: string;
+  /** Disappearing-message TTL in seconds. */
+  ephemeral?: number;
 }
 
 export interface LocationMessage {
