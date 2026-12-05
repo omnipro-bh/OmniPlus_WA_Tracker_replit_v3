@@ -27,11 +27,7 @@ export const whapiProvider: MessagingProvider = {
 
     switch (message.kind) {
       case "text":
-        return await sendTextMessage(token, {
-          to,
-          body: message.body,
-          ...(message.ephemeral ? { ephemeral: message.ephemeral } : {}),
-        });
+        return await sendTextMessage(token, { to, body: message.body });
 
       case "interactive": {
         const { kind: _kind, ...payload } = message;
@@ -44,7 +40,6 @@ export const whapiProvider: MessagingProvider = {
           media: message.media,
           caption: message.caption,
           mediaType: message.mediaType,
-          ...(message.ephemeral ? { ephemeral: message.ephemeral } : {}),
         });
 
       case "location":

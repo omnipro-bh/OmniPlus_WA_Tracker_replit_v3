@@ -768,8 +768,6 @@ export async function sendInteractiveMessage(channelToken: string, payload: {
   type: string;
   media?: string;
   no_encode?: boolean;
-  /** Seconds until the message disappears. */
-  ephemeral?: number;
 }) {
   if (!channelToken) {
     throw new Error("Channel token is required but was not found. Please ensure the channel has a valid token.");
@@ -883,8 +881,6 @@ export async function sendCarouselMessage(channelToken: string, payload: {
 export async function sendTextMessage(channelToken: string, payload: {
   to: string;
   body: string;
-  /** Seconds until the message disappears (requires disappearing messages in the chat). */
-  ephemeral?: number;
 }) {
   const authToken = channelToken.startsWith("Bearer ") ? channelToken : `Bearer ${channelToken}`;
   
@@ -926,8 +922,6 @@ export async function sendMediaMessage(channelToken: string, payload: {
   media: string;
   caption?: string;
   mediaType?: string;
-  /** Seconds until the message disappears. */
-  ephemeral?: number;
 }) {
   const authToken = channelToken.startsWith("Bearer ") ? channelToken : `Bearer ${channelToken}`;
   
@@ -954,10 +948,6 @@ export async function sendMediaMessage(channelToken: string, payload: {
   
   if (payload.caption) {
     mediaPayload.caption = payload.caption;
-  }
-  
-  if (payload.ephemeral) {
-    mediaPayload.ephemeral = payload.ephemeral;
   }
   
   const response = await fetch(`https://gate.whapi.cloud/messages/${whapiMediaType}`, {

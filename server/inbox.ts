@@ -229,55 +229,8 @@ async function resolveTemplateMedia(
   return null;
 }
 
-/**
- * WhatsApp's disappearing messages is a chat-level setting. "Send with
- * disappearing" enables a 24h TTL for the chat the first time it is used, so
- * the provider actually expires the message.
- */
-async function ensureDisappearingEnabled(channel: Channel, phone: string): Promise<void> {
-  const [contact] = await db
-    .select({ ephemeral: chatContacts.ephemeral, isGroup: chatContacts.isGroup })
-    .from(chatContacts)
-    .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)))
-    .limit(1);
-
-  if (contact?.ephemeral && contact.ephemeral !== "none") return;
-
-  try {
-    await patchWhapiChat(
-      channel.whapiChannelToken!,
-      whapiChatId(phone, Boolean(contact?.isGroup)),
-      { ephemeral: "day" }
-    );
-  } catch (error: any) {
-    // Send anyway; WHAPI may still apply the per-message TTL.
-    console.warn(
-      "[Inbox] Could not enable disappearing messages:",
-      neutralSyncError(error?.message) || error?.message
-    );
-    return;
-  }
-
-  const now = new Date();
-  await db
-    .insert(chatContacts)
-    .values({
-      userId: channel.userId,
-      channelId: channel.id,
-      provider: "whapi" as const,
-      contactPhone: phone,
-      contactName: null,
-      ephemeral: "day",
-      lastSyncedAt: now,
-      updatedAt: now,
-    })
-    .onConflictDoUpdate({
-      target: [chatContacts.channelId, chatContacts.contactPhone],
-      set: { ephemeral: "day", updatedAt: now },
-    });
-}
-
-/** Keep the sidebar row in step with whatever the webhook just delivered. */async function touchChatContact(
+/** Keep the sidebar row in step with whatever the webhook just delivered. */
+async function touchChatContact(
   channel: Channel,
   phone: string,
   options: { contactName?: string | null; lastMessageAt?: Date | null }
@@ -1204,10 +1157,6 @@ export function registerInboxRoutes(app: Express) {
         const mediaData = String(req.body?.media ?? "").trim();
         const caption = String(req.body?.caption ?? "").trim();
         const isMedia = mediaType === "image" || mediaType === "document";
-        // "Send with disappearing": per-message toggle in the composer. WhatsApp
-        // models this as a chat setting, so the first use enables a 24h TTL.
-        const disappearing = Boolean(req.body?.disappearing);
-        const ephemeralSeconds = disappearing ? 24 * 60 * 60 : undefined;
 
         if (!isMedia && !body) {
           return res.status(400).json({ error: "Message body is required" });
@@ -1249,10 +1198,6 @@ export function registerInboxRoutes(app: Express) {
 
         const now = new Date();
 
-        if (disappearing) {
-          await ensureDisappearingEnabled(channel, phone);
-        }
-
         // Resolve the outbound message and the row we store for it.
         let result: any;
         let row: InsertChatMessage;
@@ -1267,7 +1212,6 @@ export function registerInboxRoutes(app: Express) {
             media: mediaData,
             caption: caption || undefined,
             mediaType: mediaType === "image" ? "Image" : "Document",
-            ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
           });
           row = {
             userId,
@@ -1291,7 +1235,6 @@ export function registerInboxRoutes(app: Express) {
           result = await messaging.sendMessage(channel, phone, {
             kind: "text",
             body,
-            ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
           });
           row = {
             userId,
@@ -1401,14 +1344,8 @@ export function registerInboxRoutes(app: Express) {
           // Never quietly downgrade a media template to a text-only message.
           return res.status(400).json({
             error:
-              "This template's attachment is unavailable. Re-upload it in the Templates tab.",
+              "This template's media is missing. Please re-upload it in the Templates tab.",
           });
-        }
-
-        const disappearing = Boolean(req.body?.disappearing);
-        const ephemeralSeconds = disappearing ? 24 * 60 * 60 : undefined;
-        if (disappearing) {
-          await ensureDisappearingEnabled(channel, phone);
         }
 
         const [knownContact] = await db
@@ -1449,7 +1386,6 @@ export function registerInboxRoutes(app: Express) {
               body: { text: bodyText },
               footer: footerText ? { text: footerText } : undefined,
               action: { buttons },
-              ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
             });
           } else {
             result = await messaging.sendMessage(channel, phone, {
@@ -1457,7 +1393,6 @@ export function registerInboxRoutes(app: Express) {
               media: media.media,
               caption: bodyText,
               mediaType: media.mediaType,
-              ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
             });
           }
           row = {
@@ -1488,7 +1423,6 @@ export function registerInboxRoutes(app: Express) {
             body: { text: bodyText },
             footer: footerText ? { text: footerText } : undefined,
             action: { buttons },
-            ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
           });
           row = {
             userId,
@@ -1508,7 +1442,6 @@ export function registerInboxRoutes(app: Express) {
           result = await messaging.sendMessage(channel, phone, {
             kind: "text",
             body: bodyText,
-            ...(ephemeralSeconds ? { ephemeral: ephemeralSeconds } : {}),
           });
           row = {
             userId,

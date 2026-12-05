@@ -26,7 +26,6 @@ import {
   Star,
   StickyNote,
   Tag,
-  Timer,
   Trash2,
   Users,
   X,
@@ -216,8 +215,8 @@ type ChatsResponse = {
   identityId: number;
 };
 
-const CHATS_POLL_MS = 7000;
-const MESSAGES_POLL_MS = 5000;
+const CHATS_POLL_MS = 4000;
+const MESSAGES_POLL_MS = 3000;
 
 /** Quick reactions offered in the message hover menu. */
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -358,7 +357,6 @@ export default function Inbox() {
   const [reactionPickerFor, setReactionPickerFor] = useState<number | null>(null);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
   const [markUnreadDraft, setMarkUnreadDraft] = useState(false);
-  const [sendDisappearing, setSendDisappearing] = useState(false);
   const [highlightMessageId, setHighlightMessageId] = useState<number | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
@@ -414,6 +412,7 @@ export default function Inbox() {
     enabled: selectedChannelId !== null,
     placeholderData: keepPreviousData,
     refetchInterval: selectedChannelId !== null ? CHATS_POLL_MS : false,
+    refetchOnWindowFocus: true,
   });
 
   const allConversations = chatsData?.chats ?? [];
@@ -562,7 +561,6 @@ export default function Inbox() {
     setTagInput("");
     setAttachment(null);
     setEmojiPickerOpen(false);
-    setSendDisappearing(false);
     setHighlightMessageId(null);
   }, [selectedPhone, selectedConversation?.notes, selectedConversation?.tags]);
 
@@ -582,9 +580,11 @@ export default function Inbox() {
       ),
     enabled: selectedPhone !== null && selectedChannelId !== null,
     refetchInterval: selectedPhone !== null ? MESSAGES_POLL_MS : false,
+    refetchOnWindowFocus: true,
   });
 
   const messages = messagesData?.messages ?? [];
+  const newestMessageId = messages.length > 0 ? messages[messages.length - 1].id : null;
 
   // WhatsApp-style pinned banner: the most recent pinned message in this chat.
   const pinnedMessage = useMemo(() => {
@@ -664,6 +664,8 @@ export default function Inbox() {
 
   useEffect(() => {
     // Opening a chat or receiving a message always returns to the newest one.
+    // Keyed on the newest message id (not the array length): once a chat holds
+    // a full page, new messages arrive while the length stays the same.
     stickToBottomRef.current = true;
     const token = ++scrollTokenRef.current;
     const apply = () => {
@@ -683,7 +685,7 @@ export default function Inbox() {
       cancelAnimationFrame(frame);
       timers.forEach((timer) => window.clearTimeout(timer));
     };
-  }, [selectedPhone, messages.length, scrollMessagesToBottom]);
+  }, [selectedPhone, newestMessageId, scrollMessagesToBottom]);
 
   type SendPayload = {
     phone: string;
@@ -693,7 +695,6 @@ export default function Inbox() {
     mediaType?: "image" | "document";
     caption?: string;
     fileName?: string;
-    disappearing?: boolean;
   };
 
   const sendMutation = useMutation({
@@ -707,7 +708,6 @@ export default function Inbox() {
           media: payload.media,
           mediaType: payload.mediaType,
           caption: payload.caption,
-          disappearing: payload.disappearing,
         }
       );
       const data = (await res.json()) as { success: boolean; message: InboxMessage };
@@ -786,7 +786,6 @@ export default function Inbox() {
         mediaType: att.mediaType,
         caption: body || undefined,
         fileName: att.fileName,
-        disappearing: sendDisappearing,
       });
       return;
     }
@@ -797,7 +796,6 @@ export default function Inbox() {
       phone: selectedPhone,
       channelId: selectedChannelId,
       body,
-      disappearing: sendDisappearing,
     });
   };
 
@@ -1173,6 +1171,7 @@ export default function Inbox() {
     pin?: boolean;
     muted?: boolean;
     markUnread?: boolean;
+    ephemeral?: "none" | "day" | "week" | "quarter";
   };
 
   // Chat-level settings (Stage 4). The conversation row updates optimistically;
@@ -1212,6 +1211,7 @@ export default function Inbox() {
                 ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()
                 : null;
             }
+            if (patch.ephemeral !== undefined) next.ephemeral = patch.ephemeral;
             return next;
           }),
         };
@@ -1247,7 +1247,6 @@ export default function Inbox() {
         {
           channelId: selectedChannelId,
           templateId: template.id,
-          disappearing: sendDisappearing,
         }
       );
       return (await res.json()) as { success: boolean; message: InboxMessage };
@@ -2206,25 +2205,6 @@ export default function Inbox() {
             </div>
 
             <div className="border-t p-3">
-              {sendDisappearing && (
-                <div
-                  className="mb-2 flex items-center gap-1.5 rounded-md border border-amber-300/60 bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-200"
-                  data-testid="chip-inbox-disappearing"
-                >
-                  <Timer className="h-3.5 w-3.5" />
-                  <span className="flex-1">
-                    Disappearing 24h — this message will vanish after a day.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setSendDisappearing(false)}
-                    className="rounded p-0.5 hover:bg-amber-200/60 dark:hover:bg-amber-900/60"
-                    aria-label="Turn off disappearing messages"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
               {attachment && (
                 <div className="mb-2 flex items-center gap-2 rounded-md border p-2">
                   {attachment.mediaType === "image" ? (
@@ -2385,25 +2365,6 @@ export default function Inbox() {
                     data-testid="textarea-inbox-message"
                   />
                 </div>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  type="button"
-                  onClick={() => setSendDisappearing((value) => !value)}
-                  aria-label={
-                    sendDisappearing
-                      ? "Send without disappearing"
-                      : "Send with disappearing messages"
-                  }
-                  aria-pressed={sendDisappearing}
-                  title="Send with disappearing"
-                  className={cn(
-                    sendDisappearing && "text-amber-600 hover:text-amber-700 dark:text-amber-400"
-                  )}
-                  data-testid="button-inbox-disappearing"
-                >
-                  <Timer className={cn("h-5 w-5", sendDisappearing && "fill-amber-500/20")} />
-                </Button>
                 <Button
                   type="submit"
                   size="icon"
@@ -2650,9 +2611,31 @@ export default function Inbox() {
               />
             </div>
 
-            <p className="rounded-md bg-muted/50 px-2.5 py-2 text-[11px] text-muted-foreground">
-              To send a message that disappears, use the timer icon next to the send button.
-            </p>
+            <div className="space-y-1.5">
+              <p className="text-sm font-medium">Disappearing messages</p>
+              <p className="text-xs text-muted-foreground">
+                New messages in this chat disappear after the selected time.
+              </p>
+              <Select
+                value={selectedConversation?.ephemeral ?? "none"}
+                disabled={chatSettingsMutation.isPending}
+                onValueChange={(value) =>
+                  chatSettingsMutation.mutate({
+                    ephemeral: value as "none" | "day" | "week" | "quarter",
+                  })
+                }
+              >
+                <SelectTrigger data-testid="select-chat-ephemeral">
+                  <SelectValue placeholder="Off" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">Off</SelectItem>
+                  <SelectItem value="day">24 hours</SelectItem>
+                  <SelectItem value="week">7 days</SelectItem>
+                  <SelectItem value="quarter">90 days</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setChatSettingsOpen(false)}>
