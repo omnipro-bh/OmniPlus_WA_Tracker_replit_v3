@@ -401,18 +401,29 @@ export interface InboxChatCounts {
   groups: number;
 }
 
-/** Unread inbound messages across every chat and channel for this tenant. */
+/**
+ * Distinct chats with unread messages, across connected channels only.
+ *
+ * The sidebar badge is a triage count: one number per conversation that needs
+ * attention, not one per message. Two chats with 30 unread messages between
+ * them must read "2", matching the Inbox "Unread" tab.
+ *
+ * Channels that are not currently connected (QR pending, paused) are excluded:
+ * their chats cannot be opened to clear the unread, so counting them would
+ * leave the badge permanently stuck.
+ */
 async function loadUnreadTotal(userId: number): Promise<number> {
-  const [row] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(chatMessages)
-    .where(
-      and(
-        eq(chatMessages.userId, userId),
-        eq(chatMessages.direction, "in"),
-        isNull(chatMessages.readAt)
-      )
-    );
+  const result = await db.execute(sql`
+    SELECT COUNT(DISTINCT (m.channel_id, m.contact_phone))::int AS count
+    FROM chat_messages m
+    JOIN channels ch ON ch.id = m.channel_id
+    WHERE m.user_id = ${userId}
+      AND m.direction = 'in'
+      AND m.read_at IS NULL
+      AND ch.auth_status = 'AUTHORIZED'
+      AND ch.status = 'ACTIVE'
+  `);
+  const row = ((result as any).rows ?? [])[0];
   return Number(row?.count ?? 0);
 }
 
@@ -752,7 +763,8 @@ export function registerInboxRoutes(app: Express) {
       const [conversations, counts, unreadTotal] = await Promise.all([
         loadDbConversations(userId, channelId, fullScope ? null : filter, identityId),
         loadChatCounts(userId, channelId, identityId),
-        // Global across every channel: the sidebar badge is not channel-scoped.
+        // Global across every connected channel: the sidebar badge is not
+        // channel-scoped. It counts distinct unread chats, not messages.
         loadUnreadTotal(userId),
       ]);
       res.json({ chats: conversations, filter, counts, unreadTotal, identityId });
