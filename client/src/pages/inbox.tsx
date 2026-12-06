@@ -375,7 +375,6 @@ export default function Inbox() {
   } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
   const messagesContentRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   // True while the user is (or should stay) at the newest message. Cleared when
@@ -661,13 +660,13 @@ export default function Inbox() {
     if (!container) return;
     const distanceFromBottom =
       container.scrollHeight - container.scrollTop - container.clientHeight;
-    stickToBottomRef.current = distanceFromBottom < 80;
+    // "Parked at the bottom" means new messages may follow. Scrolling up to read
+    // history switches this off so an incoming message never yanks the pane.
+    stickToBottomRef.current = distanceFromBottom < 100;
   }, []);
 
   useEffect(() => {
-    // Opening a chat or receiving a message always returns to the newest one.
-    // Keyed on the newest message id (not the array length): once a chat holds
-    // a full page, new messages arrive while the length stays the same.
+    // Opening a chat always lands on the newest message.
     stickToBottomRef.current = true;
     const token = ++scrollTokenRef.current;
     const apply = () => {
@@ -687,7 +686,15 @@ export default function Inbox() {
       cancelAnimationFrame(frame);
       timers.forEach((timer) => window.clearTimeout(timer));
     };
-  }, [selectedPhone, newestMessageId, scrollMessagesToBottom]);
+  }, [selectedPhone, scrollMessagesToBottom]);
+
+  // A message that arrives while the agent is reading history must not move the
+  // pane. Follow it only when the pane was already parked at the bottom before
+  // the poll delivered it (the scroll handler owns that flag), and key on the
+  // newest id because a full page keeps the array length constant.
+  useEffect(() => {
+    if (stickToBottomRef.current) scrollMessagesToBottom();
+  }, [newestMessageId, scrollMessagesToBottom]);
 
   // Images, videos and rich blocks grow the list after the first paint. While
   // the reader is parked at the bottom, follow that growth so the newest
@@ -2226,7 +2233,6 @@ export default function Inbox() {
                       </div>
                     );
                   })}
-                  <div ref={bottomRef} />
                 </div>
               )}
             </div>

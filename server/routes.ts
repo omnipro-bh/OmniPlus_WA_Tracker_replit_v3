@@ -1489,6 +1489,18 @@ export function registerRoutes(app: Express) {
         console.warn("Full history setup failed:", fullHistoryError?.message || fullHistoryError);
       }
 
+      // Point the channel's live deliveries at the inbox receiver right away.
+      // A channel with no webhook only answers history pulls, so new messages
+      // would stay invisible in the Inbox until someone clicked "Load More".
+      try {
+        const hook = await whapi.ensureWhapiInboxWebhook(whapiResponse.token);
+        if (!hook.ok) {
+          console.warn("Could not register the live message webhook for new channel:", whapiResponse.id);
+        }
+      } catch (webhookError: any) {
+        console.warn("Webhook setup failed:", webhookError?.message || webhookError);
+      }
+
       // Store channel with all WHAPI response data
       // Status is PENDING until extended/activated with days
       const channel = await storage.createChannel({
@@ -2062,6 +2074,20 @@ export function registerRoutes(app: Express) {
         stopped: false,
         whapiStatus: whapiStatusData?.status || channel.whapiStatus || "unknown",
       });
+
+      // A QR (re)authorization can clear the channel's hooks. Re-register the
+      // inbox receiver now so live messages flow without waiting for the next
+      // background sync cycle.
+      if (updatedChannel?.whapiChannelToken) {
+        try {
+          const hook = await whapi.ensureWhapiInboxWebhook(updatedChannel.whapiChannelToken);
+          if (!hook.ok) {
+            console.warn("Could not register the live message webhook for channel:", channelId);
+          }
+        } catch (webhookError: any) {
+          console.warn("Webhook setup failed:", webhookError?.message || webhookError);
+        }
+      }
 
       // Update user status to "active" if they have any active channels
       const user = await storage.getUser(req.userId!);
