@@ -21,7 +21,6 @@ import { Lock, XCircle, Calendar, Clock, KeyRound, Copy, Check, ShieldAlert, Ext
 import { format } from "date-fns";
 import { Link } from "wouter";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import QuickRepliesSettings from "@/components/quick-replies-settings";
 
 type ApiKeyRow = {
   id: number;
@@ -211,9 +210,6 @@ export default function Settings() {
         <TabsList>
           <TabsTrigger value="account" data-testid="tab-account-settings">
             Account
-          </TabsTrigger>
-          <TabsTrigger value="quick-replies" data-testid="tab-quick-replies">
-            Quick Replies
           </TabsTrigger>
         </TabsList>
 
@@ -541,10 +537,6 @@ export default function Settings() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-        </TabsContent>
-
-        <TabsContent value="quick-replies">
-          <QuickRepliesSettings />
         </TabsContent>
       </Tabs>
     </div>

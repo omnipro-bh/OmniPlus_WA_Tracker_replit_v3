@@ -1,9 +1,15 @@
-import { useState } from "react";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -29,7 +35,13 @@ type QuickReply = {
 
 const MAX_CONTENT_LENGTH = 4096;
 
-export default function QuickRepliesSettings() {
+export default function QuickRepliesDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const { toast } = useToast();
   const [editingId, setEditingId] = useState<number | null>(null);
   const [shortcut, setShortcut] = useState("");
@@ -46,6 +58,15 @@ export default function QuickRepliesSettings() {
     setShortcut("");
     setContent("");
   };
+
+  // Closing the dialog resets any in-progress edit so a stale draft never
+  // reappears the next time it opens.
+  useEffect(() => {
+    if (!open) {
+      resetForm();
+      setDeleteId(null);
+    }
+  }, [open]);
 
   const saveMutation = useMutation({
     mutationFn: async () => {
@@ -100,134 +121,139 @@ export default function QuickRepliesSettings() {
   const canSave = shortcut.trim().length > 0 && content.trim().length > 0;
 
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="flex items-center gap-2">
-          <MessageSquareText className="h-5 w-5" />
-          Quick Replies
-        </CardTitle>
-        <CardDescription>
-          Canned responses shared with your whole team. In the Inbox, type
-          {" "}<code className="font-mono">/</code> to pick one.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="space-y-6">
-        <div className="space-y-3 rounded-lg border p-4">
-          <div className="flex items-center justify-between">
-            <Label className="text-sm font-medium">
-              {editingId === null ? "New quick reply" : "Edit quick reply"}
-            </Label>
-            {editingId !== null && (
-              <Button variant="ghost" size="sm" onClick={resetForm}>
-                <X className="mr-1 h-4 w-4" /> Cancel
-              </Button>
-            )}
-          </div>
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <MessageSquareText className="h-5 w-5" />
+              Quick Replies
+            </DialogTitle>
+            <DialogDescription>
+              Canned responses shared with your whole team. In the Inbox, type{" "}
+              <code className="font-mono">/</code> to pick one.
+            </DialogDescription>
+          </DialogHeader>
 
-          <div className="space-y-2">
-            <Label htmlFor="quick-reply-shortcut">Shortcut</Label>
-            <div className="flex items-center gap-2">
-              <span className="text-muted-foreground font-mono">/</span>
-              <Input
-                id="quick-reply-shortcut"
-                value={shortcut}
-                onChange={(e) => setShortcut(e.target.value.replace(/^\/+/, ""))}
-                placeholder="price"
-                maxLength={32}
-                autoComplete="off"
-                data-testid="input-quick-reply-shortcut"
-              />
-            </div>
-            <p className="text-xs text-muted-foreground">
-              Letters, numbers, - and _ only. Example: <code>/price</code>
-            </p>
-          </div>
+          <div className="space-y-4">
+            <div className="space-y-3 rounded-lg border p-4">
+              <div className="flex items-center justify-between">
+                <Label className="text-sm font-medium">
+                  {editingId === null ? "New quick reply" : "Edit quick reply"}
+                </Label>
+                {editingId !== null && (
+                  <Button variant="ghost" size="sm" onClick={resetForm}>
+                    <X className="mr-1 h-4 w-4" /> Cancel
+                  </Button>
+                )}
+              </div>
 
-          <div className="space-y-2">
-            <Label htmlFor="quick-reply-content">Message</Label>
-            <Textarea
-              id="quick-reply-content"
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              placeholder="Thanks for reaching out! Our prices start at…"
-              rows={4}
-              maxLength={MAX_CONTENT_LENGTH}
-              data-testid="input-quick-reply-content"
-            />
-            <p className="text-right text-xs text-muted-foreground">
-              {content.length}/{MAX_CONTENT_LENGTH}
-            </p>
-          </div>
-
-          <Button
-            onClick={() => saveMutation.mutate()}
-            disabled={!canSave || saveMutation.isPending}
-            data-testid="button-save-quick-reply"
-          >
-            {editingId === null ? (
-              <>
-                <Plus className="mr-2 h-4 w-4" />
-                {saveMutation.isPending ? "Saving…" : "Add Quick Reply"}
-              </>
-            ) : saveMutation.isPending ? (
-              "Saving…"
-            ) : (
-              "Save Changes"
-            )}
-          </Button>
-        </div>
-
-        <div className="space-y-2">
-          <Label>Saved replies ({quickReplies.length})</Label>
-          {isLoading ? (
-            <p className="text-sm text-muted-foreground">Loading…</p>
-          ) : quickReplies.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              No quick replies yet. Add your first one above.
-            </p>
-          ) : (
-            <div className="divide-y rounded-md border">
-              {quickReplies.map((reply) => (
-                <div
-                  key={reply.id}
-                  className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start sm:justify-between"
-                  data-testid={`row-quick-reply-${reply.id}`}
-                >
-                  <div className="min-w-0 space-y-1">
-                    <code className="text-sm font-semibold">/{reply.shortcut}</code>
-                    <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
-                      {reply.content}
-                    </p>
-                  </div>
-                  <div className="flex shrink-0 gap-2">
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => startEdit(reply)}
-                      data-testid={`button-edit-quick-reply-${reply.id}`}
-                    >
-                      <Pencil className="mr-1 h-4 w-4" /> Edit
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setDeleteId(reply.id)}
-                      data-testid={`button-delete-quick-reply-${reply.id}`}
-                    >
-                      <Trash2 className="mr-1 h-4 w-4" /> Delete
-                    </Button>
-                  </div>
+              <div className="space-y-2">
+                <Label htmlFor="quick-reply-shortcut">Shortcut</Label>
+                <div className="flex items-center gap-2">
+                  <span className="font-mono text-muted-foreground">/</span>
+                  <Input
+                    id="quick-reply-shortcut"
+                    value={shortcut}
+                    onChange={(e) => setShortcut(e.target.value.replace(/^\/+/, ""))}
+                    placeholder="price"
+                    maxLength={32}
+                    autoComplete="off"
+                    data-testid="input-quick-reply-shortcut"
+                  />
                 </div>
-              ))}
+                <p className="text-xs text-muted-foreground">
+                  Letters, numbers, - and _ only. Example: <code>/price</code>
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="quick-reply-content">Message</Label>
+                <Textarea
+                  id="quick-reply-content"
+                  value={content}
+                  onChange={(e) => setContent(e.target.value)}
+                  placeholder="Thanks for reaching out! Our prices start at…"
+                  rows={4}
+                  maxLength={MAX_CONTENT_LENGTH}
+                  data-testid="input-quick-reply-content"
+                />
+                <p className="text-right text-xs text-muted-foreground">
+                  {content.length}/{MAX_CONTENT_LENGTH}
+                </p>
+              </div>
+
+              <Button
+                onClick={() => saveMutation.mutate()}
+                disabled={!canSave || saveMutation.isPending}
+                data-testid="button-save-quick-reply"
+              >
+                {editingId === null ? (
+                  <>
+                    <Plus className="mr-2 h-4 w-4" />
+                    {saveMutation.isPending ? "Saving…" : "Add Quick Reply"}
+                  </>
+                ) : saveMutation.isPending ? (
+                  "Saving…"
+                ) : (
+                  "Save Changes"
+                )}
+              </Button>
             </div>
-          )}
-        </div>
-      </CardContent>
+
+            <div className="space-y-2">
+              <Label>Saved replies ({quickReplies.length})</Label>
+              {isLoading ? (
+                <p className="text-sm text-muted-foreground">Loading…</p>
+              ) : quickReplies.length === 0 ? (
+                <p className="text-sm text-muted-foreground">
+                  No quick replies yet. Add your first one above.
+                </p>
+              ) : (
+                <div className="divide-y rounded-md border">
+                  {quickReplies.map((reply) => (
+                    <div
+                      key={reply.id}
+                      className="flex flex-col gap-2 p-3 sm:flex-row sm:items-start sm:justify-between"
+                      data-testid={`row-quick-reply-${reply.id}`}
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <code className="text-sm font-semibold">/{reply.shortcut}</code>
+                        <p className="whitespace-pre-wrap break-words text-sm text-muted-foreground">
+                          {reply.content}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => startEdit(reply)}
+                          data-testid={`button-edit-quick-reply-${reply.id}`}
+                        >
+                          <Pencil className="mr-1 h-4 w-4" /> Edit
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setDeleteId(reply.id)}
+                          data-testid={`button-delete-quick-reply-${reply.id}`}
+                        >
+                          <Trash2 className="mr-1 h-4 w-4" /> Delete
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
 
       <AlertDialog
         open={deleteId !== null}
-        onOpenChange={(open) => {
-          if (!open) setDeleteId(null);
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setDeleteId(null);
         }}
       >
         <AlertDialogContent>
@@ -252,6 +278,6 @@ export default function QuickRepliesSettings() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </Card>
+    </>
   );
 }

@@ -13,6 +13,7 @@ import {
   History,
   Loader2,
   MessageSquare,
+  MessageSquareText,
   Paperclip,
   Phone,
   Pin,
@@ -57,7 +58,9 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import ContactAvatar from "@/components/contact-avatar";
+import QuickRepliesDialog from "@/components/quick-replies-settings";
 import { useToast } from "@/hooks/use-toast";
+import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { useInboxPresence } from "@/lib/inbox-presence";
 import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
@@ -346,9 +349,11 @@ function MediaAttachment({
 export default function Inbox() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { user } = useEffectiveUser();
   const { setActiveChat } = useInboxPresence();
   const [selectedChannelId, setSelectedChannelId] = useState<number | null>(null);
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
+  const [quickRepliesOpen, setQuickRepliesOpen] = useState(false);
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<ChatFilter>("all");
@@ -1576,6 +1581,19 @@ export default function Inbox() {
                 )}
                 Sync
               </Button>
+              {user?.inboxAccess && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-8 gap-1 px-2 text-xs"
+                  onClick={() => setQuickRepliesOpen(true)}
+                  title="Manage Quick Replies"
+                  data-testid="button-inbox-manage-quick-replies"
+                >
+                  <MessageSquareText className="h-3.5 w-3.5" />
+                  Quick Replies
+                </Button>
+              )}
             </div>
           </div>
 
@@ -2842,6 +2860,9 @@ export default function Inbox() {
           )}
         </DialogContent>
       </Dialog>
+
+      {/* Manage Quick Replies (plan-gated to Inbox) */}
+      <QuickRepliesDialog open={quickRepliesOpen} onOpenChange={setQuickRepliesOpen} />
     </div>
   );
 }

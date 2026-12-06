@@ -3,6 +3,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "./db";
 import { quickReplies } from "@shared/schema";
 import { effectiveUserId, requireAuth, requireOwner, type AuthRequest } from "./auth";
+import { resolveInboxAccess } from "./plan-access";
 
 /**
  * Quick replies (Stage 3, Agent Productivity).
@@ -44,10 +45,25 @@ function isUniqueViolation(error: any): boolean {
   return error?.code === "23505";
 }
 
+/**
+ * The plan gate must be real, not cosmetic: a tenant without Inbox cannot read
+ * or manage the quick-reply library even by hitting the API directly.
+ */
+async function ensureInboxAccess(req: AuthRequest, res: Response): Promise<boolean> {
+  const allowed = await resolveInboxAccess(effectiveUserId(req));
+  if (!allowed) {
+    res.status(403).json({ error: "Your plan does not include the Inbox." });
+    return false;
+  }
+  return true;
+}
+
 export function registerQuickReplyRoutes(app: Express) {
   // Read is open to agents too — the composer needs the library.
   app.get("/api/quick-replies", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      if (!(await ensureInboxAccess(req, res))) return;
+
       const userId = effectiveUserId(req);
       const rows = await db
         .select()
@@ -68,6 +84,8 @@ export function registerQuickReplyRoutes(app: Express) {
     requireOwner,
     async (req: AuthRequest, res: Response) => {
       try {
+        if (!(await ensureInboxAccess(req, res))) return;
+
         const userId = effectiveUserId(req);
         const shortcut = normalizeQuickReplyShortcut(req.body?.shortcut);
         const content = String(req.body?.content ?? "").trim();
@@ -99,6 +117,8 @@ export function registerQuickReplyRoutes(app: Express) {
     requireOwner,
     async (req: AuthRequest, res: Response) => {
       try {
+        if (!(await ensureInboxAccess(req, res))) return;
+
         const userId = effectiveUserId(req);
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id) || id <= 0) {
@@ -151,6 +171,8 @@ export function registerQuickReplyRoutes(app: Express) {
     requireOwner,
     async (req: AuthRequest, res: Response) => {
       try {
+        if (!(await ensureInboxAccess(req, res))) return;
+
         const userId = effectiveUserId(req);
         const id = parseInt(req.params.id, 10);
         if (!Number.isFinite(id) || id <= 0) {
