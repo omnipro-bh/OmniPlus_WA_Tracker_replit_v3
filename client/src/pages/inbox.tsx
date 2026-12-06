@@ -72,7 +72,7 @@ type InboxChannel = {
   expiresAt: string | null;
 };
 
-type ChatFilter = "all" | "mine" | "unassigned" | "resolved" | "groups";
+type ChatFilter = "all" | "unread" | "mine" | "unassigned" | "resolved" | "groups";
 type ChatStatus = "open" | "resolved";
 
 /** Progress of a full-channel sync (GET /api/chats/sync/:jobId). */
@@ -94,6 +94,7 @@ type SyncJob = {
 
 type ChatCounts = {
   all: number;
+  unread: number;
   mine: number;
   unassigned: number;
   resolved: number;
@@ -249,6 +250,7 @@ function displayName(conversation: { contactName: string | null; contactPhone: s
 
 const FILTER_TABS: Array<{ key: ChatFilter; label: string }> = [
   { key: "all", label: "All" },
+  { key: "unread", label: "Unread" },
   { key: "mine", label: "Mine" },
   { key: "unassigned", label: "Unassigned" },
   { key: "resolved", label: "Resolved" },
@@ -438,20 +440,22 @@ export default function Inbox() {
       (conversation) => !conversation.isGroup && conversation.status !== "resolved"
     );
     const list =
-      filter === "mine"
-        ? openOneToOne.filter(
-            (conversation) =>
-              conversation.assignedTo !== null && conversation.assignedTo === identityId
-          )
-        : filter === "unassigned"
-          ? openOneToOne.filter((conversation) => conversation.assignedTo === null)
-          : filter === "resolved"
-            ? allConversations.filter(
-                (conversation) => !conversation.isGroup && conversation.status === "resolved"
-              )
-            : filter === "groups"
-              ? allConversations.filter((conversation) => conversation.isGroup)
-              : openOneToOne;
+      filter === "unread"
+        ? allConversations.filter((conversation) => conversation.unreadCount > 0)
+        : filter === "mine"
+          ? openOneToOne.filter(
+              (conversation) =>
+                conversation.assignedTo !== null && conversation.assignedTo === identityId
+            )
+          : filter === "unassigned"
+            ? openOneToOne.filter((conversation) => conversation.assignedTo === null)
+            : filter === "resolved"
+              ? allConversations.filter(
+                  (conversation) => !conversation.isGroup && conversation.status === "resolved"
+                )
+              : filter === "groups"
+                ? allConversations.filter((conversation) => conversation.isGroup)
+                : openOneToOne;
 
     // Pinned chats float to the top, then newest activity first.
     return [...list].sort((a, b) => {
@@ -468,6 +472,7 @@ export default function Inbox() {
     );
     return {
       all: openOneToOne.length,
+      unread: allConversations.filter((conversation) => conversation.unreadCount > 0).length,
       mine: openOneToOne.filter(
         (conversation) =>
           conversation.assignedTo !== null && conversation.assignedTo === identityId
@@ -1446,6 +1451,7 @@ export default function Inbox() {
         onClick={() => setSelectedPhone(conversation.contactPhone)}
         className={cn(
           "flex w-full items-center gap-2.5 border-b px-3 py-3 text-left transition-colors hover:bg-accent",
+          conversation.unreadCount > 0 && "bg-emerald-500/5",
           active && "bg-accent"
         )}
         data-testid={`chat-conversation-${conversation.contactPhone}`}
@@ -1458,13 +1464,21 @@ export default function Inbox() {
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
-            <span
-              className={cn(
-                "truncate text-sm",
-                conversation.unreadCount > 0 ? "font-bold" : "font-medium"
+            <span className="flex min-w-0 items-center gap-1.5">
+              {conversation.unreadCount > 0 && (
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full bg-green-500"
+                  aria-label="Unread messages"
+                />
               )}
-            >
-              {displayName(conversation)}
+              <span
+                className={cn(
+                  "truncate text-sm",
+                  conversation.unreadCount > 0 ? "font-bold" : "font-medium"
+                )}
+              >
+                {displayName(conversation)}
+              </span>
             </span>
             <span className="flex shrink-0 items-center gap-1">
               {conversation.pinned && (
@@ -1613,7 +1627,7 @@ export default function Inbox() {
             </Select>
           )}
 
-          <div className="grid grid-cols-4 gap-1 rounded-md bg-muted p-1">
+          <div className="grid grid-cols-3 gap-1 rounded-md bg-muted p-1">
             {FILTER_TABS.map((tab) => (
               <button
                 key={tab.key}
@@ -1673,13 +1687,15 @@ export default function Inbox() {
             <p className="p-4 text-sm text-muted-foreground">
               {filter === "all"
                 ? "No open conversations. New incoming messages will appear here."
-                : filter === "resolved"
-                  ? "No resolved conversations yet."
-                  : filter === "groups"
-                    ? "No group conversations yet."
-                    : filter === "mine"
-                      ? "No conversations assigned to you."
-                      : "No unassigned conversations."}
+                : filter === "unread"
+                  ? "No unread conversations."
+                  : filter === "resolved"
+                    ? "No resolved conversations yet."
+                    : filter === "groups"
+                      ? "No group conversations yet."
+                      : filter === "mine"
+                        ? "No conversations assigned to you."
+                        : "No unassigned conversations."}
             </p>
           ) : (
             otherConversations.map(renderConversationRow)
