@@ -335,21 +335,21 @@ async function upsertChatMessages(
   channel: Channel,
   phone: string,
   messages: any[]
-): Promise<number> {
+): Promise<{ inserted: number; inbound: boolean }> {
   const readAt = new Date();
   const rows = messages.flatMap((message: any) => {
     const row = buildChatMessageRow(channel, phone, message, { readAt });
     return row ? [row] : [];
   });
-  if (rows.length === 0) return 0;
+  if (rows.length === 0) return { inserted: 0, inbound: false };
 
-  const inserted = await db
+  const insertedRows = await db
     .insert(chatMessages)
     .values(rows)
     .onConflictDoNothing({
       target: [chatMessages.channelId, chatMessages.providerMessageId],
     })
-    .returning({ id: chatMessages.id });
+    .returning({ id: chatMessages.id, direction: chatMessages.direction });
 
   // Backfill media/rich-payload for rows that already existed but were stored
   // before those columns landed. COALESCE never overwrites non-null data, and
@@ -382,7 +382,31 @@ async function upsertChatMessages(
       });
   }
 
-  return inserted.length;
+  return {
+    inserted: insertedRows.length,
+    // A resolved conversation must reopen when the customer writes again.
+    inbound: insertedRows.some((row) => row.direction === "in"),
+  };
+}
+
+/**
+ * Put a resolved conversation back in the queue when the customer replies.
+ *
+ * The assignment is intentionally kept: the agent who handled it keeps the
+ * thread (it returns to "All" and, when assigned, "Mine") instead of dropping
+ * an ongoing conversation into the unassigned pool.
+ */
+export async function reopenResolvedChat(channelId: number, phone: string): Promise<void> {
+  await db
+    .update(chatContacts)
+    .set({ status: "open", updatedAt: new Date() })
+    .where(
+      and(
+        eq(chatContacts.channelId, channelId),
+        eq(chatContacts.contactPhone, phone),
+        eq(chatContacts.status, "resolved")
+      )
+    );
 }
 
 function toUnixSeconds(value: unknown): number | null {
@@ -513,7 +537,7 @@ async function syncChatMessages(
           }
         }
         if (page.messages.length === 0) break;
-        found += await upsertChatMessages(channel, phone, page.messages);
+        found += (await upsertChatMessages(channel, phone, page.messages)).inserted;
         offset += page.messages.length;
         if (page.messages.length < MESSAGES_PER_CHAT) break;
       }
@@ -603,6 +627,7 @@ async function syncChatMessages(
       : nowSeconds - FIRST_SYNC_LOOKBACK_SECONDS;
 
   let inserted = 0;
+  let sawInbound = false;
   const chatIds =
     contact?.isGroup === true || isGroupChatId(phone)
       ? [`${phone}@g.us`]
@@ -619,9 +644,17 @@ async function syncChatMessages(
         timeFrom,
       });
       if (messages.length === 0) break;
-      inserted += await upsertChatMessages(channel, phone, messages);
+      const upserted = await upsertChatMessages(channel, phone, messages);
+      inserted += upserted.inserted;
+      if (upserted.inbound) sawInbound = true;
       if (messages.length < MESSAGES_PER_CHAT) break;
     }
+  }
+
+  // The webhook is primary, but this covers a reply that arrived while it was
+  // down or retrying: a newly stored inbound message reopens a resolved chat.
+  if (sawInbound) {
+    await reopenResolvedChat(channel.id, phone);
   }
 
   return {

@@ -39,6 +39,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { useAuth } from "@/lib/auth-context";
+import { useInboxUnreadTotal } from "@/hooks/use-inbox-activity";
 import { MessageSquare } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useState, useEffect } from "react";
@@ -61,6 +62,8 @@ export function AppSidebar() {
   const [location, setLocation] = useLocation();
   const { state: sidebarState } = useSidebar();
   const { user } = useAuth();
+  // Global across every chat/channel; fed by the single app-level activity poll.
+  const unreadTotal = useInboxUnreadTotal();
 
   const [bookingExpanded, setBookingExpanded] = useState(
     location === "/booking-scheduler" || location.startsWith("/booking-scheduler/"),
@@ -387,6 +390,15 @@ export function AppSidebar() {
                       <Link href={item.url}>
                         <item.icon className="h-4 w-4" />
                         <span>{item.title}</span>
+                        {item.title === "Inbox" && unreadTotal > 0 && (
+                          <span
+                            className="ml-auto flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-green-500 px-1.5 text-[10px] font-semibold text-white"
+                            data-testid="badge-inbox-unread"
+                            aria-label={`${unreadTotal} unread messages`}
+                          >
+                            {unreadTotal > 99 ? "99+" : unreadTotal}
+                          </span>
+                        )}
                       </Link>
                     </SidebarMenuButton>
                   </SidebarMenuItem>

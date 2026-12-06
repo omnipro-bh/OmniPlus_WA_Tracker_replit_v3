@@ -58,6 +58,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import ContactAvatar from "@/components/contact-avatar";
 import { useToast } from "@/hooks/use-toast";
+import { useInboxPresence } from "@/lib/inbox-presence";
 import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 
@@ -212,6 +213,8 @@ type ChatsResponse = {
   chats: Conversation[];
   filter: ChatFilter;
   counts: ChatCounts;
+  /** Global unread across every channel; also fed by the activity poller. */
+  unreadTotal?: number;
   identityId: number;
 };
 
@@ -341,6 +344,7 @@ function MediaAttachment({
 export default function Inbox() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
+  const { setActiveChat } = useInboxPresence();
   const [selectedChannelId, setSelectedChannelId] = useState<number | null>(null);
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -403,6 +407,17 @@ export default function Inbox() {
     );
     setSelectedChannelId((active ?? whapiChannels[0]).id);
   }, [whapiChannels, selectedChannelId]);
+
+  // Tell the global watcher which conversation is on screen, so a message in
+  // this thread does not toast over the conversation the agent is reading.
+  useEffect(() => {
+    setActiveChat(
+      selectedPhone !== null && selectedChannelId !== null
+        ? { channelId: selectedChannelId, phone: selectedPhone }
+        : null
+    );
+    return () => setActiveChat(null);
+  }, [selectedPhone, selectedChannelId, setActiveChat]);
 
   const { data: chatsData, isLoading: chatsLoading } = useQuery<ChatsResponse>({
     // One cached list per channel (no filter in the key): tabs are derived on the

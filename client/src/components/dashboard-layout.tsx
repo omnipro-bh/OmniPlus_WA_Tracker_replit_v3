@@ -4,6 +4,7 @@ import { useEffect } from "react";
 import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { NotificationPermissionButton } from "@/components/notification-permission-button";
 import { Button } from "@/components/ui/button";
 import { apiRequest } from "@/lib/queryClient";
 import { LogOut, AlertCircle, X } from "lucide-react";
@@ -80,6 +81,7 @@ export function DashboardLayout({ children, fullWidth }: DashboardLayoutProps) {
               <SidebarTrigger data-testid="button-sidebar-toggle" />
             </div>
             <div className="flex items-center gap-2">
+              <NotificationPermissionButton />
               <ThemeToggle />
               <Button
                 variant="ghost"

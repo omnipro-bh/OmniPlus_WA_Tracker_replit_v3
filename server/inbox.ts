@@ -33,6 +33,7 @@ import {
   getInboxSyncJob,
   neutralSyncError,
   refreshContactProfile,
+  reopenResolvedChat,
   startFullChannelSync,
   syncChatHistory,
 } from "./inbox-sync";
@@ -359,6 +360,11 @@ export async function processWhapiInboxPayload(
         contactName: row.contactName ?? null,
         lastMessageAt: row.createdAt ?? null,
       });
+      // A customer reply reopens a resolved conversation. Outbound/from_me
+      // echoes are our own agent (or the phone owner) and never reopen it.
+      if (!fromMe) {
+        await reopenResolvedChat(channel.id, phone);
+      }
     }
   }
 
@@ -393,6 +399,21 @@ export interface InboxChatCounts {
   unassigned: number;
   resolved: number;
   groups: number;
+}
+
+/** Unread inbound messages across every chat and channel for this tenant. */
+async function loadUnreadTotal(userId: number): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(chatMessages)
+    .where(
+      and(
+        eq(chatMessages.userId, userId),
+        eq(chatMessages.direction, "in"),
+        isNull(chatMessages.readAt)
+      )
+    );
+  return Number(row?.count ?? 0);
 }
 
 /**
@@ -647,6 +668,68 @@ export function registerInboxRoutes(app: Express) {
     });
   });
 
+  // Sidebar badge + live toast feed. A cursor keeps the poll cheap and makes
+  // missed deliveries safe across clock skew: the server owns the time.
+  app.get("/api/inbox/activity", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = effectiveUserId(req);
+      const now = new Date();
+      const cursorRaw = String(req.query.cursor ?? "").trim();
+      const cursor = cursorRaw ? new Date(cursorRaw) : null;
+
+      if (cursorRaw && (!cursor || Number.isNaN(cursor.getTime()))) {
+        return res.status(400).json({ error: "Invalid cursor" });
+      }
+
+      const unreadTotal = await loadUnreadTotal(userId);
+      if (!cursor) {
+        // First poll seeds the cursor: no backlog toasts for messages that
+        // arrived while the tab was closed.
+        return res.json({ unreadTotal, cursor: now.toISOString(), messages: [] });
+      }
+
+      const result = await db.execute(sql`
+        SELECT
+          m.id,
+          m.channel_id AS "channelId",
+          m.contact_phone AS "contactPhone",
+          COALESCE(ct.contact_name, m.contact_name) AS "contactName",
+          COALESCE(ct.is_group, false) AS "isGroup",
+          ct.muted_until AS "mutedUntil",
+          m.content,
+          m.created_at AS "createdAt"
+        FROM chat_messages m
+        LEFT JOIN chat_contacts ct
+          ON ct.channel_id = m.channel_id
+         AND ct.contact_phone = m.contact_phone
+        WHERE m.user_id = ${userId}
+          AND m.direction = 'in'
+          AND m.created_at > ${cursor}
+          AND m.created_at <= ${now}
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT 25
+      `);
+
+      const rows = (((result as any).rows ?? []) as Array<Record<string, unknown>>);
+      // Chronological for the notifier (oldest toast first).
+      const messages = rows.reverse().map((row) => ({
+        id: Number(row.id),
+        channelId: Number(row.channelId),
+        contactPhone: String(row.contactPhone ?? ""),
+        contactName: (row.contactName as string | null) ?? null,
+        isGroup: Boolean(row.isGroup),
+        mutedUntil: row.mutedUntil ? new Date(row.mutedUntil as any).toISOString() : null,
+        content: String(row.content ?? ""),
+        createdAt: new Date(row.createdAt as any).toISOString(),
+      }));
+
+      res.json({ unreadTotal, cursor: now.toISOString(), messages });
+    } catch (error: any) {
+      console.error("[Inbox] Activity error:", error);
+      res.status(500).json({ error: "Failed to load inbox activity" });
+    }
+  });
+
   // ---------------------------------------------------------------------------
   // Conversation APIs (session-authenticated)
   // ---------------------------------------------------------------------------
@@ -661,11 +744,13 @@ export function registerInboxRoutes(app: Express) {
       // single query so the client can switch tabs instantly from cache instead
       // of re-fetching per filter.
       const fullScope = String(req.query.scope ?? "").trim().toLowerCase() === "full";
-      const [conversations, counts] = await Promise.all([
+      const [conversations, counts, unreadTotal] = await Promise.all([
         loadDbConversations(userId, channelId, fullScope ? null : filter, identityId),
         loadChatCounts(userId, channelId, identityId),
+        // Global across every channel: the sidebar badge is not channel-scoped.
+        loadUnreadTotal(userId),
       ]);
-      res.json({ chats: conversations, filter, counts, identityId });
+      res.json({ chats: conversations, filter, counts, unreadTotal, identityId });
     } catch (error: any) {
       console.error("[Inbox] List chats error:", error);
       res.status(500).json({ error: "Failed to load conversations" });

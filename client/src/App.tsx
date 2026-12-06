@@ -5,6 +5,8 @@ import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/components/theme-provider";
 import { AuthProvider } from "@/lib/auth-context";
+import { InboxPresenceProvider } from "@/lib/inbox-presence";
+import { InboxNotificationWatcher } from "@/components/inbox-notification-watcher";
 import { DashboardLayout } from "@/components/dashboard-layout";
 import { ProtectedRoute, OwnerRoute } from "@/components/protected-route";
 import { AdminRoute } from "@/components/admin-route";
@@ -283,9 +285,12 @@ export default function App() {
       <ThemeProvider defaultTheme="dark">
         <TooltipProvider>
           <AuthProvider>
-            <Router />
-            <Toaster />
-            <ChatWidget />
+            <InboxPresenceProvider>
+              <Router />
+              <InboxNotificationWatcher />
+              <Toaster />
+              <ChatWidget />
+            </InboxPresenceProvider>
           </AuthProvider>
         </TooltipProvider>
       </ThemeProvider>
