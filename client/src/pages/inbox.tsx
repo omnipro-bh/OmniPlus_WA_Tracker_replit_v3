@@ -647,8 +647,9 @@ export default function Inbox() {
   const scrollMessagesToBottom = useCallback(() => {
     const container = messagesContainerRef.current;
     if (!container) return;
+    // Assigning the scrollTop is enough and, unlike scrollIntoView, it cannot
+    // move any ancestor (page) scroll container.
     container.scrollTop = container.scrollHeight;
-    bottomRef.current?.scrollIntoView({ behavior: "auto", block: "end" });
   }, []);
 
   const handleMediaLoad = useCallback(() => {
@@ -693,14 +694,25 @@ export default function Inbox() {
   // message never ends up a few pixels (or a screen) below the fold.
   const hasMessages = messages.length > 0;
   useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
     const content = messagesContentRef.current;
-    if (!content || typeof ResizeObserver === "undefined") return;
+    const pane = messagesContainerRef.current;
+    if (!content && !pane) return;
     const observer = new ResizeObserver(() => {
       if (stickToBottomRef.current) scrollMessagesToBottom();
     });
-    observer.observe(content);
+    if (content) observer.observe(content);
+    if (pane) observer.observe(pane);
     return () => observer.disconnect();
   }, [selectedPhone, hasMessages, scrollMessagesToBottom]);
+
+  // Layout can also shift without a resize we observe (for example a media
+  // element finishing decode). Every successful refetch re-anchors the pane
+  // when the reader is at the bottom; react-query keeps the same data object
+  // when nothing changed, so this stays quiet on idle polls.
+  useEffect(() => {
+    if (stickToBottomRef.current) scrollMessagesToBottom();
+  }, [messagesData, scrollMessagesToBottom]);
 
   type SendPayload = {
     phone: string;
@@ -1938,7 +1950,7 @@ export default function Inbox() {
             <div
               ref={messagesContainerRef}
               onScroll={handleMessagesScroll}
-              className="flex-1 overflow-y-auto bg-muted/20 p-4"
+              className="flex-1 overflow-y-auto overflow-x-hidden bg-muted/20 p-4"
             >
               {messagesLoading ? (
                 <p className="text-sm text-muted-foreground">Loading messages…</p>
