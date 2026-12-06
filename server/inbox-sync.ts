@@ -4,6 +4,7 @@ import { db } from "./db";
 import { channels, chatContacts, chatMessages } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
 import {
+  ensureWhapiInboxWebhook,
   getWhapiChannelSettings,
   getWhapiContactLid,
   getWhapiContactProfile,
@@ -657,6 +658,18 @@ export async function syncChannelHistory(
     errors: 0,
     empty: 0,
   };
+
+  // Live delivery depends on the provider calling `/webhooks/whapi`. Re-assert
+  // it every cycle: a fresh channel starts with no hooks, and a reconnect can
+  // clear them, which would otherwise hide new messages until a manual sync.
+  if (channel.whapiChannelToken) {
+    const hook = await ensureWhapiInboxWebhook(channel.whapiChannelToken);
+    if (hook.changed) {
+      console.log(`[InboxSync] Re-registered live message webhook for channel ${channel.id}`);
+    } else if (!hook.ok) {
+      console.warn(`[InboxSync] Could not verify the live message webhook for channel ${channel.id}`);
+    }
+  }
 
   try {
     result.chats = await syncChannelChats(channel);

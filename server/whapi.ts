@@ -291,6 +291,73 @@ export async function getWhapiChannelSettings(channelToken: string): Promise<any
   }
 }
 
+/** Absolute URL of this app's WHAPI inbox webhook receiver. */
+export function whapiInboxWebhookUrl(
+  appOrigin = process.env.APP_ORIGIN || "https://wt.omniplus-bh.com"
+): string {
+  return `${appOrigin.replace(/\/+$/, "")}/webhooks/whapi`;
+}
+
+/**
+ * Make sure the channel delivers `messages` and `statuses` to this app.
+ *
+ * Without a registered webhook WHAPI only answers history pulls, so a live
+ * message stays invisible until the agent clicks "Load More"/"Sync". The
+ * channel starts with an empty webhook list, and a reconnect can clear it, so
+ * this is re-asserted on every sync cycle. `PATCH /settings` replaces the whole
+ * webhook list: read it first and only append/repair our entry so workflow or
+ * other consumer hooks survive.
+ */
+export async function ensureWhapiInboxWebhook(
+  channelToken: string,
+  webhookUrl = whapiInboxWebhookUrl()
+): Promise<{ ok: boolean; changed: boolean }> {
+  try {
+    const settings = await getWhapiChannelSettings(channelToken);
+    if (!settings) return { ok: false, changed: false };
+
+    const current: any[] = Array.isArray(settings.webhooks) ? settings.webhooks : [];
+    const index = current.findIndex((hook) => String(hook?.url ?? "") === webhookUrl);
+    const existing = index >= 0 ? current[index] : null;
+    const existingEvents: any[] = Array.isArray(existing?.events) ? existing.events : [];
+    const has = (type: string) =>
+      existingEvents.some((event) => event?.type === type && event?.method === "post");
+
+    if (existing && has("messages") && has("statuses")) {
+      return { ok: true, changed: false };
+    }
+
+    const required = [
+      { type: "messages", method: "post" },
+      { type: "statuses", method: "post" },
+    ];
+    const events = [
+      ...required.filter((want) => !has(want.type)),
+      ...existingEvents,
+    ];
+    const repaired = { ...(existing ?? {}), url: webhookUrl, mode: "body", events };
+    const webhooks =
+      index >= 0
+        ? current.map((hook, position) => (position === index ? repaired : hook))
+        : [...current, repaired];
+
+    const response = await fetch(`${WHAPI_GATE_URL}/settings`, {
+      method: "PATCH",
+      headers: {
+        Authorization: channelAuthHeader(channelToken),
+        Accept: "application/json",
+        "Content-Type": "application/json",
+      },
+      // Retry failed deliveries so a restart or deploy cannot drop a message.
+      body: JSON.stringify({ webhooks, callback_persist: true }),
+    });
+
+    return { ok: response.ok, changed: response.ok };
+  } catch {
+    return { ok: false, changed: false };
+  }
+}
+
 /**
  * Enable/disable full-history caching (`PATCH /settings`).
  *

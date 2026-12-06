@@ -634,7 +634,15 @@ export function registerInboxRoutes(app: Express) {
     // Ack immediately so WHAPI does not retry while we persist the messages.
     res.status(200).json({ success: true });
 
-    processWhapiInboxPayload(req.body).catch((error: any) => {
+    const body = req.body ?? {};
+    const messageCount = Array.isArray(body?.messages) ? body.messages.length : 0;
+    const statusCount = Array.isArray(body?.statuses) ? body.statuses.length : 0;
+    console.log(
+      `[Inbox] Live webhook: channel=${String(body?.channel_id ?? "?")} ` +
+        `messages=${messageCount} statuses=${statusCount}`
+    );
+
+    processWhapiInboxPayload(body).catch((error: any) => {
       console.error("[Inbox] WHAPI webhook processing failed:", error?.message || error);
     });
   });
