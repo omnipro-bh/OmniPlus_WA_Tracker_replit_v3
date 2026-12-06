@@ -376,6 +376,7 @@ export default function Inbox() {
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
+  const messagesContentRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   // True while the user is (or should stay) at the newest message. Cleared when
   // they scroll up, so late-loading images do not yank them back down.
@@ -686,6 +687,20 @@ export default function Inbox() {
       timers.forEach((timer) => window.clearTimeout(timer));
     };
   }, [selectedPhone, newestMessageId, scrollMessagesToBottom]);
+
+  // Images, videos and rich blocks grow the list after the first paint. While
+  // the reader is parked at the bottom, follow that growth so the newest
+  // message never ends up a few pixels (or a screen) below the fold.
+  const hasMessages = messages.length > 0;
+  useEffect(() => {
+    const content = messagesContentRef.current;
+    if (!content || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      if (stickToBottomRef.current) scrollMessagesToBottom();
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [selectedPhone, hasMessages, scrollMessagesToBottom]);
 
   type SendPayload = {
     phone: string;
@@ -1933,7 +1948,7 @@ export default function Inbox() {
                   channel from WhatsApp.
                 </p>
               ) : (
-                <div className="space-y-2">
+                <div ref={messagesContentRef} className="space-y-2">
                   {messages.map((message) => {
                     const outbound = message.direction === "out";
                     return (
