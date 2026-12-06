@@ -674,6 +674,11 @@ export function registerInboxRoutes(app: Express) {
     try {
       const userId = effectiveUserId(req);
       const now = new Date();
+      // Inbound timestamps are whole seconds (WHAPI sends Unix seconds), so a
+      // millisecond-precision cursor can land mid-second and silently skip a
+      // message that shares that second. Floor the cursor to the second and
+      // compare with `>=` so the feed is inclusive at the boundary.
+      const nowSecond = new Date(Math.floor(now.getTime() / 1000) * 1000);
       const cursorRaw = String(req.query.cursor ?? "").trim();
       const cursor = cursorRaw ? new Date(cursorRaw) : null;
 
@@ -685,7 +690,7 @@ export function registerInboxRoutes(app: Express) {
       if (!cursor) {
         // First poll seeds the cursor: no backlog toasts for messages that
         // arrived while the tab was closed.
-        return res.json({ unreadTotal, cursor: now.toISOString(), messages: [] });
+        return res.json({ unreadTotal, cursor: nowSecond.toISOString(), messages: [] });
       }
 
       const result = await db.execute(sql`
@@ -704,7 +709,7 @@ export function registerInboxRoutes(app: Express) {
          AND ct.contact_phone = m.contact_phone
         WHERE m.user_id = ${userId}
           AND m.direction = 'in'
-          AND m.created_at > ${cursor}
+          AND m.created_at >= ${cursor}
           AND m.created_at <= ${now}
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT 25
@@ -723,7 +728,7 @@ export function registerInboxRoutes(app: Express) {
         createdAt: new Date(row.createdAt as any).toISOString(),
       }));
 
-      res.json({ unreadTotal, cursor: now.toISOString(), messages });
+      res.json({ unreadTotal, cursor: nowSecond.toISOString(), messages });
     } catch (error: any) {
       console.error("[Inbox] Activity error:", error);
       res.status(500).json({ error: "Failed to load inbox activity" });
