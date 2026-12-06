@@ -1458,7 +1458,12 @@ export default function Inbox() {
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="truncate text-sm font-medium">
+            <span
+              className={cn(
+                "truncate text-sm",
+                conversation.unreadCount > 0 ? "font-bold" : "font-medium"
+              )}
+            >
               {displayName(conversation)}
             </span>
             <span className="flex shrink-0 items-center gap-1">
@@ -1481,7 +1486,14 @@ export default function Inbox() {
             </span>
           </div>
           <div className="mt-0.5 flex items-center justify-between gap-2">
-            <span className="truncate text-xs text-muted-foreground">
+            <span
+              className={cn(
+                "truncate text-xs",
+                conversation.unreadCount > 0
+                  ? "font-semibold text-foreground"
+                  : "text-muted-foreground"
+              )}
+            >
               {conversation.lastDirection === "out" ? "You: " : ""}
               {conversation.lastMessage || "No messages yet"}
             </span>

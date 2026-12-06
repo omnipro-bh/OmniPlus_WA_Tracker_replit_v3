@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { useInboxActivityFeed } from "@/hooks/use-inbox-activity";
 import { useInboxPresence } from "@/lib/inbox-presence";
+import { useAuth } from "@/lib/auth-context";
 import { useToast } from "@/hooks/use-toast";
 
 /** Enough memory to survive clock skew/overlapping polls, small enough to be free. */
@@ -36,7 +37,20 @@ function displayName(message: { contactName: string | null; contactPhone: string
 export function InboxNotificationWatcher() {
   const { data } = useInboxActivityFeed();
   const { activeChat } = useInboxPresence();
+  const { isAuthenticated } = useAuth();
   const { toast } = useToast();
+
+  // Capture the app's base <title> once, at first render, before any route can
+  // change it — so the unread prefix can be cleanly added and removed.
+  const baseTitleRef = useRef(document.title);
+
+  // Tab title badge: "(3) OmniPlus…" while there are unread messages, the
+  // original title otherwise. This is how agents on other tabs notice replies.
+  useEffect(() => {
+    const unread = isAuthenticated ? (data?.unreadTotal ?? 0) : 0;
+    document.title =
+      unread > 0 ? `(${unread}) ${baseTitleRef.current}` : baseTitleRef.current;
+  }, [data?.unreadTotal, isAuthenticated]);
 
   // Keep the latest open chat in a ref so the effect does not need to re-run
   // (and re-scan the last poll) every time the agent clicks another thread.
