@@ -90,14 +90,21 @@ const UNSUPPORTED_CHAT_SUFFIXES = ["@g.us", "@newsletter", "@broadcast", "@lid"]
 
 /**
  * Turn a WHAPI `chat_id` ("97333123456@s.whatsapp.net") into digits only.
- * Returns null for groups, channels, status broadcasts, LID chats (privacy
- * identifiers that are not phone numbers) and junk values.
+ * Groups ("1234567890@g.us") are supported and return their digits.
+ * Returns null for status broadcasts, LID chats (privacy identifiers that
+ * are not phone numbers) and junk values.
  */
 export function normalizeInboxPhone(chatId: unknown): string | null {
   const raw = String(chatId ?? "").trim();
   if (!raw) return null;
   if (raw.startsWith("status@")) return null;
-  if (UNSUPPORTED_CHAT_SUFFIXES.some((suffix) => raw.endsWith(suffix))) return null;
+  // @g.us groups are supported: extract digits from the local part.
+  // Other unsupported suffixes (@newsletter, @broadcast, @lid) still return null.
+  if (
+    !raw.endsWith("@g.us") &&
+    UNSUPPORTED_CHAT_SUFFIXES.some((suffix) => raw.endsWith(suffix))
+  )
+    return null;
 
   const local = raw.split("@")[0];
   const digits = local.replace(/[^0-9]/g, "");

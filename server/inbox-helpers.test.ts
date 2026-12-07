@@ -20,8 +20,8 @@ test("normalizeInboxPhone extracts digits from private chat ids", () => {
   assert.equal(normalizeInboxPhone("97333123456"), "97333123456");
 });
 
-test("normalizeInboxPhone rejects groups, channels, broadcasts and junk", () => {
-  assert.equal(normalizeInboxPhone("120363000000000000@g.us"), null);
+test("normalizeInboxPhone accepts groups and rejects newsletters, broadcasts and junk", () => {
+  assert.equal(normalizeInboxPhone("120363000000000000@g.us"), "120363000000000000");
   assert.equal(normalizeInboxPhone("120363000000000000@newsletter"), null);
   assert.equal(normalizeInboxPhone("status@broadcast"), null);
   assert.equal(normalizeInboxPhone("204440644653253@lid"), null);
