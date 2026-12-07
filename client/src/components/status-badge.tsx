@@ -18,7 +18,9 @@ type Status =
   | "CANCELLED"
   | "APPROVED"
   | "REJECTED"
-  | "DISABLED";
+  | "DISABLED"
+  | "SUSPENDED"
+  | "BANNED";
 
 interface StatusBadgeProps {
   status: Status;
@@ -118,6 +120,16 @@ const statusStyles: Record<
     bg: "bg-slate-500/10",
     text: "text-slate-400",
     border: "border-slate-500/20",
+  },
+  SUSPENDED: {
+    bg: "bg-error/10",
+    text: "text-error",
+    border: "border-error/20",
+  },
+  BANNED: {
+    bg: "bg-error/10",
+    text: "text-error",
+    border: "border-error/20",
   },
 };
 

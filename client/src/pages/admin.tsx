@@ -2069,7 +2069,17 @@ export default function Admin() {
     refetchOnWindowFocus: true,
   });
 
+  const { data: suspendedUsers = [] } = useQuery<any[]>({
+    queryKey: ["/api/admin/users/suspended"],
+    refetchOnMount: true,
+    refetchOnWindowFocus: true,
+  });
+
   const [userSearch, setUserSearch] = useState("");
+
+  // The backend already excludes suspended users from /api/admin/users, but we
+  // filter again on the client so the main list never shows suspended accounts.
+  const activeUsers = users.filter((u) => u.status !== "suspended");
 
   // Group agents under their owner so the list reads "Owner → their agents"
   // instead of a flat mix. Agents inherit the owner's plan, so they carry no
@@ -2081,8 +2091,8 @@ export default function Admin() {
       (u.name ?? "").toLowerCase().includes(term) ||
       (u.email ?? "").toLowerCase().includes(term);
 
-    const owners = users.filter((u) => u.parentUserId == null);
-    const agents = users.filter((u) => u.parentUserId != null);
+    const owners = activeUsers.filter((u) => u.parentUserId == null);
+    const agents = activeUsers.filter((u) => u.parentUserId != null);
 
     const groups: Array<{ owner: any | null; agents: any[] }> = [];
 
@@ -2339,12 +2349,13 @@ export default function Admin() {
     },
   });
 
-  const deleteUserMutation = useMutation({
+  const suspendUserMutation = useMutation({
     mutationFn: async (userId: number) => {
-      return await apiRequest("DELETE", `/api/admin/users/${userId}`, {});
+      return await apiRequest("POST", `/api/admin/users/${userId}/suspend`, {});
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users/suspended"] });
       toast({ title: "User suspended", description: "The account has been suspended and can no longer access the platform." });
       setIsUserDrawerOpen(false);
     },
@@ -2352,6 +2363,24 @@ export default function Admin() {
       toast({
         title: "Failed to suspend user",
         description: error.error || "Could not suspend user",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const restoreUserMutation = useMutation({
+    mutationFn: async (userId: number) => {
+      return await apiRequest("POST", `/api/admin/users/${userId}/restore`, {});
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users/suspended"] });
+      toast({ title: "User restored", description: "The account has been reactivated." });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to restore user",
+        description: error.error || "Could not restore user",
         variant: "destructive",
       });
     },
@@ -2968,6 +2997,7 @@ export default function Admin() {
       <Tabs defaultValue="users">
         <TabsList className="grid w-full grid-cols-8">
           <TabsTrigger value="users">Users & Billing</TabsTrigger>
+          <TabsTrigger value="suspended">Suspended Users</TabsTrigger>
           <TabsTrigger value="payments">Offline Payments</TabsTrigger>
           <TabsTrigger value="requests">Plan Requests</TabsTrigger>
           <TabsTrigger value="plans">Plans</TabsTrigger>
@@ -3197,6 +3227,86 @@ export default function Admin() {
                   </table>
                 </div>
               </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        {/* Suspended Users tab */}
+        <TabsContent value="suspended" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle>Suspended Users</CardTitle>
+              <CardDescription>
+                Users whose accounts are suspended. Use Restore to reactivate them.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {suspendedUsers.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-12 text-center">
+                  <span className="text-muted-foreground">No suspended users</span>
+                </div>
+              ) : (
+                <div className="rounded-md border">
+                  <div className="max-h-[600px] overflow-y-auto">
+                    <table className="w-full">
+                      <thead className="sticky top-0 bg-card border-b">
+                        <tr className="text-left">
+                          <th className="px-4 py-3 text-xs font-semibold uppercase w-10"></th>
+                          <th className="px-4 py-3 text-xs font-semibold uppercase">User</th>
+                          <th className="px-4 py-3 text-xs font-semibold uppercase">Email</th>
+                          <th className="px-4 py-3 text-xs font-semibold uppercase">Plan</th>
+                          <th className="px-4 py-3 text-xs font-semibold uppercase">Channels</th>
+                          <th className="px-4 py-3 text-xs font-semibold uppercase">Status</th>
+                          <th className="px-4 py-3 text-xs font-semibold uppercase text-right">Actions</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {suspendedUsers.map((user) => (
+                          <tr
+                            key={user.id}
+                            className="border-b hover-elevate"
+                            data-testid={`suspended-user-${user.id}`}
+                          >
+                            <td className="px-4 py-3" />
+                            <td className="px-4 py-3 text-sm font-medium">
+                              <span>{user.name}</span>
+                            </td>
+                            <td className="px-4 py-3 text-sm">{user.email}</td>
+                            <td className="px-4 py-3 text-sm">
+                              {user.currentPlan?.name || "None"}
+                            </td>
+                            <td className="px-4 py-3 text-sm">
+                              {`${user.channelsUsed} / ${user.channelsLimit || 0}`}
+                            </td>
+                            <td className="px-4 py-3">
+                              <StatusBadge status="SUSPENDED" />
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => {
+                                  if (
+                                    confirm(
+                                      `Restore ${user.email}? This will reactivate the account.`,
+                                    )
+                                  ) {
+                                    restoreUserMutation.mutate(user.id);
+                                  }
+                                }}
+                                data-testid={`button-restore-user-${user.id}`}
+                              >
+                                <RotateCcw className="h-3 w-3 mr-1" />
+                                Restore
+                              </Button>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -5605,10 +5715,10 @@ export default function Admin() {
                     size="sm"
                     onClick={() => {
                       if (confirm(`Suspend ${selectedUserForDrawer.email}? They will be locked out of the platform. You can unsuspend them later.`)) {
-                        deleteUserMutation.mutate(selectedUserForDrawer.id);
+                        suspendUserMutation.mutate(selectedUserForDrawer.id);
                       }
                     }}
-                    data-testid="button-delete-user"
+                    data-testid="button-suspend-user"
                   >
                     <Trash2 className="h-3 w-3 mr-1" />
                     Suspend User

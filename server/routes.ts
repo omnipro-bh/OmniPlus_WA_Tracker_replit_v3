@@ -10028,6 +10028,9 @@ export function registerRoutes(app: Express) {
           }
           // Preserve banned, disabled, pending, and other manual statuses as-is
 
+          // Suspended users belong in the Suspended Users tab, not the main list.
+          if (calculatedStatus === "suspended") return null;
+
           const { passwordHash: _, ...userWithoutPassword } = user;
           return {
             ...userWithoutPassword,
@@ -10041,7 +10044,10 @@ export function registerRoutes(app: Express) {
         })
       );
 
-      res.json(enrichedUsers);
+      // Drop nulls produced by the suspended-user filter above.
+      const enrichedUsersNonNull = enrichedUsers.filter(Boolean);
+
+      res.json(enrichedUsersNonNull);
     } catch (error: any) {
       console.error("Get users error:", error);
       res.status(500).json({ error: "Failed to fetch users" });
@@ -10346,6 +10352,107 @@ export function registerRoutes(app: Express) {
     } catch (error: any) {
       console.error("Unban user error:", error);
       res.status(500).json({ error: "Failed to unban user" });
+    }
+  });
+
+  // Suspend user (admin only) — sets status='suspended'. Suspended users are
+  // excluded from the main users list and shown in the Suspended Users tab.
+  app.post("/api/admin/users/:id/suspend", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = parseInt(req.params.id);
+
+      const user = await storage.getUser(userId);
+      if (!user) {
+        return res.status(404).json({ error: "User not found" });
+      }
+
+      if (user.role === "admin") {
+        return res.status(403).json({ error: "Cannot suspend admin users" });
+      }
+
+      const updated = await storage.updateUser(userId, { status: "suspended" });
+
+      await storage.createAuditLog({
+        actorUserId: req.userId!,
+        targetType: "user",
+        targetId: userId,
+        action: "SUSPEND_USER",
+        meta: { email: user.email, adminId: req.userId },
+      });
+
+      res.json(updated);
+    } catch (error: any) {
+      console.error("Suspend user error:", error);
+      res.status(500).json({ error: "Failed to suspend user" });
+    }
+  });
+
+  // Restore a suspended user (admin only) — sets status='active'.
+  app.post("/api/admin/users/:id/restore", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = parseInt(req.params.id);
+
+      const user = await storage.getUser(userId);
+      if (!user) {
+        return res.status(404).json({ error: "User not found" });
+      }
+
+      const updated = await storage.updateUser(userId, { status: "active" });
+
+      await storage.createAuditLog({
+        actorUserId: req.userId!,
+        targetType: "user",
+        targetId: userId,
+        action: "RESTORE_USER",
+        meta: { email: user.email, adminId: req.userId },
+      });
+
+      res.json(updated);
+    } catch (error: any) {
+      console.error("Restore user error:", error);
+      res.status(500).json({ error: "Failed to restore user" });
+    }
+  });
+
+  // List suspended users (admin only). Mirrors /api/admin/users enrichment but
+  // returns only users with status='suspended'.
+  app.get("/api/admin/users/suspended", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const users = await storage.getAllUsers();
+
+      const suspendedUsers = [];
+      for (const user of users) {
+        if (user.status !== "suspended") continue;
+
+        const subscription = await storage.getActiveSubscriptionForUser(user.id);
+        let currentPlan = null;
+        if (subscription) {
+          currentPlan = await storage.getPlan(subscription.planId);
+        }
+        const channels = await storage.getChannelsForUser(user.id);
+
+        let totalChannelDays = 0;
+        for (const channel of channels) {
+          const daysRemaining = await storage.calculateChannelDaysRemaining(channel.id);
+          totalChannelDays += daysRemaining;
+        }
+
+        const { passwordHash: _, ...userWithoutPassword } = user;
+        suspendedUsers.push({
+          ...userWithoutPassword,
+          status: "suspended",
+          daysBalance: totalChannelDays,
+          currentPlan,
+          activeSubscription: subscription,
+          channelsUsed: channels.length,
+          channelsLimit: currentPlan?.channelsLimit || 0,
+        });
+      }
+
+      res.json(suspendedUsers);
+    } catch (error: any) {
+      console.error("Get suspended users error:", error);
+      res.status(500).json({ error: "Failed to fetch suspended users" });
     }
   });
 
