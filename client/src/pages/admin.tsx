@@ -2995,7 +2995,7 @@ export default function Admin() {
       </div>
 
       <Tabs defaultValue="users">
-        <TabsList className="grid w-full grid-cols-8">
+        <TabsList className="grid w-full grid-cols-9 gap-1">
           <TabsTrigger value="users">Users & Billing</TabsTrigger>
           <TabsTrigger value="suspended">Suspended Users</TabsTrigger>
           <TabsTrigger value="payments">Offline Payments</TabsTrigger>
