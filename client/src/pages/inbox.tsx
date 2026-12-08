@@ -2675,9 +2675,11 @@ export default function Inbox() {
                               {message.payload.header}
                             </p>
                           )}
-                          {message.content && !MEDIA_PLACEHOLDER.test(message.content) && (
-                            <p className="whitespace-pre-wrap break-words">{message.content}</p>
-                          )}
+                          {message.content &&
+                            !MEDIA_PLACEHOLDER.test(message.content) &&
+                            !message.payload?.contact && (
+                              <p className="whitespace-pre-wrap break-words">{message.content}</p>
+                            )}
                           {message.reaction && (
                             <span
                               className="mt-1 inline-flex items-center rounded-full border bg-background px-1.5 py-0.5 text-xs shadow-sm"
