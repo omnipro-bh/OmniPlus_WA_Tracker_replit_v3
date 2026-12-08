@@ -673,6 +673,12 @@ export const chatContacts = pgTable("chat_contacts", {
   // Assignment (Stage 2). null = unassigned; deleting a user frees their chats.
   assignedTo: integer("assigned_to").references(() => users.id, { onDelete: "set null" }),
   assignedAt: timestamp("assigned_at"),
+  // The agent who previously held this chat (Stage 2 CRM). Preserved across
+  // reassignments so the contact panel can show "last assigned".
+  lastAssignedTo: integer("last_assigned_to").references(() => users.id, { onDelete: "set null" }),
+  // Customer's device, parsed from the WHAPI webhook `source`/`device` on inbound
+  // messages ("iphone" | "android" | "web" | "business" | "unknown", or null).
+  deviceType: text("device_type"),
   // "open" | "resolved" (Stage 2).
   status: text("status").notNull().default("open"),
   // Chat-level WhatsApp settings (Stage 4): pinned to the top of the chat list,

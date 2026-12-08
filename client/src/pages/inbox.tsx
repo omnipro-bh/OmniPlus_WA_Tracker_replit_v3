@@ -15,6 +15,7 @@ import {
   Forward,
   History,
   Image as ImageIcon,
+  Info,
   Italic,
   Link2,
   LayoutTemplate,
@@ -146,6 +147,10 @@ type Conversation = {
   assignedTo: number | null;
   assignedAt: string | null;
   assignedToName: string | null;
+  lastAssignedTo: number | null;
+  lastAssignedToName: string | null;
+  deviceType: string | null;
+  createdAt: string | null;
   status: ChatStatus;
   contactId: number | null;
   labels: Label[];
@@ -318,6 +323,79 @@ function messageTime(iso: string): string {
   if (isToday(date)) return format(date, "HH:mm");
   if (isYesterday(date)) return `Yesterday, ${format(date, "HH:mm")}`;
   return format(date, "MMM dd, HH:mm");
+}
+
+/** Friendly device label for the contact information panel. */
+function deviceLabel(deviceType: string | null): string {
+  switch (deviceType) {
+    case "iphone":
+      return "iPhone";
+    case "android":
+      return "Android";
+    case "web":
+      return "Web";
+    case "business":
+      return "Business";
+    case "unknown":
+      return "Unknown";
+    default:
+      return "—";
+  }
+}
+
+// Curated country calling code → IANA timezone. Accurate for GCC/MENA and a few
+// major codes; unknown codes fall back to server time. Phone numbers are stored
+// digits-only, so we match the longest known prefix.
+const COUNTRY_CODE_TIMEZONES: Array<[string, string]> = [
+  ["973", "Asia/Bahrain"],
+  ["966", "Asia/Riyadh"],
+  ["971", "Asia/Dubai"],
+  ["974", "Asia/Qatar"],
+  ["965", "Asia/Kuwait"],
+  ["968", "Asia/Muscat"],
+  ["20", "Africa/Cairo"],
+  ["961", "Asia/Beirut"],
+  ["962", "Asia/Amman"],
+  ["963", "Asia/Damascus"],
+  ["964", "Asia/Baghdad"],
+  ["90", "Europe/Istanbul"],
+  ["91", "Asia/Kolkata"],
+  ["92", "Asia/Karachi"],
+  ["44", "Europe/London"],
+  ["33", "Europe/Paris"],
+  ["49", "Europe/Berlin"],
+  ["1", "America/New_York"],
+];
+
+function countryCodeTimeZone(phone: string): string | null {
+  const digits = String(phone ?? "").replace(/[^0-9]/g, "");
+  let bestTz: string | null = null;
+  let bestLen = -1;
+  for (const [code, tz] of COUNTRY_CODE_TIMEZONES) {
+    if (digits.startsWith(code) && code.length > bestLen) {
+      bestTz = tz;
+      bestLen = code.length;
+    }
+  }
+  return bestTz;
+}
+
+/** Customer's local time, estimated from their country code; server time otherwise. */
+function customerLocalTime(phone: string): string {
+  const timeZone = countryCodeTimeZone(phone);
+  if (timeZone) {
+    try {
+      return new Intl.DateTimeFormat(undefined, {
+        timeZone,
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: false,
+      }).format(new Date());
+    } catch {
+      // fall through to server time
+    }
+  }
+  return format(new Date(), "HH:mm");
 }
 
 // Placeholders produced by the server for media without a caption; the bubble
@@ -3334,6 +3412,52 @@ export default function Inbox() {
                     rows={6}
                     className="text-sm"
                   />
+                </div>
+                <div>
+                  <p className="mb-2 flex items-center gap-1 text-xs font-medium text-muted-foreground">
+                    <Info className="h-3.5 w-3.5" />
+                    Information
+                  </p>
+                  <dl className="space-y-1.5 text-xs">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <dt className="shrink-0 text-muted-foreground">Device</dt>
+                      <dd className="text-right font-medium">
+                        {deviceLabel(selectedConversation?.deviceType ?? null)}
+                      </dd>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <dt className="shrink-0 text-muted-foreground">Last message</dt>
+                      <dd className="text-right font-medium">
+                        {selectedConversation?.lastMessageAt
+                          ? messageTime(selectedConversation.lastMessageAt)
+                          : "—"}
+                      </dd>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <dt className="shrink-0 text-muted-foreground">Local time</dt>
+                      <dd className="text-right font-medium">{customerLocalTime(selectedPhone)}</dd>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <dt className="shrink-0 text-muted-foreground">Started</dt>
+                      <dd className="text-right font-medium">
+                        {selectedConversation?.createdAt
+                          ? format(new Date(selectedConversation.createdAt), "MMM d, yyyy")
+                          : "—"}
+                      </dd>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <dt className="shrink-0 text-muted-foreground">Last assigned</dt>
+                      <dd className="text-right font-medium">
+                        {selectedConversation?.lastAssignedToName ?? "—"}
+                      </dd>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <dt className="shrink-0 text-muted-foreground">Current assigned</dt>
+                      <dd className="text-right font-medium">
+                        {selectedConversation?.assignedToName ?? "Unassigned"}
+                      </dd>
+                    </div>
+                  </dl>
                 </div>
               </div>
             </ScrollArea>

@@ -7,12 +7,29 @@ import {
   extractInboxReaction,
   inboxMessageChatIds,
   inboxTimestampDate,
+  normalizeDeviceType,
   normalizeInboxPhone,
   parseChatFilter,
   parseChatStatus,
   secondsToIso,
   toIsoTimestamp,
 } from "./inbox-helpers";
+
+test("normalizeDeviceType maps WHAPI source values to a canonical device", () => {
+  assert.equal(normalizeDeviceType("iphone"), "iphone");
+  assert.equal(normalizeDeviceType("ios"), "iphone");
+  assert.equal(normalizeDeviceType("android"), "android");
+  assert.equal(normalizeDeviceType("web"), "web");
+  assert.equal(normalizeDeviceType("whatsapp_web"), "web");
+  assert.equal(normalizeDeviceType("business"), "business");
+  assert.equal(normalizeDeviceType("unknown"), "unknown");
+  // API/device/status echoes are not the customer's device.
+  assert.equal(normalizeDeviceType("api"), null);
+  assert.equal(normalizeDeviceType("device"), null);
+  assert.equal(normalizeDeviceType("status"), null);
+  assert.equal(normalizeDeviceType(""), null);
+  assert.equal(normalizeDeviceType(undefined), null);
+});
 
 test("normalizeInboxPhone extracts digits from private chat ids", () => {
   assert.equal(normalizeInboxPhone("97333123456@s.whatsapp.net"), "97333123456");

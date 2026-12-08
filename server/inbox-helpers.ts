@@ -22,6 +22,8 @@ export interface WhapiInboxMessage {
   chat_name?: string;
   from_name?: string;
   from?: string;
+  source?: string;
+  device?: string;
   timestamp?: number | string;
   text?: { body?: string };
   link_preview?: { body?: string };
@@ -109,6 +111,26 @@ export function normalizeInboxPhone(chatId: unknown): string | null {
   const local = raw.split("@")[0];
   const digits = local.replace(/[^0-9]/g, "");
   return digits.length >= 5 ? digits : null;
+}
+
+/**
+ * Map WHAPI's `source`/`device` value to a canonical device type for the
+ * contact panel. Returns null for values that don't tell us the customer's
+ * device (API sends, status echoes, garbage) so we never overwrite a real
+ * device with noise.
+ */
+export type DeviceType = "iphone" | "android" | "web" | "business" | "unknown";
+
+export function normalizeDeviceType(raw: unknown): DeviceType | null {
+  const value = String(raw ?? "").trim().toLowerCase();
+  if (!value) return null;
+  if (value === "iphone" || value === "ios" || value === "apple") return "iphone";
+  if (value === "android" || value === "samsung" || value === "huawei") return "android";
+  if (value === "web" || value === "whatsapp_web" || value === "desktop") return "web";
+  if (value === "business" || value === "wa_business" || value === "smb") return "business";
+  if (value === "unknown") return "unknown";
+  // api, device, status, and anything else are not the customer's device.
+  return null;
 }
 
 /**
@@ -621,6 +643,10 @@ export interface InboxConversation {
   assignedTo: number | null;
   assignedAt: string | null;
   assignedToName: string | null;
+  lastAssignedTo: number | null;
+  lastAssignedToName: string | null;
+  deviceType: string | null;
+  createdAt: string | null;
   status: ChatStatus;
   // Stage 3: the `chat_contacts` row (null when the chat only exists as
   // messages) and the labels applied to this conversation.

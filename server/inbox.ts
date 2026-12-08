@@ -40,6 +40,7 @@ import {
 import { UPLOADS_ROOT, UPLOADS_URL_PREFIX, resolveUploadPath } from "./uploads";
 import {
   extractInboxReaction,
+  normalizeDeviceType,
   normalizeInboxPhone,
   parseChatFilter,
   parseChatStatus,
@@ -248,7 +249,11 @@ async function resolveTemplateMedia(
 async function touchChatContact(
   channel: Channel,
   phone: string,
-  options: { contactName?: string | null; lastMessageAt?: Date | null }
+  options: {
+    contactName?: string | null;
+    lastMessageAt?: Date | null;
+    deviceType?: string | null;
+  }
 ): Promise<void> {
   const now = new Date();
   await db
@@ -260,6 +265,7 @@ async function touchChatContact(
       contactPhone: phone,
       contactName: options.contactName?.trim() || null,
       lastMessageAt: options.lastMessageAt ?? null,
+      deviceType: options.deviceType ?? null,
       lastSyncedAt: now,
       updatedAt: now,
     })
@@ -267,6 +273,8 @@ async function touchChatContact(
       target: [chatContacts.channelId, chatContacts.contactPhone],
       set: {
         contactName: sql`COALESCE(excluded.contact_name, ${chatContacts.contactName})`,
+        // A known device is never downgraded to NULL/unknown by a later insert.
+        deviceType: sql`COALESCE(excluded.device_type, ${chatContacts.deviceType})`,
         // GREATEST returns NULL if either side is NULL, so COALESCE each side to
         // the other first — keeps the newest non-NULL timestamp in every case.
         lastMessageAt: sql`GREATEST(COALESCE(${chatContacts.lastMessageAt}, excluded.last_message_at), COALESCE(excluded.last_message_at, ${chatContacts.lastMessageAt}))`,
@@ -374,9 +382,13 @@ export async function processWhapiInboxPayload(
 
     if (inserted.length > 0) {
       stored += 1;
+      // The customer's device comes from inbound (not from_me) messages; our own
+      // echoes report `api`/`web`, which normalizeDeviceType maps to null.
+      const deviceType = fromMe ? null : normalizeDeviceType(message?.source ?? message?.device);
       await touchChatContact(channel, phone, {
         contactName: row.contactName ?? null,
         lastMessageAt: row.createdAt ?? null,
+        deviceType,
       });
       // A customer reply reopens a resolved conversation. Outbound/from_me
       // echoes are our own agent (or the phone owner) and never reopen it.
@@ -586,6 +598,10 @@ async function loadDbConversations(
       ct.assigned_to AS "assignedTo",
       ct.assigned_at AS "assignedAt",
       a.name AS "assignedToName",
+      ct.last_assigned_to AS "lastAssignedTo",
+      la.name AS "lastAssignedToName",
+      ct.device_type AS "deviceType",
+      ct.created_at AS "createdAt",
       COALESCE(ct.status, 'open') AS "status",
       COALESCE(ct.pinned, false) AS "pinned",
       ct.muted_until AS "mutedUntil",
@@ -599,6 +615,7 @@ async function loadDbConversations(
      AND un.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
     JOIN channels ch ON ch.id = COALESCE(l.channel_id, ct.channel_id)
     LEFT JOIN users a ON a.id = ct.assigned_to
+    LEFT JOIN users la ON la.id = ct.last_assigned_to
     WHERE ${filterClause}
     ORDER BY COALESCE(l.created_at, ct.last_message_at) DESC NULLS LAST
     LIMIT 200
@@ -652,6 +669,10 @@ async function loadDbConversations(
     assignedTo: row.assignedTo == null ? null : Number(row.assignedTo),
     assignedAt: toIsoTimestamp(row.assignedAt),
     assignedToName: (row.assignedToName as string | null) ?? null,
+    lastAssignedTo: row.lastAssignedTo == null ? null : Number(row.lastAssignedTo),
+    lastAssignedToName: (row.lastAssignedToName as string | null) ?? null,
+    deviceType: (row.deviceType as string | null) ?? null,
+    createdAt: toIsoTimestamp(row.createdAt),
     status: parseChatStatus(row.status),
     contactId: row.contactId == null ? null : Number(row.contactId),
     labels: labelsByContact.get(Number(row.contactId)) ?? [],
@@ -1023,6 +1044,22 @@ export function registerInboxRoutes(app: Express) {
         }
 
         const now = new Date();
+
+        // Track who last held the chat before this reassignment. First assignment
+        // (no prior owner) leaves last_assigned_to null; unassigning preserves it.
+        const [current] = await db
+          .select({ assignedTo: chatContacts.assignedTo })
+          .from(chatContacts)
+          .where(
+            and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone))
+          )
+          .limit(1);
+        const previousOwner = current?.assignedTo ?? null;
+        const lastAssignedTo =
+          assignedTo !== null && previousOwner !== null && previousOwner !== assignedTo
+            ? previousOwner
+            : null;
+
         const contactValues = {
           userId,
           channelId: channel.id,
@@ -1040,7 +1077,14 @@ export function registerInboxRoutes(app: Express) {
           .values(contactValues)
           .onConflictDoUpdate({
             target: [chatContacts.channelId, chatContacts.contactPhone],
-            set: { assignedTo, assignedAt: contactValues.assignedAt, updatedAt: now },
+            set: {
+              assignedTo,
+              assignedAt: contactValues.assignedAt,
+              // Only overwrite last_assigned_to when we actually found a previous
+              // owner being replaced; otherwise keep whatever history exists.
+              ...(lastAssignedTo !== null ? { lastAssignedTo } : {}),
+              updatedAt: now,
+            },
           });
 
         res.json({
