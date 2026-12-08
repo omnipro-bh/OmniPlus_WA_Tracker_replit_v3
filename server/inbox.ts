@@ -9,7 +9,7 @@ import { chatContacts, chatMessages, channels, users } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
-import { fetchWhapiMedia } from "./whapi";
+import { fetchWhapiMedia, buildVcard } from "./whapi";
 import {
   deleteWhapiMessage,
   forwardWhapiMessage,
@@ -90,6 +90,16 @@ const INBOX_MEDIA_EXTENSIONS: Record<string, string> = {
   "video/quicktime": "mov",
   "video/webm": "webm",
   "video/3gpp": "3gp",
+  "audio/mpeg": "mp3",
+  "audio/mp3": "mp3",
+  "audio/mp4": "m4a",
+  "audio/x-m4a": "m4a",
+  "audio/aac": "aac",
+  "audio/ogg": "ogg",
+  "audio/opus": "opus",
+  "audio/webm": "weba",
+  "audio/wav": "wav",
+  "audio/x-wav": "wav",
   "application/pdf": "pdf",
   "application/msword": "doc",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
@@ -1268,14 +1278,20 @@ export function registerInboxRoutes(app: Express) {
 
         const body = String(req.body?.body ?? "").trim();
         const kind = String(req.body?.kind ?? "").toLowerCase();
-        const mediaType = String(req.body?.mediaType ?? "").toLowerCase(); // image | document | video
+        const mediaType = String(req.body?.mediaType ?? "").toLowerCase(); // image | document | video | audio | sticker
         const mediaData = String(req.body?.media ?? "").trim();
         const caption = String(req.body?.caption ?? "").trim();
-        const isMedia = mediaType === "image" || mediaType === "document" || mediaType === "video";
+        const isMedia =
+          mediaType === "image" ||
+          mediaType === "document" ||
+          mediaType === "video" ||
+          mediaType === "audio" ||
+          mediaType === "sticker";
         const isLocation = kind === "location";
         const isPoll = kind === "poll";
         const isEvent = kind === "event";
-        const isRich = isLocation || isPoll || isEvent;
+        const isContact = kind === "contact";
+        const isRich = isLocation || isPoll || isEvent || isContact;
 
         if (!isMedia && !isRich && !body) {
           return res.status(400).json({ error: "Message body is required" });
@@ -1367,6 +1383,23 @@ export function registerInboxRoutes(app: Express) {
         const eventLocationName = String(req.body?.event?.locationName ?? "").trim();
         const eventLocationAddress = String(req.body?.event?.locationAddress ?? "").trim();
 
+        // Contact: a display name and a phone number.
+        const contactName = String(req.body?.contact?.name ?? "").trim();
+        const contactPhone = String(req.body?.contact?.phone ?? "").trim();
+        if (isContact) {
+          if (!contactName) {
+            return res.status(400).json({ error: "Contact name is required" });
+          }
+          if (contactPhone.replace(/\D/g, "").length < 5) {
+            return res.status(400).json({ error: "A valid contact phone number is required" });
+          }
+          if (contactName.length > MAX_MESSAGE_LENGTH) {
+            return res
+              .status(400)
+              .json({ error: `Contact name is too long (max ${MAX_MESSAGE_LENGTH} characters)` });
+          }
+        }
+
         const channel = await storage.getChannel(channelId);
         if (!channel || channel.userId !== userId) {
           return res.status(404).json({ error: "Channel not found" });
@@ -1413,7 +1446,11 @@ export function registerInboxRoutes(app: Express) {
                 ? "Image"
                 : mediaType === "video"
                   ? "Video"
-                  : "Document",
+                  : mediaType === "audio"
+                    ? "Audio"
+                    : mediaType === "sticker"
+                      ? "Sticker"
+                      : "Document",
           });
           row = {
             userId,
@@ -1519,6 +1556,32 @@ export function registerInboxRoutes(app: Express) {
                 endTime: eventEndTime ?? null,
                 locationName: eventLocationName || null,
                 locationAddress: eventLocationAddress || null,
+              },
+            },
+            status: "sent",
+            readAt: now,
+          };
+        } else if (isContact) {
+          result = await messaging.sendMessage(channel, phone, {
+            kind: "contact",
+            name: contactName,
+            phone: contactPhone,
+            vcard: buildVcard(contactName, contactPhone),
+          });
+          row = {
+            userId,
+            channelId: channel.id,
+            provider: "whapi",
+            providerMessageId: providerMessageIdOf(result),
+            contactPhone: phone,
+            contactName: knownContact?.contactName ?? null,
+            direction: "out",
+            content: contactName,
+            messageType: "contact",
+            payload: {
+              contact: {
+                name: contactName,
+                phone: contactPhone,
               },
             },
             status: "sent",

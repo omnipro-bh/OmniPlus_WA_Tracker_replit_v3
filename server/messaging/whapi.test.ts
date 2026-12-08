@@ -6,6 +6,7 @@ import assert from "node:assert";
 process.env.DATABASE_URL = "postgresql://test:test@127.0.0.1:5432/test";
 
 const { whapiProvider } = await import("./whapi");
+const { buildVcard } = await import("../whapi");
 
 function jsonResponse(body: any, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -100,4 +101,44 @@ test("whapi video media → POST /messages/video", async () => {
   assert.ok(called.url.endsWith("/messages/video"));
   assert.equal(called.body.media, "data:video/mp4;base64,AAAA");
   assert.equal(called.body.caption, "clip");
+});
+
+test("whapi audio media → POST /messages/audio", async () => {
+  const called = await captureSend({
+    kind: "media",
+    media: "data:audio/mpeg;base64,AAAA",
+    mediaType: "Audio",
+  });
+  assert.ok(called.url.endsWith("/messages/audio"));
+  assert.equal(called.body.media, "data:audio/mpeg;base64,AAAA");
+});
+
+test("whapi sticker media → POST /messages/sticker", async () => {
+  const called = await captureSend({
+    kind: "media",
+    media: "data:image/webp;base64,AAAA",
+    mediaType: "Sticker",
+  });
+  assert.ok(called.url.endsWith("/messages/sticker"));
+});
+
+test("buildVcard escapes the name and fills waid with digits", () => {
+  const vcard = buildVcard("Sara\nAli", "00973 3312 3456");
+  assert.ok(vcard.startsWith("BEGIN:VCARD"));
+  assert.ok(vcard.endsWith("END:VCARD"));
+  assert.ok(vcard.includes("FN:Sara Ali"));
+  assert.ok(vcard.includes("waid=0097333123456"));
+});
+
+test("whapi contact → POST /messages/contact with a vCard", async () => {
+  const called = await captureSend({
+    kind: "contact",
+    name: "Sara Ali",
+    phone: "+97333123456",
+    vcard: "BEGIN:VCARD\nEND:VCARD",
+  });
+  assert.ok(called.url.endsWith("/messages/contact"));
+  assert.equal(called.body.to, "97333123456");
+  assert.equal(called.body.name, "Sara Ali");
+  assert.equal(called.body.vcard, "BEGIN:VCARD\nEND:VCARD");
 });

@@ -87,6 +87,15 @@ export interface EventMessage {
   locationAddress?: string;
 }
 
+/** A shared contact card, rendered by WhatsApp as a vCard attachment. */
+export interface ContactMessage {
+  kind: "contact";
+  name: string;
+  /** Recipient contact phone, digits with country code. */
+  phone: string;
+  vcard?: string;
+}
+
 export interface CarouselMessage {
   kind: "carousel";
   body: { text: string };
@@ -112,6 +121,7 @@ export type OutboundMessage =
   | LocationMessage
   | PollMessage
   | EventMessage
+  | ContactMessage
   | CarouselMessage
   | NodeMessage;
 

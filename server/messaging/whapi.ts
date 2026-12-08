@@ -6,6 +6,8 @@ import {
   sendLocationMessage,
   sendPollMessage,
   sendEventMessage,
+  sendContactMessage,
+  buildVcard,
   sendCarouselMessage,
   buildAndSendNodeMessage,
 } from "../whapi";
@@ -72,6 +74,13 @@ export const whapiProvider: MessagingProvider = {
           degreesLongitude: message.degreesLongitude,
           locationName: message.locationName,
           locationAddress: message.locationAddress,
+        });
+
+      case "contact":
+        return await sendContactMessage(token, {
+          to,
+          name: message.name,
+          vcard: message.vcard ?? buildVcard(message.name, message.phone),
         });
 
       case "carousel":

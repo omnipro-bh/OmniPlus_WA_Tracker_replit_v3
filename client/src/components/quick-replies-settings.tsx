@@ -23,7 +23,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { MessageSquareText, Pencil, Plus, Trash2, X } from "lucide-react";
+import { MessageSquareText, Pencil, Plus, Trash2, X, CornerUpLeft } from "lucide-react";
 
 type QuickReply = {
   id: number;
@@ -38,9 +38,12 @@ const MAX_CONTENT_LENGTH = 4096;
 export default function QuickRepliesDialog({
   open,
   onOpenChange,
+  onInsert,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** When provided, each saved reply can be inserted straight into the composer. */
+  onInsert?: (content: string) => void;
 }) {
   const { toast } = useToast();
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -224,6 +227,18 @@ export default function QuickRepliesDialog({
                         </p>
                       </div>
                       <div className="flex shrink-0 gap-2">
+                        {onInsert && (
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              onInsert(reply.content);
+                              onOpenChange(false);
+                            }}
+                            data-testid={`button-use-quick-reply-${reply.id}`}
+                          >
+                            <CornerUpLeft className="mr-1 h-4 w-4" /> Use
+                          </Button>
+                        )}
                         <Button
                           variant="outline"
                           size="sm"

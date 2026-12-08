@@ -1179,6 +1179,63 @@ export async function sendEventMessage(channelToken: string, payload: {
   return await response.json();
 }
 
+// Build a vCard 3.0 block for POST /messages/contact. WhatsApp shows the name
+// and the number from TEL; `waid` (digits only) makes the card tappable.
+export function buildVcard(name: string, phone: string): string {
+  const safeName = name.replace(/[\r\n]+/g, " ").trim();
+  const trimmed = phone.trim();
+  const digits = trimmed.replace(/\D/g, "");
+  const display = trimmed.startsWith("+") ? trimmed : digits ? `+${digits}` : trimmed;
+  return [
+    "BEGIN:VCARD",
+    "VERSION:3.0",
+    `N:;${safeName};;;`,
+    `FN:${safeName}`,
+    `TEL;type=CELL;type=VOICE;waid=${digits}:${display}`,
+    "END:VCARD",
+  ].join("\n");
+}
+
+// Send a contact card (POST /messages/contact). WhatsApp renders the vCard.
+export async function sendContactMessage(channelToken: string, payload: {
+  to: string;
+  name: string;
+  vcard: string;
+}) {
+  const authToken = channelToken.startsWith("Bearer ") ? channelToken : `Bearer ${channelToken}`;
+
+  const response = await fetch("https://gate.whapi.cloud/messages/contact", {
+    method: "POST",
+    headers: {
+      "Authorization": authToken,
+      "Accept": "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    let errorData: any = {};
+    try {
+      errorData = JSON.parse(errorText);
+    } catch {
+      errorData = { rawError: errorText };
+    }
+
+    console.error(`[WHAPI] sendContactMessage failed:`, {
+      status: response.status,
+      errorText: errorText.substring(0, 500),
+      errorData,
+    });
+
+    const errorMessage = errorData?.error || errorData?.message || errorData?.rawError || `WHAPI contact send failed (status ${response.status})`;
+    throw new Error(errorMessage || "Unknown WHAPI contact error");
+  }
+
+  return await response.json();
+}
+
 // Build and send interactive message based on workflow node type
 export async function buildAndSendNodeMessage(channel: any, phone: string, nodeType: string, config: any) {
   const channelToken = channel.whapiChannelToken;

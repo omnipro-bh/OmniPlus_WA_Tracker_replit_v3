@@ -5,6 +5,7 @@ import {
   BellOff,
   Bold,
   CalendarDays,
+  Camera,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -15,11 +16,13 @@ import {
   History,
   Image as ImageIcon,
   Italic,
+  Link2,
   ListChecks,
   Loader2,
   MapPin,
   MessageSquare,
   MessageSquareText,
+  Mic,
   Phone,
   Pin,
   Plus,
@@ -29,15 +32,19 @@ import {
   Search,
   Send,
   Settings,
+  ShoppingBag,
   Smile,
   Star,
+  Sticker,
   StickyNote,
   Strikethrough,
   Tag,
   Trash2,
+  UserRound,
   Users,
   Video,
   X,
+  type LucideIcon,
 } from "lucide-react";
 import { Link } from "wouter";
 import data from "@emoji-mart/data";
@@ -53,12 +60,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -180,6 +181,10 @@ type InboxPayload = {
     question: string;
     options: string[];
     count?: number | null;
+  } | null;
+  contact?: {
+    name: string;
+    phone: string;
   } | null;
   event?: {
     title: string;
@@ -324,6 +329,31 @@ function mediaSource(message: InboxMessage): string | null {
   return null;
 }
 
+/** One row of the WhatsApp-style "+" attachment menu. */
+function AttachMenuItem({
+  icon: Icon,
+  label,
+  onClick,
+  testId,
+}: {
+  icon: LucideIcon;
+  label: string;
+  onClick: () => void;
+  testId: string;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="flex items-center gap-2 rounded-md px-2 py-2 text-left text-sm transition-colors hover:bg-accent"
+      data-testid={testId}
+    >
+      <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+      <span className="truncate">{label}</span>
+    </button>
+  );
+}
+
 function MediaAttachment({
   message,
   onMediaLoad,
@@ -406,9 +436,11 @@ export default function Inbox() {
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [attachment, setAttachment] = useState<{
     dataUrl: string;
-    mediaType: "image" | "document" | "video";
+    mediaType: "image" | "document" | "video" | "audio" | "sticker";
     fileName: string;
   } | null>(null);
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [formatBar, setFormatBar] = useState<{ top: number; left: number } | null>(null);
   const [locationDialogOpen, setLocationDialogOpen] = useState(false);
   const [locationForm, setLocationForm] = useState({
     latitude: "",
@@ -430,6 +462,10 @@ export default function Inbox() {
     locationName: "",
     locationAddress: "",
   });
+  const [contactDialogOpen, setContactDialogOpen] = useState(false);
+  const [contactForm, setContactForm] = useState({ name: "", phone: "" });
+  const [catalogDialogOpen, setCatalogDialogOpen] = useState(false);
+  const [catalogForm, setCatalogForm] = useState({ url: "", message: "" });
   const [contactNotes, setContactNotes] = useState("");
   const [contactTags, setContactTags] = useState<string[]>([]);
   const [syncProgress, setSyncProgress] = useState<{
@@ -439,7 +475,10 @@ export default function Inbox() {
   } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const cameraInputRef = useRef<HTMLInputElement>(null);
   const [fileAccept, setFileAccept] = useState("image/*");
+  // Stickers are chosen from an image picker but must be sent as sticker media.
+  const forcedMediaTypeRef = useRef<"sticker" | null>(null);
   const messagesContentRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   // True while the user is (or should stay) at the newest message. Cleared when
@@ -804,12 +843,13 @@ export default function Inbox() {
     channelId: number;
     body: string;
     media?: string;
-    mediaType?: "image" | "document" | "video";
+    mediaType?: "image" | "document" | "video" | "audio" | "sticker";
     caption?: string;
     fileName?: string;
-    kind?: "location" | "poll" | "event";
+    kind?: "location" | "poll" | "event" | "contact";
     location?: { latitude: number; longitude: number; name?: string; address?: string };
     poll?: { title: string; options: string[]; count?: number };
+    contact?: { name: string; phone: string };
     event?: {
       title: string;
       description?: string;
@@ -834,6 +874,7 @@ export default function Inbox() {
           kind: payload.kind,
           location: payload.location,
           poll: payload.poll,
+          contact: payload.contact,
           event: payload.event,
         }
       );
@@ -844,15 +885,16 @@ export default function Inbox() {
       await queryClient.cancelQueries({ queryKey: messagesKey });
       const previous = queryClient.getQueryData<MessagesResponse>(messagesKey);
 
-      const isRich = payload.kind === "location" || payload.kind === "poll" || payload.kind === "event";
+      const isRich =
+        payload.kind === "location" ||
+        payload.kind === "poll" ||
+        payload.kind === "event" ||
+        payload.kind === "contact";
       if (isRich) {
         return { previous };
       }
 
-      const isMedia =
-        payload.mediaType === "image" ||
-        payload.mediaType === "document" ||
-        payload.mediaType === "video";
+      const isMedia = payload.mediaType !== undefined;
       const optimistic: InboxMessage = {
         id: -Date.now(),
         channelId: payload.channelId,
@@ -1469,7 +1511,11 @@ export default function Inbox() {
     },
   });
 
-  const pickFile = (accept: string) => {
+  const pickFile = (
+    accept: string,
+    forcedMediaType: "sticker" | null = null
+  ) => {
+    forcedMediaTypeRef.current = forcedMediaType;
     setFileAccept(accept);
     if (fileInputRef.current) {
       fileInputRef.current.accept = accept;
@@ -1477,14 +1523,28 @@ export default function Inbox() {
     }
   };
 
+  const pickCamera = () => {
+    forcedMediaTypeRef.current = null;
+    if (cameraInputRef.current) {
+      cameraInputRef.current.accept = "image/*";
+      cameraInputRef.current.click();
+    }
+  };
+
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
+    const forced = forcedMediaTypeRef.current;
+    forcedMediaTypeRef.current = null;
     if (!file) return;
-    const mediaType = file.type.startsWith("image/")
-      ? "image"
-      : file.type.startsWith("video/")
-        ? "video"
-        : "document";
+    const mediaType =
+      forced ??
+      (file.type.startsWith("image/")
+        ? "image"
+        : file.type.startsWith("video/")
+          ? "video"
+          : file.type.startsWith("audio/")
+            ? "audio"
+            : "document");
     const reader = new FileReader();
     reader.onload = () => {
       setAttachment({ dataUrl: String(reader.result), mediaType, fileName: file.name });
@@ -1502,6 +1562,7 @@ export default function Inbox() {
     const selected = draft.slice(start, end);
     const next = draft.slice(0, start) + prefix + selected + suffix + draft.slice(end);
     setDraft(next);
+    setFormatBar(null);
     requestAnimationFrame(() => {
       textarea.focus();
       const caretStart = start + prefix.length;
@@ -1524,10 +1585,113 @@ export default function Inbox() {
           .join("\n")
       : "> ";
     setDraft(draft.slice(0, start) + quoted + draft.slice(end));
+    setFormatBar(null);
     requestAnimationFrame(() => {
       textarea.focus();
       textarea.setSelectionRange(start + quoted.length, start + quoted.length);
     });
+  };
+
+  // WhatsApp-style floating toolbar: measure the selection with a hidden mirror
+  // of the textarea, then show the toolbar just above the first selected line.
+  const updateFormatBar = () => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const start = textarea.selectionStart ?? 0;
+    const end = textarea.selectionEnd ?? 0;
+    if (end <= start) {
+      setFormatBar(null);
+      return;
+    }
+    const parent = textarea.parentElement;
+    if (!parent) return;
+
+    const style = window.getComputedStyle(textarea);
+    const mirror = document.createElement("div");
+    mirror.style.position = "absolute";
+    mirror.style.top = "0";
+    mirror.style.left = "0";
+    mirror.style.width = `${textarea.clientWidth}px`;
+    mirror.style.visibility = "hidden";
+    mirror.style.pointerEvents = "none";
+    mirror.style.whiteSpace = "pre-wrap";
+    mirror.style.overflowWrap = "break-word";
+    mirror.style.fontFamily = style.fontFamily;
+    mirror.style.fontSize = style.fontSize;
+    mirror.style.fontWeight = style.fontWeight;
+    mirror.style.fontStyle = style.fontStyle;
+    mirror.style.letterSpacing = style.letterSpacing;
+    mirror.style.lineHeight = style.lineHeight;
+    mirror.style.textTransform = style.textTransform;
+    mirror.style.wordSpacing = style.wordSpacing;
+    mirror.style.paddingTop = style.paddingTop;
+    mirror.style.paddingRight = style.paddingRight;
+    mirror.style.paddingBottom = style.paddingBottom;
+    mirror.style.paddingLeft = style.paddingLeft;
+    mirror.style.borderTopWidth = style.borderTopWidth;
+    mirror.style.borderRightWidth = style.borderRightWidth;
+    mirror.style.borderBottomWidth = style.borderBottomWidth;
+    mirror.style.borderLeftWidth = style.borderLeftWidth;
+    mirror.style.boxSizing = style.boxSizing;
+
+    mirror.appendChild(document.createTextNode(textarea.value.slice(0, start)));
+    const marker = document.createElement("span");
+    marker.textContent = textarea.value.slice(start, end) || "\u200b";
+    mirror.appendChild(marker);
+    parent.appendChild(mirror);
+
+    const markerRect = marker.getBoundingClientRect();
+    const mirrorRect = mirror.getBoundingClientRect();
+    mirror.remove();
+
+    const top = textarea.offsetTop + (markerRect.top - mirrorRect.top) - textarea.scrollTop;
+    const left = textarea.offsetLeft + (markerRect.left - mirrorRect.left);
+    const maxLeft = Math.max(0, parent.clientWidth - 190);
+    setFormatBar({
+      top: Math.max(0, top - 42),
+      left: Math.max(0, Math.min(left, maxLeft)),
+    });
+  };
+
+  const sendContact = () => {
+    if (!selectedPhone || !selectedChannelId) return;
+    const name = contactForm.name.trim();
+    const phone = contactForm.phone.trim();
+    if (!name || !phone) {
+      toast({
+        title: "Contact details required",
+        description: "Enter a name and phone number.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setContactDialogOpen(false);
+    sendMutation.mutate({
+      phone: selectedPhone,
+      channelId: selectedChannelId,
+      body: "",
+      kind: "contact",
+      contact: { name, phone },
+    });
+    setContactForm({ name: "", phone: "" });
+  };
+
+  const sendCatalog = () => {
+    if (!selectedPhone || !selectedChannelId) return;
+    const url = catalogForm.url.trim();
+    if (!/^https?:\/\//i.test(url)) {
+      toast({
+        title: "Catalog link required",
+        description: "Enter a valid http(s) link.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const message = catalogForm.message.trim();
+    const body = message ? `${message}\n${url}` : url;
+    setCatalogDialogOpen(false);
+    sendMutation.mutate({ phone: selectedPhone, channelId: selectedChannelId, body });
+    setCatalogForm({ url: "", message: "" });
   };
 
   const sendLocation = () => {
@@ -1642,17 +1806,19 @@ export default function Inbox() {
     });
   };
 
-  const applyQuickReply = (reply: QuickReply) => {
-    setDraft(reply.content);
+  const insertQuickReplyText = (content: string) => {
+    setDraft(content);
     setQuickReplyIndex(0);
     setQuickReplyDismissed(false);
     requestAnimationFrame(() => {
       const textarea = textareaRef.current;
       if (!textarea) return;
       textarea.focus();
-      textarea.selectionStart = textarea.selectionEnd = reply.content.length;
+      textarea.selectionStart = textarea.selectionEnd = content.length;
     });
   };
+
+  const applyQuickReply = (reply: QuickReply) => insertQuickReplyText(reply.content);
 
   const handleEmojiSelect = (emoji: { native: string }) => {
     const textarea = textareaRef.current;
@@ -1804,19 +1970,6 @@ export default function Inbox() {
                 )}
                 Sync
               </Button>
-              {user?.inboxAccess && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="h-8 gap-1 px-2 text-xs"
-                  onClick={() => setQuickRepliesOpen(true)}
-                  title="Manage Quick Replies"
-                  data-testid="button-inbox-manage-quick-replies"
-                >
-                  <MessageSquareText className="h-3.5 w-3.5" />
-                  Quick Replies
-                </Button>
-              )}
             </div>
           </div>
 
@@ -2449,6 +2602,25 @@ export default function Inbox() {
                               </ul>
                             </div>
                           )}
+                          {message.payload?.contact && (
+                            <div
+                              className={cn(
+                                "mb-1 flex items-center gap-2 rounded-md border p-2",
+                                outbound ? "border-primary-foreground/40" : "border-border"
+                              )}
+                              data-testid={`message-contact-${message.id}`}
+                            >
+                              <UserRound className="h-6 w-6 shrink-0" />
+                              <span className="min-w-0">
+                                <span className="block text-xs font-semibold">
+                                  {message.payload.contact.name}
+                                </span>
+                                <span className="block text-xs opacity-80">
+                                  {message.payload.contact.phone}
+                                </span>
+                              </span>
+                            </div>
+                          )}
                           {message.payload?.event && (
                             <div
                               className={cn(
@@ -2602,76 +2774,9 @@ export default function Inbox() {
             </div>
 
             <div className="border-t p-3">
-              <div className="mb-2 flex items-center gap-0.5">
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  type="button"
-                  className="h-7 w-7"
-                  title="Bold"
-                  aria-label="Bold"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => applyFormatting("*", "*")}
-                  data-testid="button-format-bold"
-                >
-                  <Bold className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  type="button"
-                  className="h-7 w-7"
-                  title="Italic"
-                  aria-label="Italic"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => applyFormatting("_", "_")}
-                  data-testid="button-format-italic"
-                >
-                  <Italic className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  type="button"
-                  className="h-7 w-7"
-                  title="Strikethrough"
-                  aria-label="Strikethrough"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => applyFormatting("~", "~")}
-                  data-testid="button-format-strikethrough"
-                >
-                  <Strikethrough className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  type="button"
-                  className="h-7 w-7"
-                  title="Code"
-                  aria-label="Code"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={() => applyFormatting("```", "```")}
-                  data-testid="button-format-code"
-                >
-                  <Code className="h-4 w-4" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  type="button"
-                  className="h-7 w-7"
-                  title="Quote"
-                  aria-label="Quote"
-                  onMouseDown={(event) => event.preventDefault()}
-                  onClick={applyQuote}
-                  data-testid="button-format-quote"
-                >
-                  <Quote className="h-4 w-4" />
-                </Button>
-              </div>
               {attachment && (
                 <div className="mb-2 flex items-center gap-2 rounded-md border p-2">
-                  {attachment.mediaType === "image" ? (
+                  {attachment.mediaType === "image" || attachment.mediaType === "sticker" ? (
                     <img
                       src={attachment.dataUrl}
                       alt="attachment"
@@ -2683,6 +2788,8 @@ export default function Inbox() {
                       className="h-14 w-14 rounded object-cover"
                       muted
                     />
+                  ) : attachment.mediaType === "audio" ? (
+                    <Mic className="h-8 w-8 shrink-0 text-muted-foreground" />
                   ) : (
                     <FileText className="h-8 w-8 shrink-0 text-muted-foreground" />
                   )}
@@ -2726,8 +2833,8 @@ export default function Inbox() {
                     />
                   </PopoverContent>
                 </Popover>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
+                <Popover open={attachMenuOpen} onOpenChange={setAttachMenuOpen}>
+                  <PopoverTrigger asChild>
                     <Button
                       variant="ghost"
                       size="icon"
@@ -2737,54 +2844,122 @@ export default function Inbox() {
                     >
                       <Plus className="h-5 w-5" />
                     </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-44">
-                    <DropdownMenuItem
-                      onSelect={() => pickFile("image/*")}
-                      data-testid="menu-inbox-attach-image"
-                    >
-                      <ImageIcon className="mr-2 h-4 w-4" />
-                      Image
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        pickFile(".pdf,.doc,.docx,.xls,.xlsx,.txt,.zip,.csv,.ppt,.pptx")
-                      }
-                      data-testid="menu-inbox-attach-document"
-                    >
-                      <FileText className="mr-2 h-4 w-4" />
-                      Document
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => pickFile("video/*")}
-                      data-testid="menu-inbox-attach-video"
-                    >
-                      <Video className="mr-2 h-4 w-4" />
-                      Video
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => setLocationDialogOpen(true)}
-                      data-testid="menu-inbox-attach-location"
-                    >
-                      <MapPin className="mr-2 h-4 w-4" />
-                      Location
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => setPollDialogOpen(true)}
-                      data-testid="menu-inbox-attach-poll"
-                    >
-                      <ListChecks className="mr-2 h-4 w-4" />
-                      Poll
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      onSelect={() => setEventDialogOpen(true)}
-                      data-testid="menu-inbox-attach-event"
-                    >
-                      <CalendarDays className="mr-2 h-4 w-4" />
-                      Event
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
+                  </PopoverTrigger>
+                  <PopoverContent align="start" side="top" className="w-72 p-1.5">
+                    <div className="grid grid-cols-2 gap-0.5">
+                      <AttachMenuItem
+                        icon={FileText}
+                        label="Document"
+                        testId="menu-inbox-attach-document"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          pickFile(".pdf,.doc,.docx,.xls,.xlsx,.txt,.zip,.csv,.ppt,.pptx");
+                        }}
+                      />
+                      <AttachMenuItem
+                        icon={ImageIcon}
+                        label="Photos & videos"
+                        testId="menu-inbox-attach-photos"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          pickFile("image/*,video/*");
+                        }}
+                      />
+                      <AttachMenuItem
+                        icon={Camera}
+                        label="Camera"
+                        testId="menu-inbox-attach-camera"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          pickCamera();
+                        }}
+                      />
+                      <AttachMenuItem
+                        icon={Mic}
+                        label="Audio"
+                        testId="menu-inbox-attach-audio"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          pickFile("audio/*");
+                        }}
+                      />
+                    </div>
+                    <div className="my-1 h-px bg-border" />
+                    <div className="grid grid-cols-2 gap-0.5">
+                      <AttachMenuItem
+                        icon={UserRound}
+                        label="Contact"
+                        testId="menu-inbox-attach-contact"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          setContactDialogOpen(true);
+                        }}
+                      />
+                      <AttachMenuItem
+                        icon={ListChecks}
+                        label="Poll"
+                        testId="menu-inbox-attach-poll"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          setPollDialogOpen(true);
+                        }}
+                      />
+                      <AttachMenuItem
+                        icon={CalendarDays}
+                        label="Event"
+                        testId="menu-inbox-attach-event"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          setEventDialogOpen(true);
+                        }}
+                      />
+                      <AttachMenuItem
+                        icon={MapPin}
+                        label="Location"
+                        testId="menu-inbox-attach-location"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          setLocationDialogOpen(true);
+                        }}
+                      />
+                    </div>
+                    <div className="my-1 h-px bg-border" />
+                    <div className="grid grid-cols-2 gap-0.5">
+                      <AttachMenuItem
+                        icon={Sticker}
+                        label="New sticker"
+                        testId="menu-inbox-attach-sticker"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          pickFile("image/webp,image/png", "sticker");
+                        }}
+                      />
+                      <AttachMenuItem
+                        icon={ShoppingBag}
+                        label="Catalog"
+                        testId="menu-inbox-attach-catalog"
+                        onClick={() => {
+                          setAttachMenuOpen(false);
+                          setCatalogDialogOpen(true);
+                        }}
+                      />
+                    </div>
+                    {user?.inboxAccess && (
+                      <>
+                        <div className="my-1 h-px bg-border" />
+                        <AttachMenuItem
+                          icon={MessageSquareText}
+                          label="Quick Replies"
+                          testId="menu-inbox-attach-quick-replies"
+                          onClick={() => {
+                            setAttachMenuOpen(false);
+                            setQuickRepliesOpen(true);
+                          }}
+                        />
+                      </>
+                    )}
+                  </PopoverContent>
+                </Popover>
                 <Button
                   variant="ghost"
                   size="icon"
@@ -2803,7 +2978,74 @@ export default function Inbox() {
                   className="hidden"
                   onChange={handleFileSelect}
                 />
+                <input
+                  ref={cameraInputRef}
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  className="hidden"
+                  onChange={handleFileSelect}
+                />
                 <div className="relative min-w-0 flex-1">
+                  {formatBar && (
+                    <div
+                      className="absolute z-50 flex items-center gap-0.5 rounded-lg bg-zinc-900 p-1 text-white shadow-lg"
+                      style={{ top: formatBar.top, left: formatBar.left }}
+                      onMouseDown={(event) => event.preventDefault()}
+                      data-testid="toolbar-format-selection"
+                    >
+                      <button
+                        type="button"
+                        className="flex h-7 w-7 items-center justify-center rounded hover:bg-white/15"
+                        title="Bold"
+                        aria-label="Bold"
+                        onClick={() => applyFormatting("*", "*")}
+                        data-testid="button-format-bold"
+                      >
+                        <Bold className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        className="flex h-7 w-7 items-center justify-center rounded hover:bg-white/15"
+                        title="Italic"
+                        aria-label="Italic"
+                        onClick={() => applyFormatting("_", "_")}
+                        data-testid="button-format-italic"
+                      >
+                        <Italic className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        className="flex h-7 w-7 items-center justify-center rounded hover:bg-white/15"
+                        title="Strikethrough"
+                        aria-label="Strikethrough"
+                        onClick={() => applyFormatting("~", "~")}
+                        data-testid="button-format-strikethrough"
+                      >
+                        <Strikethrough className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        className="flex h-7 w-7 items-center justify-center rounded hover:bg-white/15"
+                        title="Code"
+                        aria-label="Code"
+                        onClick={() => applyFormatting("```", "```")}
+                        data-testid="button-format-code"
+                      >
+                        <Code className="h-4 w-4" />
+                      </button>
+                      <button
+                        type="button"
+                        className="flex h-7 w-7 items-center justify-center rounded hover:bg-white/15"
+                        title="Quote"
+                        aria-label="Quote"
+                        onClick={applyQuote}
+                        data-testid="button-format-quote"
+                      >
+                        <Quote className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
                   {quickReplyOpen && (
                     <div
                       className="absolute bottom-full left-0 z-50 mb-2 w-full overflow-hidden rounded-md border bg-popover text-popover-foreground shadow-md"
@@ -2839,9 +3081,15 @@ export default function Inbox() {
                     value={draft}
                     onChange={(event) => {
                       setDraft(event.target.value);
+                      setFormatBar(null);
                       setQuickReplyIndex(0);
                       setQuickReplyDismissed(false);
                     }}
+                    onSelect={updateFormatBar}
+                    onMouseUp={updateFormatBar}
+                    onKeyUp={updateFormatBar}
+                    onScroll={() => setFormatBar(null)}
+                    onBlur={() => setFormatBar(null)}
                     onKeyDown={(event) => {
                       if (quickReplyOpen) {
                         if (event.key === "ArrowDown") {
@@ -2971,6 +3219,87 @@ export default function Inbox() {
           </div>
         )}
       </Card>
+
+      <Dialog open={contactDialogOpen} onOpenChange={setContactDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Share a contact</DialogTitle>
+            <DialogDescription>
+              Send a contact card with a name and phone number.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <Input
+              placeholder="Full name"
+              value={contactForm.name}
+              onChange={(event) =>
+                setContactForm((form) => ({ ...form, name: event.target.value }))
+              }
+              data-testid="input-contact-name"
+            />
+            <Input
+              placeholder="Phone number (with country code)"
+              inputMode="tel"
+              value={contactForm.phone}
+              onChange={(event) =>
+                setContactForm((form) => ({ ...form, phone: event.target.value }))
+              }
+              data-testid="input-contact-phone"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setContactDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={sendContact} data-testid="button-send-contact">
+              Send contact
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={catalogDialogOpen} onOpenChange={setCatalogDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Share catalog</DialogTitle>
+            <DialogDescription>
+              Send a link to your product catalog. Paste the catalog or shop URL.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <Input
+              placeholder="https://…"
+              inputMode="url"
+              value={catalogForm.url}
+              onChange={(event) =>
+                setCatalogForm((form) => ({ ...form, url: event.target.value }))
+              }
+              data-testid="input-catalog-url"
+            />
+            <Textarea
+              placeholder="Message (optional)"
+              rows={3}
+              value={catalogForm.message}
+              onChange={(event) =>
+                setCatalogForm((form) => ({ ...form, message: event.target.value }))
+              }
+              data-testid="input-catalog-message"
+            />
+            <p className="flex items-center gap-1 text-xs text-muted-foreground">
+              <Link2 className="h-3.5 w-3.5" />
+              The link is sent as a normal WhatsApp message.
+            </p>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setCatalogDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={sendCatalog} data-testid="button-send-catalog">
+              Send link
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={locationDialogOpen} onOpenChange={setLocationDialogOpen}>
         <DialogContent className="sm:max-w-md">
@@ -3467,7 +3796,11 @@ export default function Inbox() {
       </Dialog>
 
       {/* Manage Quick Replies (plan-gated to Inbox) */}
-      <QuickRepliesDialog open={quickRepliesOpen} onOpenChange={setQuickRepliesOpen} />
+      <QuickRepliesDialog
+        open={quickRepliesOpen}
+        onOpenChange={setQuickRepliesOpen}
+        onInsert={(content) => insertQuickReplyText(content)}
+      />
     </div>
   );
 }
