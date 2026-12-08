@@ -610,6 +610,7 @@ export interface InboxConversation {
   isGroup: boolean;
   lastMessage: string;
   lastDirection: "in" | "out";
+  lastIsPrivate: boolean;
   lastMessageAt: string | null;
   unreadCount: number;
   notes: string | null;

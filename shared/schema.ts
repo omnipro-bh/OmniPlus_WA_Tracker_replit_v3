@@ -614,6 +614,9 @@ export const chatMessages = pgTable("chat_messages", {
   // provider side (we mirror the state locally for instant UI feedback).
   starred: boolean("starred").notNull().default(false),
   pinned: boolean("pinned").notNull().default(false),
+  // Private (internal) note — rendered in the thread but never sent to the
+  // customer via WhatsApp. Notes carry no provider id and are local-only.
+  isPrivate: boolean("is_private").notNull().default(false),
   // Inbound messages start unread; opening the chat stamps this.
   readAt: timestamp("read_at"),
   createdAt: timestamp("created_at").notNull().defaultNow(),

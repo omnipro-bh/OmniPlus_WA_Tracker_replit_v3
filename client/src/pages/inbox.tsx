@@ -135,6 +135,7 @@ type Conversation = {
   isGroup: boolean;
   lastMessage: string;
   lastDirection: "in" | "out";
+  lastIsPrivate: boolean;
   lastMessageAt: string | null;
   unreadCount: number;
   notes: string | null;
@@ -216,6 +217,7 @@ type InboxMessage = {
   reaction: string | null;
   starred: boolean;
   pinned: boolean;
+  isPrivate: boolean;
   createdAt: string;
   readAt: string | null;
 };
@@ -417,6 +419,7 @@ export default function Inbox() {
   const [selectedChannelId, setSelectedChannelId] = useState<number | null>(null);
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
   const [quickRepliesOpen, setQuickRepliesOpen] = useState(false);
+  const [noteMode, setNoteMode] = useState(false);
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<ChatFilter>("all");
@@ -847,6 +850,7 @@ export default function Inbox() {
     caption?: string;
     fileName?: string;
     kind?: "location" | "poll" | "event" | "contact";
+    note?: boolean;
     location?: { latitude: number; longitude: number; name?: string; address?: string };
     poll?: { title: string; options: string[]; count?: number };
     contact?: { name: string; phone: string };
@@ -872,6 +876,7 @@ export default function Inbox() {
           mediaType: payload.mediaType,
           caption: payload.caption,
           kind: payload.kind,
+          note: payload.note,
           location: payload.location,
           poll: payload.poll,
           contact: payload.contact,
@@ -891,6 +896,38 @@ export default function Inbox() {
         payload.kind === "event" ||
         payload.kind === "contact";
       if (isRich) {
+        return { previous };
+      }
+
+      if (payload.note) {
+        const optimistic: InboxMessage = {
+          id: -Date.now(),
+          channelId: payload.channelId,
+          contactPhone: payload.phone,
+          contactName: null,
+          providerMessageId: null,
+          direction: "out",
+          content: payload.body,
+          messageType: "note",
+          mediaId: null,
+          mediaUrl: null,
+          mediaType: null,
+          mediaMimeType: null,
+          mediaFileName: null,
+          caption: null,
+          payload: null,
+          status: null,
+          reaction: null,
+          starred: false,
+          pinned: false,
+          isPrivate: true,
+          createdAt: new Date().toISOString(),
+          readAt: new Date().toISOString(),
+        };
+        queryClient.setQueryData<MessagesResponse>(messagesKey, (old) => ({
+          messages: [...(old?.messages ?? []), optimistic],
+          hasMore: old?.hasMore ?? false,
+        }));
         return { previous };
       }
 
@@ -915,6 +952,7 @@ export default function Inbox() {
         reaction: null,
         starred: false,
         pinned: false,
+        isPrivate: false,
         createdAt: new Date().toISOString(),
         readAt: new Date().toISOString(),
       };
@@ -952,6 +990,18 @@ export default function Inbox() {
   const handleSend = () => {
     if (!selectedPhone || !selectedChannelId || sendMutation.isPending) return;
     const body = draft.trim();
+
+    if (noteMode) {
+      if (!body) return;
+      setDraft("");
+      sendMutation.mutate({
+        phone: selectedPhone,
+        channelId: selectedChannelId,
+        body,
+        note: true,
+      });
+      return;
+    }
 
     if (attachment) {
       const att = attachment;
@@ -1902,7 +1952,11 @@ export default function Inbox() {
                   : "text-muted-foreground"
               )}
             >
-              {conversation.lastDirection === "out" ? "You: " : ""}
+              {conversation.lastIsPrivate
+                ? "Note: "
+                : conversation.lastDirection === "out"
+                  ? "You: "
+                  : ""}
               {conversation.lastMessage || "No messages yet"}
             </span>
             <span className="flex shrink-0 items-center gap-1">
@@ -2407,26 +2461,35 @@ export default function Inbox() {
                 <div ref={messagesContentRef} className="space-y-2">
                   {messages.map((message) => {
                     const outbound = message.direction === "out";
+                    const isPrivate = message.isPrivate === true;
                     return (
                       <div
                         key={message.id}
                         id={message.id > 0 ? `inbox-message-${message.id}` : undefined}
                         className={cn(
                           "group flex",
-                          outbound ? "justify-end" : "justify-start"
+                          isPrivate || !outbound ? "justify-start" : "justify-end"
                         )}
                         data-testid={`chat-message-${message.id}`}
                       >
                         <div
                           className={cn(
                             "relative max-w-[78%] rounded-lg px-3 py-2 text-sm shadow-sm transition-shadow",
-                            outbound
-                              ? "rounded-br-none bg-primary text-primary-foreground"
-                              : "rounded-bl-none border bg-background",
+                            isPrivate
+                              ? "rounded-bl-none border border-amber-300 bg-amber-100 text-amber-950 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-100"
+                              : outbound
+                                ? "rounded-br-none bg-primary text-primary-foreground"
+                                : "rounded-bl-none border bg-background",
                             highlightMessageId === message.id &&
                               "ring-2 ring-amber-400 ring-offset-2 ring-offset-background"
                           )}
                         >
+                          {isPrivate && (
+                            <div className="mb-0.5 flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+                              <StickyNote className="h-3 w-3" />
+                              Private Note
+                            </div>
+                          )}
                           {message.id > 0 && (
                             <div
                               className={cn(
@@ -2434,22 +2497,24 @@ export default function Inbox() {
                                 reactionPickerFor === message.id
                                   ? "opacity-100"
                                   : "opacity-0 group-hover:opacity-100",
-                                outbound ? "right-1" : "left-1"
+                                isPrivate || !outbound ? "left-1" : "right-1"
                               )}
                             >
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-6 w-6"
-                                title="Forward"
-                                aria-label="Forward message"
-                                onClick={() => {
-                                  setForwardMessage(message);
-                                  setForwardTo("");
-                                }}
-                              >
-                                <Forward className="h-3.5 w-3.5" />
-                              </Button>
+                              {!isPrivate && (
+                                <>
+                                  <Button
+                                    variant="ghost"
+                                    size="icon"
+                                    className="h-6 w-6"
+                                    title="Forward"
+                                    aria-label="Forward message"
+                                    onClick={() => {
+                                      setForwardMessage(message);
+                                      setForwardTo("");
+                                    }}
+                                  >
+                                    <Forward className="h-3.5 w-3.5" />
+                                  </Button>
                               <Popover
                                 open={reactionPickerFor === message.id}
                                 onOpenChange={(open) =>
@@ -2531,6 +2596,8 @@ export default function Inbox() {
                                   )}
                                 />
                               </Button>
+                                </>
+                              )}
                               <Button
                                 variant="ghost"
                                 size="icon"
@@ -2540,7 +2607,9 @@ export default function Inbox() {
                                 onClick={() => {
                                   if (
                                     confirm(
-                                      "Delete this message for everyone? This cannot be undone."
+                                      isPrivate
+                                        ? "Delete this private note?"
+                                        : "Delete this message for everyone? This cannot be undone."
                                     )
                                   ) {
                                     runMessageAction(message, "delete");
@@ -2807,6 +2876,43 @@ export default function Inbox() {
                   </Button>
                 </div>
               )}
+              <div className="mb-2 flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNoteMode(false);
+                    setAttachment(null);
+                  }}
+                  className={cn(
+                    "flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                    !noteMode
+                      ? "bg-primary text-primary-foreground"
+                      : "text-muted-foreground hover:bg-accent"
+                  )}
+                  data-testid="composer-tab-reply"
+                >
+                  <MessageSquare className="h-3.5 w-3.5" />
+                  Reply
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNoteMode(true);
+                    setAttachment(null);
+                    setAttachMenuOpen(false);
+                  }}
+                  className={cn(
+                    "flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                    noteMode
+                      ? "bg-amber-500 text-amber-950"
+                      : "text-muted-foreground hover:bg-accent"
+                  )}
+                  data-testid="composer-tab-note"
+                >
+                  <StickyNote className="h-3.5 w-3.5" />
+                  Note
+                </button>
+              </div>
               <form
                 className="flex items-end gap-2"
                 onSubmit={(event) => {
@@ -2835,18 +2941,20 @@ export default function Inbox() {
                     />
                   </PopoverContent>
                 </Popover>
-                <Popover open={attachMenuOpen} onOpenChange={setAttachMenuOpen}>
-                  <PopoverTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon"
-                      type="button"
-                      aria-label="Add attachment or more"
-                      data-testid="button-inbox-attach"
-                    >
-                      <Plus className="h-5 w-5" />
-                    </Button>
-                  </PopoverTrigger>
+                {!noteMode && (
+                  <>
+                    <Popover open={attachMenuOpen} onOpenChange={setAttachMenuOpen}>
+                      <PopoverTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          type="button"
+                          aria-label="Add attachment or more"
+                          data-testid="button-inbox-attach"
+                        >
+                          <Plus className="h-5 w-5" />
+                        </Button>
+                      </PopoverTrigger>
                   <PopoverContent align="start" side="top" className="w-72 p-1.5">
                     <div className="grid grid-cols-2 gap-0.5">
                       <AttachMenuItem
@@ -2973,6 +3081,8 @@ export default function Inbox() {
                 >
                   <FileText className="h-5 w-5" />
                 </Button>
+                  </>
+                )}
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -3127,7 +3237,11 @@ export default function Inbox() {
                       }
                     }}
                     placeholder={
-                      attachment ? "Add a caption…" : "Type a message…  (type / for quick replies)"
+                      noteMode
+                        ? "Add an internal note…"
+                        : attachment
+                          ? "Add a caption…"
+                          : "Type a message…  (type / for quick replies)"
                     }
                     rows={1}
                     className="max-h-32 min-h-[40px] w-full resize-none"
@@ -3138,11 +3252,16 @@ export default function Inbox() {
                   type="submit"
                   size="icon"
                   disabled={(!draft.trim() && !attachment) || sendMutation.isPending}
-                  aria-label="Send message"
+                  aria-label={noteMode ? "Save note" : "Send message"}
+                  className={cn(
+                    noteMode && "bg-amber-500 text-amber-950 hover:bg-amber-400"
+                  )}
                   data-testid="button-inbox-send"
                 >
                   {sendMutation.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : noteMode ? (
+                    <StickyNote className="h-4 w-4" />
                   ) : (
                     <Send className="h-4 w-4" />
                   )}

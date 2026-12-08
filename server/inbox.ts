@@ -355,6 +355,10 @@ export async function processWhapiInboxPayload(
     });
     if (!row) continue;
 
+    // Private notes are local-only and never leave via WhatsApp; a stray
+    // `direction = 'note'`/private row must never be re-ingested or echoed.
+    if (row.isPrivate) continue;
+
     if (!row.contactName) {
       row.contactName = message.chat_name?.trim() || null;
     }
@@ -541,6 +545,7 @@ async function loadDbConversations(
         m.contact_name,
         m.content,
         m.direction,
+        m.is_private,
         m.created_at
       FROM chat_messages m
       WHERE m.user_id = ${userId} ${messageFilter}
@@ -571,6 +576,7 @@ async function loadDbConversations(
       COALESCE(ct.contact_name, l.contact_name) AS "contactName",
       COALESCE(l.content, '') AS "lastMessage",
       COALESCE(l.direction, 'in') AS "lastDirection",
+      COALESCE(l.is_private, false) AS "lastIsPrivate",
       COALESCE(l.created_at, ct.last_message_at) AS "lastMessageAt",
       COALESCE(un.unread_count, 0) AS "unreadCount",
       ct.notes AS "notes",
@@ -636,6 +642,7 @@ async function loadDbConversations(
     isGroup: Boolean(row.isGroup),
     lastMessage: String(row.lastMessage ?? ""),
     lastDirection: row.lastDirection === "out" ? "out" : "in",
+    lastIsPrivate: Boolean(row.lastIsPrivate),
     lastMessageAt: toIsoTimestamp(row.lastMessageAt),
     unreadCount: Number(row.unreadCount ?? 0),
     notes: (row.notes as string | null) ?? null,
@@ -1278,6 +1285,7 @@ export function registerInboxRoutes(app: Express) {
 
         const body = String(req.body?.body ?? "").trim();
         const kind = String(req.body?.kind ?? "").toLowerCase();
+        const isNote = req.body?.note === true || kind === "note";
         const mediaType = String(req.body?.mediaType ?? "").toLowerCase(); // image | document | video | audio | sticker
         const mediaData = String(req.body?.media ?? "").trim();
         const caption = String(req.body?.caption ?? "").trim();
@@ -1293,7 +1301,11 @@ export function registerInboxRoutes(app: Express) {
         const isContact = kind === "contact";
         const isRich = isLocation || isPoll || isEvent || isContact;
 
-        if (!isMedia && !isRich && !body) {
+        if (isNote) {
+          if (!body) {
+            return res.status(400).json({ error: "Note text is required" });
+          }
+        } else if (!isMedia && !isRich && !body) {
           return res.status(400).json({ error: "Message body is required" });
         }
         if (isMedia && !mediaData) {
@@ -1403,6 +1415,45 @@ export function registerInboxRoutes(app: Express) {
         const channel = await storage.getChannel(channelId);
         if (!channel || channel.userId !== userId) {
           return res.status(404).json({ error: "Channel not found" });
+        }
+
+        // Private note: stored locally, never sent to WhatsApp, and allowed even
+        // when the channel is not connected (no send path is involved).
+        if (isNote) {
+          const [knownContact] = await db
+            .select({ contactName: chatMessages.contactName })
+            .from(chatMessages)
+            .where(
+              and(
+                eq(chatMessages.channelId, channel.id),
+                eq(chatMessages.contactPhone, phone),
+                sql`${chatMessages.contactName} IS NOT NULL`
+              )
+            )
+            .orderBy(desc(chatMessages.createdAt))
+            .limit(1);
+
+          const now = new Date();
+          const [saved] = await db
+            .insert(chatMessages)
+            .values({
+              userId,
+              channelId: channel.id,
+              provider: "whapi",
+              providerMessageId: null,
+              contactPhone: phone,
+              contactName: knownContact?.contactName ?? null,
+              direction: "out",
+              content: body,
+              messageType: "note",
+              isPrivate: true,
+              status: null,
+              readAt: now,
+            })
+            .returning();
+
+          await touchChatContact(channel, phone, { lastMessageAt: now });
+          return res.json({ success: true, message: saved });
         }
 
         const user = await storage.getUser(userId);
