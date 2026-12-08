@@ -17,6 +17,7 @@ import {
   Image as ImageIcon,
   Italic,
   Link2,
+  LayoutTemplate,
   ListChecks,
   Loader2,
   MapPin,
@@ -3068,19 +3069,18 @@ export default function Inbox() {
                         />
                       </>
                     )}
+                    <div className="my-1 h-px bg-border" />
+                    <AttachMenuItem
+                      icon={LayoutTemplate}
+                      label="Templates"
+                      testId="menu-inbox-attach-templates"
+                      onClick={() => {
+                        setAttachMenuOpen(false);
+                        setTemplatesOpen(true);
+                      }}
+                    />
                   </PopoverContent>
                 </Popover>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  type="button"
-                  onClick={() => setTemplatesOpen(true)}
-                  aria-label="Send a template"
-                  title="Templates"
-                  data-testid="button-inbox-template"
-                >
-                  <FileText className="h-5 w-5" />
-                </Button>
                   </>
                 )}
                 <input
