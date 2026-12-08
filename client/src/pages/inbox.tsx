@@ -896,7 +896,9 @@ export default function Inbox() {
       if (context?.previous) {
         queryClient.setQueryData(messagesKey, context.previous);
       }
-      setDraft(payload.body);
+      // Rich sends (location/poll/event) originate from a dialog, so keep any
+      // text the agent had already typed in the composer.
+      if (!payload.kind) setDraft(payload.body);
       toast({
         title: "Message not sent",
         description: error?.error || error?.message || "Please try again.",
