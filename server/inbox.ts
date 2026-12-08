@@ -86,6 +86,10 @@ const INBOX_MEDIA_EXTENSIONS: Record<string, string> = {
   "image/png": "png",
   "image/gif": "gif",
   "image/webp": "webp",
+  "video/mp4": "mp4",
+  "video/quicktime": "mov",
+  "video/webm": "webm",
+  "video/3gpp": "3gp",
   "application/pdf": "pdf",
   "application/msword": "doc",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
@@ -1263,12 +1267,17 @@ export function registerInboxRoutes(app: Express) {
         }
 
         const body = String(req.body?.body ?? "").trim();
-        const mediaType = String(req.body?.mediaType ?? "").toLowerCase(); // image | document
+        const kind = String(req.body?.kind ?? "").toLowerCase();
+        const mediaType = String(req.body?.mediaType ?? "").toLowerCase(); // image | document | video
         const mediaData = String(req.body?.media ?? "").trim();
         const caption = String(req.body?.caption ?? "").trim();
-        const isMedia = mediaType === "image" || mediaType === "document";
+        const isMedia = mediaType === "image" || mediaType === "document" || mediaType === "video";
+        const isLocation = kind === "location";
+        const isPoll = kind === "poll";
+        const isEvent = kind === "event";
+        const isRich = isLocation || isPoll || isEvent;
 
-        if (!isMedia && !body) {
+        if (!isMedia && !isRich && !body) {
           return res.status(400).json({ error: "Message body is required" });
         }
         if (isMedia && !mediaData) {
@@ -1279,6 +1288,84 @@ export function registerInboxRoutes(app: Express) {
             .status(400)
             .json({ error: `Message is too long (max ${MAX_MESSAGE_LENGTH} characters)` });
         }
+
+        // Location: both coordinates are required and must be on Earth.
+        const locationLat = Number(req.body?.location?.latitude);
+        const locationLng = Number(req.body?.location?.longitude);
+        if (
+          isLocation &&
+          (!Number.isFinite(locationLat) ||
+            locationLat < -90 ||
+            locationLat > 90 ||
+            !Number.isFinite(locationLng) ||
+            locationLng < -180 ||
+            locationLng > 180)
+        ) {
+          return res.status(400).json({ error: "Valid latitude and longitude are required" });
+        }
+        const locationName = String(req.body?.location?.name ?? "").trim();
+        const locationAddress = String(req.body?.location?.address ?? "").trim();
+
+        // Poll: a question and at least two answer options.
+        const pollQuestion = String(req.body?.poll?.title ?? req.body?.poll?.question ?? "").trim();
+        const pollOptions: string[] = Array.isArray(req.body?.poll?.options)
+          ? req.body.poll.options
+              .map((option: unknown) =>
+                typeof option === "string"
+                  ? option.trim()
+                  : String((option as any)?.name ?? "").trim()
+              )
+              .filter((option: string) => option.length > 0)
+          : [];
+        if (isPoll) {
+          if (!pollQuestion) {
+            return res.status(400).json({ error: "Poll question is required" });
+          }
+          if (pollOptions.length < 2) {
+            return res.status(400).json({ error: "A poll needs at least two options" });
+          }
+          if (pollOptions.length > 12) {
+            return res.status(400).json({ error: "A poll can have at most 12 options" });
+          }
+          if (pollQuestion.length > MAX_MESSAGE_LENGTH) {
+            return res
+              .status(400)
+              .json({ error: `Poll question is too long (max ${MAX_MESSAGE_LENGTH} characters)` });
+          }
+        }
+        const pollCount = Math.min(
+          Math.max(parseInt(String(req.body?.poll?.count ?? "1"), 10) || 1, 1),
+          pollOptions.length
+        );
+
+        // Event: a title and a start time (epoch seconds).
+        const eventTitle = String(req.body?.event?.title ?? "").trim();
+        const eventDescription = String(req.body?.event?.description ?? "").trim();
+        const eventStartTime = Number(req.body?.event?.startTime);
+        const rawEventEndTime = Number(req.body?.event?.endTime);
+        const eventEndTime = Number.isFinite(rawEventEndTime) && rawEventEndTime > 0
+          ? rawEventEndTime
+          : undefined;
+        if (isEvent) {
+          if (!eventTitle) {
+            return res.status(400).json({ error: "Event title is required" });
+          }
+          if (!Number.isFinite(eventStartTime) || eventStartTime <= 0) {
+            return res.status(400).json({ error: "Event start time is required" });
+          }
+          if (eventEndTime !== undefined && eventEndTime < eventStartTime) {
+            return res.status(400).json({ error: "Event end time must be after the start time" });
+          }
+          if (eventTitle.length > MAX_MESSAGE_LENGTH) {
+            return res
+              .status(400)
+              .json({ error: `Event title is too long (max ${MAX_MESSAGE_LENGTH} characters)` });
+          }
+        }
+        const eventLat = Number(req.body?.event?.degreesLatitude);
+        const eventLng = Number(req.body?.event?.degreesLongitude);
+        const eventLocationName = String(req.body?.event?.locationName ?? "").trim();
+        const eventLocationAddress = String(req.body?.event?.locationAddress ?? "").trim();
 
         const channel = await storage.getChannel(channelId);
         if (!channel || channel.userId !== userId) {
@@ -1321,7 +1408,12 @@ export function registerInboxRoutes(app: Express) {
             kind: "media",
             media: mediaData,
             caption: caption || undefined,
-            mediaType: mediaType === "image" ? "Image" : "Document",
+            mediaType:
+              mediaType === "image"
+                ? "Image"
+                : mediaType === "video"
+                  ? "Video"
+                  : "Document",
           });
           row = {
             userId,
@@ -1338,6 +1430,97 @@ export function registerInboxRoutes(app: Express) {
             mediaMimeType: savedMedia.mimeType,
             mediaFileName: savedMedia.fileName,
             caption: caption || null,
+            status: "sent",
+            readAt: now,
+          };
+        } else if (isLocation) {
+          result = await messaging.sendMessage(channel, phone, {
+            kind: "location",
+            latitude: locationLat,
+            longitude: locationLng,
+            name: locationName || undefined,
+            address: locationAddress || undefined,
+          });
+          row = {
+            userId,
+            channelId: channel.id,
+            provider: "whapi",
+            providerMessageId: providerMessageIdOf(result),
+            contactPhone: phone,
+            contactName: knownContact?.contactName ?? null,
+            direction: "out",
+            content: locationName || locationAddress || "Location",
+            messageType: "location",
+            payload: {
+              location: {
+                latitude: locationLat,
+                longitude: locationLng,
+                name: locationName || null,
+                address: locationAddress || null,
+              },
+            },
+            status: "sent",
+            readAt: now,
+          };
+        } else if (isPoll) {
+          result = await messaging.sendMessage(channel, phone, {
+            kind: "poll",
+            title: pollQuestion,
+            options: pollOptions,
+            count: pollCount,
+          });
+          row = {
+            userId,
+            channelId: channel.id,
+            provider: "whapi",
+            providerMessageId: providerMessageIdOf(result),
+            contactPhone: phone,
+            contactName: knownContact?.contactName ?? null,
+            direction: "out",
+            content: pollQuestion,
+            messageType: "poll",
+            payload: {
+              poll: {
+                question: pollQuestion,
+                options: pollOptions,
+                count: pollCount,
+              },
+            },
+            status: "sent",
+            readAt: now,
+          };
+        } else if (isEvent) {
+          result = await messaging.sendMessage(channel, phone, {
+            kind: "event",
+            title: eventTitle,
+            description: eventDescription || undefined,
+            startTime: eventStartTime,
+            endTime: eventEndTime,
+            degreesLatitude: Number.isFinite(eventLat) ? eventLat : undefined,
+            degreesLongitude: Number.isFinite(eventLng) ? eventLng : undefined,
+            locationName: eventLocationName || undefined,
+            locationAddress: eventLocationAddress || undefined,
+          });
+          row = {
+            userId,
+            channelId: channel.id,
+            provider: "whapi",
+            providerMessageId: providerMessageIdOf(result),
+            contactPhone: phone,
+            contactName: knownContact?.contactName ?? null,
+            direction: "out",
+            content: eventTitle,
+            messageType: "event",
+            payload: {
+              event: {
+                title: eventTitle,
+                description: eventDescription || null,
+                startTime: eventStartTime,
+                endTime: eventEndTime ?? null,
+                locationName: eventLocationName || null,
+                locationAddress: eventLocationAddress || null,
+              },
+            },
             status: "sent",
             readAt: now,
           };

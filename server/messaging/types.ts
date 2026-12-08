@@ -68,6 +68,25 @@ export interface LocationMessage {
   address?: string;
 }
 
+export interface PollMessage {
+  kind: "poll";
+  title: string;
+  options: string[];
+  count?: number;
+}
+
+export interface EventMessage {
+  kind: "event";
+  title: string;
+  description?: string;
+  startTime: number;
+  endTime?: number;
+  degreesLatitude?: number;
+  degreesLongitude?: number;
+  locationName?: string;
+  locationAddress?: string;
+}
+
 export interface CarouselMessage {
   kind: "carousel";
   body: { text: string };
@@ -91,6 +110,8 @@ export type OutboundMessage =
   | InteractiveMessage
   | MediaMessage
   | LocationMessage
+  | PollMessage
+  | EventMessage
   | CarouselMessage
   | NodeMessage;
 

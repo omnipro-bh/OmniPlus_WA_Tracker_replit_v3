@@ -1092,6 +1092,93 @@ export async function sendLocationMessage(channelToken: string, payload: {
   return await response.json();
 }
 
+// Send a poll message (POST /messages/poll).
+export async function sendPollMessage(channelToken: string, payload: {
+  to: string;
+  title: string;
+  options: string[];
+  count?: number;
+}) {
+  const authToken = channelToken.startsWith("Bearer ") ? channelToken : `Bearer ${channelToken}`;
+
+  const response = await fetch("https://gate.whapi.cloud/messages/poll", {
+    method: "POST",
+    headers: {
+      "Authorization": authToken,
+      "Accept": "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    let errorData: any = {};
+    try {
+      errorData = JSON.parse(errorText);
+    } catch {
+      errorData = { rawError: errorText };
+    }
+
+    console.error(`[WHAPI] sendPollMessage failed:`, {
+      status: response.status,
+      errorText: errorText.substring(0, 500),
+      errorData,
+    });
+
+    const errorMessage = errorData?.error || errorData?.message || errorData?.rawError || `WHAPI poll send failed (status ${response.status})`;
+    throw new Error(errorMessage || "Unknown WHAPI poll error");
+  }
+
+  return await response.json();
+}
+
+// Send a calendar event invitation (POST /messages/event).
+export async function sendEventMessage(channelToken: string, payload: {
+  to: string;
+  title: string;
+  description?: string;
+  startTime: number;
+  endTime?: number;
+  degreesLatitude?: number;
+  degreesLongitude?: number;
+  locationName?: string;
+  locationAddress?: string;
+}) {
+  const authToken = channelToken.startsWith("Bearer ") ? channelToken : `Bearer ${channelToken}`;
+
+  const response = await fetch("https://gate.whapi.cloud/messages/event", {
+    method: "POST",
+    headers: {
+      "Authorization": authToken,
+      "Accept": "application/json",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(payload),
+  });
+
+  if (!response.ok) {
+    const errorText = await response.text().catch(() => "");
+    let errorData: any = {};
+    try {
+      errorData = JSON.parse(errorText);
+    } catch {
+      errorData = { rawError: errorText };
+    }
+
+    console.error(`[WHAPI] sendEventMessage failed:`, {
+      status: response.status,
+      errorText: errorText.substring(0, 500),
+      errorData,
+    });
+
+    const errorMessage = errorData?.error || errorData?.message || errorData?.rawError || `WHAPI event send failed (status ${response.status})`;
+    throw new Error(errorMessage || "Unknown WHAPI event error");
+  }
+
+  return await response.json();
+}
+
 // Build and send interactive message based on workflow node type
 export async function buildAndSendNodeMessage(channel: any, phone: string, nodeType: string, config: any) {
   const channelToken = channel.whapiChannelToken;

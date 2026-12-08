@@ -4,6 +4,8 @@ import {
   sendInteractiveMessage,
   sendMediaMessage,
   sendLocationMessage,
+  sendPollMessage,
+  sendEventMessage,
   sendCarouselMessage,
   buildAndSendNodeMessage,
 } from "../whapi";
@@ -49,6 +51,27 @@ export const whapiProvider: MessagingProvider = {
           longitude: message.longitude,
           name: message.name,
           address: message.address,
+        });
+
+      case "poll":
+        return await sendPollMessage(token, {
+          to,
+          title: message.title,
+          options: message.options,
+          count: message.count,
+        });
+
+      case "event":
+        return await sendEventMessage(token, {
+          to,
+          title: message.title,
+          description: message.description,
+          startTime: message.startTime,
+          endTime: message.endTime,
+          degreesLatitude: message.degreesLatitude,
+          degreesLongitude: message.degreesLongitude,
+          locationName: message.locationName,
+          locationAddress: message.locationAddress,
         });
 
       case "carousel":

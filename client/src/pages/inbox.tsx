@@ -3,21 +3,27 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { format, isToday, isYesterday } from "date-fns";
 import {
   BellOff,
+  Bold,
+  CalendarDays,
   Check,
   CheckCircle2,
   ChevronDown,
+  Code,
   Download,
-  FileImage,
   FileText,
   Forward,
   History,
+  Image as ImageIcon,
+  Italic,
+  ListChecks,
   Loader2,
+  MapPin,
   MessageSquare,
   MessageSquareText,
-  Paperclip,
   Phone,
   Pin,
   Plus,
+  Quote,
   RefreshCw,
   RotateCcw,
   Search,
@@ -26,9 +32,11 @@ import {
   Smile,
   Star,
   StickyNote,
+  Strikethrough,
   Tag,
   Trash2,
   Users,
+  Video,
   X,
 } from "lucide-react";
 import { Link } from "wouter";
@@ -45,6 +53,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -155,6 +169,25 @@ type InboxPayload = {
     id: string;
     type: string;
     text: string;
+  } | null;
+  location?: {
+    latitude: number;
+    longitude: number;
+    name?: string | null;
+    address?: string | null;
+  } | null;
+  poll?: {
+    question: string;
+    options: string[];
+    count?: number | null;
+  } | null;
+  event?: {
+    title: string;
+    description?: string | null;
+    startTime: number;
+    endTime?: number | null;
+    locationName?: string | null;
+    locationAddress?: string | null;
   } | null;
 };
 
@@ -373,12 +406,32 @@ export default function Inbox() {
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [attachment, setAttachment] = useState<{
     dataUrl: string;
-    mediaType: "image" | "document";
+    mediaType: "image" | "document" | "video";
     fileName: string;
   } | null>(null);
+  const [locationDialogOpen, setLocationDialogOpen] = useState(false);
+  const [locationForm, setLocationForm] = useState({
+    latitude: "",
+    longitude: "",
+    name: "",
+    address: "",
+  });
+  const [pollDialogOpen, setPollDialogOpen] = useState(false);
+  const [pollForm, setPollForm] = useState<{ question: string; options: string[] }>({
+    question: "",
+    options: ["", ""],
+  });
+  const [eventDialogOpen, setEventDialogOpen] = useState(false);
+  const [eventForm, setEventForm] = useState({
+    title: "",
+    description: "",
+    startTime: "",
+    endTime: "",
+    locationName: "",
+    locationAddress: "",
+  });
   const [contactNotes, setContactNotes] = useState("");
   const [contactTags, setContactTags] = useState<string[]>([]);
-  const [tagInput, setTagInput] = useState("");
   const [syncProgress, setSyncProgress] = useState<{
     done: number;
     total: number;
@@ -386,6 +439,7 @@ export default function Inbox() {
   } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [fileAccept, setFileAccept] = useState("image/*");
   const messagesContentRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   // True while the user is (or should stay) at the newest message. Cleared when
@@ -583,7 +637,6 @@ export default function Inbox() {
   useEffect(() => {
     setContactNotes(selectedConversation?.notes ?? "");
     setContactTags(selectedConversation?.tags ?? []);
-    setTagInput("");
     setAttachment(null);
     setEmojiPickerOpen(false);
     setHighlightMessageId(null);
@@ -751,9 +804,20 @@ export default function Inbox() {
     channelId: number;
     body: string;
     media?: string;
-    mediaType?: "image" | "document";
+    mediaType?: "image" | "document" | "video";
     caption?: string;
     fileName?: string;
+    kind?: "location" | "poll" | "event";
+    location?: { latitude: number; longitude: number; name?: string; address?: string };
+    poll?: { title: string; options: string[]; count?: number };
+    event?: {
+      title: string;
+      description?: string;
+      startTime: number;
+      endTime?: number;
+      locationName?: string;
+      locationAddress?: string;
+    };
   };
 
   const sendMutation = useMutation({
@@ -767,6 +831,10 @@ export default function Inbox() {
           media: payload.media,
           mediaType: payload.mediaType,
           caption: payload.caption,
+          kind: payload.kind,
+          location: payload.location,
+          poll: payload.poll,
+          event: payload.event,
         }
       );
       const data = (await res.json()) as { success: boolean; message: InboxMessage };
@@ -776,7 +844,15 @@ export default function Inbox() {
       await queryClient.cancelQueries({ queryKey: messagesKey });
       const previous = queryClient.getQueryData<MessagesResponse>(messagesKey);
 
-      const isMedia = payload.mediaType === "image" || payload.mediaType === "document";
+      const isRich = payload.kind === "location" || payload.kind === "poll" || payload.kind === "event";
+      if (isRich) {
+        return { previous };
+      }
+
+      const isMedia =
+        payload.mediaType === "image" ||
+        payload.mediaType === "document" ||
+        payload.mediaType === "video";
       const optimistic: InboxMessage = {
         id: -Date.now(),
         channelId: payload.channelId,
@@ -1391,32 +1467,177 @@ export default function Inbox() {
     },
   });
 
-  const addTag = () => {
-    const tag = tagInput.trim();
-    if (!tag) return;
-    setTagInput("");
-    if (contactTags.includes(tag)) return;
-    const tags = [...contactTags, tag];
-    setContactTags(tags);
-    saveContact(contactNotes, tags);
-  };
-
-  const removeTag = (tag: string) => {
-    const tags = contactTags.filter((t) => t !== tag);
-    setContactTags(tags);
-    saveContact(contactNotes, tags);
+  const pickFile = (accept: string) => {
+    setFileAccept(accept);
+    if (fileInputRef.current) {
+      fileInputRef.current.accept = accept;
+      fileInputRef.current.click();
+    }
   };
 
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
-    const mediaType = file.type.startsWith("image/") ? "image" : "document";
+    const mediaType = file.type.startsWith("image/")
+      ? "image"
+      : file.type.startsWith("video/")
+        ? "video"
+        : "document";
     const reader = new FileReader();
     reader.onload = () => {
       setAttachment({ dataUrl: String(reader.result), mediaType, fileName: file.name });
     };
     reader.readAsDataURL(file);
     event.target.value = "";
+  };
+
+  // Wrap the current selection (or place a marker if nothing is selected).
+  const applyFormatting = (prefix: string, suffix: string = prefix) => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const start = textarea.selectionStart ?? draft.length;
+    const end = textarea.selectionEnd ?? start;
+    const selected = draft.slice(start, end);
+    const next = draft.slice(0, start) + prefix + selected + suffix + draft.slice(end);
+    setDraft(next);
+    requestAnimationFrame(() => {
+      textarea.focus();
+      const caretStart = start + prefix.length;
+      const caretEnd = caretStart + selected.length;
+      textarea.setSelectionRange(caretStart, caretEnd);
+    });
+  };
+
+  // Quote block: prefix every selected line with "> ".
+  const applyQuote = () => {
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const start = textarea.selectionStart ?? draft.length;
+    const end = textarea.selectionEnd ?? start;
+    const selected = draft.slice(start, end);
+    const quoted = selected
+      ? selected
+          .split("\n")
+          .map((line) => (line ? `> ${line}` : ">"))
+          .join("\n")
+      : "> ";
+    setDraft(draft.slice(0, start) + quoted + draft.slice(end));
+    requestAnimationFrame(() => {
+      textarea.focus();
+      textarea.setSelectionRange(start + quoted.length, start + quoted.length);
+    });
+  };
+
+  const sendLocation = () => {
+    if (!selectedPhone || !selectedChannelId) return;
+    const latitude = Number(locationForm.latitude);
+    const longitude = Number(locationForm.longitude);
+    if (
+      !Number.isFinite(latitude) ||
+      latitude < -90 ||
+      latitude > 90 ||
+      !Number.isFinite(longitude) ||
+      longitude < -180 ||
+      longitude > 180
+    ) {
+      toast({
+        title: "Invalid location",
+        description: "Enter a latitude between -90 and 90 and a longitude between -180 and 180.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setLocationDialogOpen(false);
+    sendMutation.mutate({
+      phone: selectedPhone,
+      channelId: selectedChannelId,
+      body: "",
+      kind: "location",
+      location: {
+        latitude,
+        longitude,
+        name: locationForm.name.trim() || undefined,
+        address: locationForm.address.trim() || undefined,
+      },
+    });
+    setLocationForm({ latitude: "", longitude: "", name: "", address: "" });
+  };
+
+  const sendPoll = () => {
+    if (!selectedPhone || !selectedChannelId) return;
+    const question = pollForm.question.trim();
+    const options = pollForm.options.map((option) => option.trim()).filter(Boolean);
+    if (!question) {
+      toast({ title: "Poll question required", variant: "destructive" });
+      return;
+    }
+    if (options.length < 2) {
+      toast({
+        title: "Add at least two options",
+        description: "A poll needs two or more answer choices.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setPollDialogOpen(false);
+    sendMutation.mutate({
+      phone: selectedPhone,
+      channelId: selectedChannelId,
+      body: "",
+      kind: "poll",
+      poll: { title: question, options, count: 1 },
+    });
+    setPollForm({ question: "", options: ["", ""] });
+  };
+
+  const sendEvent = () => {
+    if (!selectedPhone || !selectedChannelId) return;
+    const title = eventForm.title.trim();
+    const start = eventForm.startTime ? new Date(eventForm.startTime) : null;
+    const end = eventForm.endTime ? new Date(eventForm.endTime) : null;
+    if (!title) {
+      toast({ title: "Event title required", variant: "destructive" });
+      return;
+    }
+    if (!start || Number.isNaN(start.getTime())) {
+      toast({ title: "Event start time required", variant: "destructive" });
+      return;
+    }
+    if (end && Number.isNaN(end.getTime())) {
+      toast({ title: "Invalid end time", variant: "destructive" });
+      return;
+    }
+    if (end && end.getTime() < start.getTime()) {
+      toast({
+        title: "Invalid event time",
+        description: "The end time must be after the start time.",
+        variant: "destructive",
+      });
+      return;
+    }
+    setEventDialogOpen(false);
+    sendMutation.mutate({
+      phone: selectedPhone,
+      channelId: selectedChannelId,
+      body: "",
+      kind: "event",
+      event: {
+        title,
+        description: eventForm.description.trim() || undefined,
+        startTime: Math.floor(start.getTime() / 1000),
+        endTime: end ? Math.floor(end.getTime() / 1000) : undefined,
+        locationName: eventForm.locationName.trim() || undefined,
+        locationAddress: eventForm.locationAddress.trim() || undefined,
+      },
+    });
+    setEventForm({
+      title: "",
+      description: "",
+      startTime: "",
+      endTime: "",
+      locationName: "",
+      locationAddress: "",
+    });
   };
 
   const applyQuickReply = (reply: QuickReply) => {
@@ -2176,6 +2397,86 @@ export default function Inbox() {
                             </div>
                           )}
                           <MediaAttachment message={message} onMediaLoad={handleMediaLoad} />
+                          {message.payload?.location && (
+                            <a
+                              href={`https://maps.google.com/?q=${message.payload.location.latitude},${message.payload.location.longitude}`}
+                              target="_blank"
+                              rel="noreferrer"
+                              className={cn(
+                                "mb-1 flex items-start gap-2 rounded-md border px-2 py-1.5 text-xs underline underline-offset-2",
+                                outbound
+                                  ? "border-primary-foreground/40 text-primary-foreground"
+                                  : "border-border"
+                              )}
+                              data-testid={`message-location-${message.id}`}
+                            >
+                              <MapPin className="mt-0.5 h-4 w-4 shrink-0" />
+                              <span className="min-w-0">
+                                <span className="block font-medium">
+                                  {message.payload.location.name || "Shared location"}
+                                </span>
+                                {message.payload.location.address && (
+                                  <span className="block opacity-80">
+                                    {message.payload.location.address}
+                                  </span>
+                                )}
+                                <span className="block opacity-70">
+                                  {message.payload.location.latitude}, {message.payload.location.longitude}
+                                </span>
+                              </span>
+                            </a>
+                          )}
+                          {message.payload?.poll && (
+                            <div
+                              className={cn(
+                                "mb-1 space-y-1 rounded-md border p-2",
+                                outbound ? "border-primary-foreground/40" : "border-border"
+                              )}
+                              data-testid={`message-poll-${message.id}`}
+                            >
+                              <p className="flex items-center gap-1 text-xs font-semibold">
+                                <ListChecks className="h-3.5 w-3.5" />
+                                Poll
+                              </p>
+                              <ul className="space-y-0.5">
+                                {message.payload.poll.options.map((option, index) => (
+                                  <li key={index} className="text-xs">
+                                    {index + 1}. {option}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {message.payload?.event && (
+                            <div
+                              className={cn(
+                                "mb-1 space-y-0.5 rounded-md border p-2",
+                                outbound ? "border-primary-foreground/40" : "border-border"
+                              )}
+                              data-testid={`message-event-${message.id}`}
+                            >
+                              <p className="flex items-center gap-1 text-xs font-semibold">
+                                <CalendarDays className="h-3.5 w-3.5" />
+                                {message.payload.event.title}
+                              </p>
+                              <p className="text-xs">
+                                {format(new Date(message.payload.event.startTime * 1000), "PPp")}
+                                {message.payload.event.endTime
+                                  ? ` – ${format(new Date(message.payload.event.endTime * 1000), "PPp")}`
+                                  : ""}
+                              </p>
+                              {message.payload.event.locationName && (
+                                <p className="text-xs opacity-80">
+                                  {message.payload.event.locationName}
+                                </p>
+                              )}
+                              {message.payload.event.description && (
+                                <p className="whitespace-pre-wrap break-words text-xs">
+                                  {message.payload.event.description}
+                                </p>
+                              )}
+                            </div>
+                          )}
                           {message.payload?.quoted && (
                             <div
                               className={cn(
@@ -2299,6 +2600,73 @@ export default function Inbox() {
             </div>
 
             <div className="border-t p-3">
+              <div className="mb-2 flex items-center gap-0.5">
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  type="button"
+                  className="h-7 w-7"
+                  title="Bold"
+                  aria-label="Bold"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => applyFormatting("*", "*")}
+                  data-testid="button-format-bold"
+                >
+                  <Bold className="h-4 w-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  type="button"
+                  className="h-7 w-7"
+                  title="Italic"
+                  aria-label="Italic"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => applyFormatting("_", "_")}
+                  data-testid="button-format-italic"
+                >
+                  <Italic className="h-4 w-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  type="button"
+                  className="h-7 w-7"
+                  title="Strikethrough"
+                  aria-label="Strikethrough"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => applyFormatting("~", "~")}
+                  data-testid="button-format-strikethrough"
+                >
+                  <Strikethrough className="h-4 w-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  type="button"
+                  className="h-7 w-7"
+                  title="Code"
+                  aria-label="Code"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => applyFormatting("```", "```")}
+                  data-testid="button-format-code"
+                >
+                  <Code className="h-4 w-4" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  type="button"
+                  className="h-7 w-7"
+                  title="Quote"
+                  aria-label="Quote"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={applyQuote}
+                  data-testid="button-format-quote"
+                >
+                  <Quote className="h-4 w-4" />
+                </Button>
+              </div>
               {attachment && (
                 <div className="mb-2 flex items-center gap-2 rounded-md border p-2">
                   {attachment.mediaType === "image" ? (
@@ -2306,6 +2674,12 @@ export default function Inbox() {
                       src={attachment.dataUrl}
                       alt="attachment"
                       className="h-14 w-14 rounded object-cover"
+                    />
+                  ) : attachment.mediaType === "video" ? (
+                    <video
+                      src={attachment.dataUrl}
+                      className="h-14 w-14 rounded object-cover"
+                      muted
                     />
                   ) : (
                     <FileText className="h-8 w-8 shrink-0 text-muted-foreground" />
@@ -2350,16 +2724,65 @@ export default function Inbox() {
                     />
                   </PopoverContent>
                 </Popover>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  aria-label="Attach image or document"
-                  data-testid="button-inbox-attach"
-                >
-                  <Paperclip className="h-5 w-5" />
-                </Button>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      type="button"
+                      aria-label="Add attachment or more"
+                      data-testid="button-inbox-attach"
+                    >
+                      <Plus className="h-5 w-5" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-44">
+                    <DropdownMenuItem
+                      onSelect={() => pickFile("image/*")}
+                      data-testid="menu-inbox-attach-image"
+                    >
+                      <ImageIcon className="mr-2 h-4 w-4" />
+                      Image
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        pickFile(".pdf,.doc,.docx,.xls,.xlsx,.txt,.zip,.csv,.ppt,.pptx")
+                      }
+                      data-testid="menu-inbox-attach-document"
+                    >
+                      <FileText className="mr-2 h-4 w-4" />
+                      Document
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => pickFile("video/*")}
+                      data-testid="menu-inbox-attach-video"
+                    >
+                      <Video className="mr-2 h-4 w-4" />
+                      Video
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => setLocationDialogOpen(true)}
+                      data-testid="menu-inbox-attach-location"
+                    >
+                      <MapPin className="mr-2 h-4 w-4" />
+                      Location
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => setPollDialogOpen(true)}
+                      data-testid="menu-inbox-attach-poll"
+                    >
+                      <ListChecks className="mr-2 h-4 w-4" />
+                      Poll
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      onSelect={() => setEventDialogOpen(true)}
+                      data-testid="menu-inbox-attach-event"
+                    >
+                      <CalendarDays className="mr-2 h-4 w-4" />
+                      Event
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 <Button
                   variant="ghost"
                   size="icon"
@@ -2374,7 +2797,7 @@ export default function Inbox() {
                 <input
                   ref={fileInputRef}
                   type="file"
-                  accept="image/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.zip"
+                  accept={fileAccept}
                   className="hidden"
                   onChange={handleFileSelect}
                 />
@@ -2529,55 +2952,6 @@ export default function Inbox() {
               <div className="space-y-5 p-4">
                 <div>
                   <p className="mb-2 flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                    <Tag className="h-3.5 w-3.5" />
-                    Tags
-                  </p>
-                  {contactTags.length > 0 ? (
-                    <div className="mb-2 flex flex-wrap gap-1.5">
-                      {contactTags.map((tag) => (
-                        <Badge key={tag} variant="secondary" className="gap-1 pr-1">
-                          {tag}
-                          <button
-                            type="button"
-                            onClick={() => removeTag(tag)}
-                            aria-label={`Remove tag ${tag}`}
-                            className="ml-0.5 rounded-full text-muted-foreground hover:text-foreground"
-                          >
-                            <X className="h-3 w-3" />
-                          </button>
-                        </Badge>
-                      ))}
-                    </div>
-                  ) : (
-                    <p className="mb-2 text-xs text-muted-foreground">No tags yet.</p>
-                  )}
-                  <div className="flex gap-1">
-                    <Input
-                      value={tagInput}
-                      onChange={(event) => setTagInput(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          addTag();
-                        }
-                      }}
-                      placeholder="Add a tag…"
-                      className="h-8 text-xs"
-                    />
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="h-8 shrink-0"
-                      onClick={addTag}
-                      disabled={!tagInput.trim()}
-                    >
-                      Add
-                    </Button>
-                  </div>
-                </div>
-
-                <div>
-                  <p className="mb-2 flex items-center gap-1 text-xs font-medium text-muted-foreground">
                     <StickyNote className="h-3.5 w-3.5" />
                     Notes
                   </p>
@@ -2595,6 +2969,235 @@ export default function Inbox() {
           </div>
         )}
       </Card>
+
+      <Dialog open={locationDialogOpen} onOpenChange={setLocationDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Send location</DialogTitle>
+            <DialogDescription>
+              Share a map pin with this contact.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-2">
+              <Input
+                placeholder="Latitude"
+                inputMode="decimal"
+                value={locationForm.latitude}
+                onChange={(event) =>
+                  setLocationForm((form) => ({ ...form, latitude: event.target.value }))
+                }
+                data-testid="input-location-latitude"
+              />
+              <Input
+                placeholder="Longitude"
+                inputMode="decimal"
+                value={locationForm.longitude}
+                onChange={(event) =>
+                  setLocationForm((form) => ({ ...form, longitude: event.target.value }))
+                }
+                data-testid="input-location-longitude"
+              />
+            </div>
+            <Input
+              placeholder="Name (optional)"
+              value={locationForm.name}
+              onChange={(event) =>
+                setLocationForm((form) => ({ ...form, name: event.target.value }))
+              }
+              data-testid="input-location-name"
+            />
+            <Input
+              placeholder="Address (optional)"
+              value={locationForm.address}
+              onChange={(event) =>
+                setLocationForm((form) => ({ ...form, address: event.target.value }))
+              }
+              data-testid="input-location-address"
+            />
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                if (!navigator.geolocation) return;
+                navigator.geolocation.getCurrentPosition((position) => {
+                  setLocationForm((form) => ({
+                    ...form,
+                    latitude: String(position.coords.latitude),
+                    longitude: String(position.coords.longitude),
+                  }));
+                });
+              }}
+            >
+              <MapPin className="mr-1 h-3.5 w-3.5" />
+              Use my current location
+            </Button>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setLocationDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={sendLocation} data-testid="button-send-location">
+              Send
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={pollDialogOpen} onOpenChange={setPollDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Create poll</DialogTitle>
+            <DialogDescription>
+              Ask a question with two or more answer options.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <Input
+              placeholder="Poll question"
+              value={pollForm.question}
+              onChange={(event) =>
+                setPollForm((form) => ({ ...form, question: event.target.value }))
+              }
+              data-testid="input-poll-question"
+            />
+            <div className="space-y-2">
+              {pollForm.options.map((option, index) => (
+                <div key={index} className="flex items-center gap-2">
+                  <Input
+                    placeholder={`Option ${index + 1}`}
+                    value={option}
+                    onChange={(event) =>
+                      setPollForm((form) => {
+                        const options = [...form.options];
+                        options[index] = event.target.value;
+                        return { ...form, options };
+                      })
+                    }
+                    data-testid={`input-poll-option-${index}`}
+                  />
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    type="button"
+                    className="h-8 w-8 shrink-0"
+                    disabled={pollForm.options.length <= 2}
+                    aria-label={`Remove option ${index + 1}`}
+                    onClick={() =>
+                      setPollForm((form) => ({
+                        ...form,
+                        options: form.options.filter((_, i) => i !== index),
+                      }))
+                    }
+                  >
+                    <X className="h-4 w-4" />
+                  </Button>
+                </div>
+              ))}
+            </div>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={pollForm.options.length >= 12}
+              onClick={() =>
+                setPollForm((form) => ({ ...form, options: [...form.options, ""] }))
+              }
+              data-testid="button-poll-add-option"
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              Add option
+            </Button>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPollDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={sendPoll} data-testid="button-send-poll">
+              Send poll
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={eventDialogOpen} onOpenChange={setEventDialogOpen}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Create event</DialogTitle>
+            <DialogDescription>
+              Send a calendar invitation to this contact.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <Input
+              placeholder="Event title"
+              value={eventForm.title}
+              onChange={(event) =>
+                setEventForm((form) => ({ ...form, title: event.target.value }))
+              }
+              data-testid="input-event-title"
+            />
+            <Textarea
+              placeholder="Description (optional)"
+              rows={3}
+              value={eventForm.description}
+              onChange={(event) =>
+                setEventForm((form) => ({ ...form, description: event.target.value }))
+              }
+              data-testid="input-event-description"
+            />
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground">Starts</label>
+              <Input
+                type="datetime-local"
+                value={eventForm.startTime}
+                onChange={(event) =>
+                  setEventForm((form) => ({ ...form, startTime: event.target.value }))
+                }
+                data-testid="input-event-start"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground">
+                Ends (optional)
+              </label>
+              <Input
+                type="datetime-local"
+                value={eventForm.endTime}
+                onChange={(event) =>
+                  setEventForm((form) => ({ ...form, endTime: event.target.value }))
+                }
+                data-testid="input-event-end"
+              />
+            </div>
+            <Input
+              placeholder="Location name (optional)"
+              value={eventForm.locationName}
+              onChange={(event) =>
+                setEventForm((form) => ({ ...form, locationName: event.target.value }))
+              }
+              data-testid="input-event-location-name"
+            />
+            <Input
+              placeholder="Location address (optional)"
+              value={eventForm.locationAddress}
+              onChange={(event) =>
+                setEventForm((form) => ({ ...form, locationAddress: event.target.value }))
+              }
+              data-testid="input-event-location-address"
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEventDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={sendEvent} data-testid="button-send-event">
+              Send event
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={forwardMessage !== null}
