@@ -383,8 +383,8 @@ export async function processWhapiInboxPayload(
     if (inserted.length > 0) {
       stored += 1;
       // The customer's device comes from inbound (not from_me) messages; our own
-      // echoes report `api`/`web`, which normalizeDeviceType maps to null.
-      const deviceType = fromMe ? null : normalizeDeviceType(message?.source ?? message?.device);
+      // echoes report `api`/`system`, which normalizeDeviceType maps to null.
+      const deviceType = fromMe ? null : normalizeDeviceType(message?.source);
       await touchChatContact(channel, phone, {
         contactName: row.contactName ?? null,
         lastMessageAt: row.createdAt ?? null,

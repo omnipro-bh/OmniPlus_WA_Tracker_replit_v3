@@ -23,7 +23,7 @@ export interface WhapiInboxMessage {
   from_name?: string;
   from?: string;
   source?: string;
-  device?: string;
+  device_id?: number;
   timestamp?: number | string;
   text?: { body?: string };
   link_preview?: { body?: string };
@@ -114,23 +114,32 @@ export function normalizeInboxPhone(chatId: unknown): string | null {
 }
 
 /**
- * Map WHAPI's `source`/`device` value to a canonical device type for the
- * contact panel. Returns null for values that don't tell us the customer's
- * device (API sends, status echoes, garbage) so we never overwrite a real
- * device with noise.
+ * Map WHAPI's `source` value to a canonical device type for the contact panel.
+ *
+ * WHAPI's message `source` enum is `web | mobile | api | system | business_api |
+ * unknown`. It distinguishes WhatsApp Web/Desktop ("web") from the phone app
+ * ("mobile") but does **not** separate iPhone from Android — both phone clients
+ * report "mobile". `api`/`system` are our own sends/system notices, never the
+ * customer, so they map to null and never overwrite a real device.
  */
-export type DeviceType = "iphone" | "android" | "web" | "business" | "unknown";
+export type DeviceType = "web" | "mobile" | "business_api" | "unknown";
 
 export function normalizeDeviceType(raw: unknown): DeviceType | null {
   const value = String(raw ?? "").trim().toLowerCase();
-  if (!value) return null;
-  if (value === "iphone" || value === "ios" || value === "apple") return "iphone";
-  if (value === "android" || value === "samsung" || value === "huawei") return "android";
-  if (value === "web" || value === "whatsapp_web" || value === "desktop") return "web";
-  if (value === "business" || value === "wa_business" || value === "smb") return "business";
-  if (value === "unknown") return "unknown";
-  // api, device, status, and anything else are not the customer's device.
-  return null;
+  switch (value) {
+    case "web":
+      return "web";
+    case "mobile":
+      return "mobile";
+    case "business_api":
+    case "business":
+      return "business_api";
+    case "unknown":
+      return "unknown";
+    default:
+      // api, system, device, and anything else are not the customer's device.
+      return null;
+  }
 }
 
 /**

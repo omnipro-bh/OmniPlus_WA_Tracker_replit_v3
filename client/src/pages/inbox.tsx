@@ -328,14 +328,12 @@ function messageTime(iso: string): string {
 /** Friendly device label for the contact information panel. */
 function deviceLabel(deviceType: string | null): string {
   switch (deviceType) {
-    case "iphone":
-      return "iPhone";
-    case "android":
-      return "Android";
     case "web":
       return "Web";
-    case "business":
-      return "Business";
+    case "mobile":
+      return "Mobile";
+    case "business_api":
+      return "Business API";
     case "unknown":
       return "Unknown";
     default:
