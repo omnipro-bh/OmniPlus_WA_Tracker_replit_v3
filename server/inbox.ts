@@ -453,12 +453,20 @@ function messagePayloadObject(row: { payload?: unknown } | null | undefined): Re
   return {};
 }
 
+/** The device-stable stub of a WhatsApp message id (everything before the last `-`). */
+function messageIdStub(messageId: string): string {
+  const index = messageId.lastIndexOf("-");
+  return index > 0 ? messageId.slice(0, index) : messageId;
+}
+
 /** Merge one RSVP into the target event's `payload.event.responses` list. */
 async function applyInboxEventResponse(
   channelId: number,
   eventResponse: {
-    targetId: string;
+    targetId: string | null;
+    chatId: string | null;
     participant: string;
+    name: string | null;
     response: "GOING" | "NOT_GOING" | "UNKNOWN";
     timestamp: number | null;
   }
@@ -466,12 +474,44 @@ async function applyInboxEventResponse(
   // Row-lock + merge in one transaction so concurrent RSVPs (or an RSVP racing
   // an edit) can never clobber each other's read-modify-write on the payload.
   return db.transaction(async (tx) => {
-    const locked = await tx.execute(sql`
-      SELECT id, payload FROM chat_messages
-      WHERE channel_id = ${channelId} AND provider_message_id = ${eventResponse.targetId}
-      FOR UPDATE
-    `);
-    const row = ((locked as any).rows ?? [])[0];
+    let row: any = null;
+
+    // 1. Exact target id, then the device-stable stub (the webhook references
+    //    the phone's id, which shares its stub with our stored API id).
+    if (eventResponse.targetId) {
+      const stub = messageIdStub(eventResponse.targetId);
+      const locked = await tx.execute(sql`
+        SELECT id, payload FROM chat_messages
+        WHERE channel_id = ${channelId}
+          AND message_type = 'event'
+          AND (
+            provider_message_id = ${eventResponse.targetId}
+            OR provider_message_id LIKE ${stub + "-%"}
+          )
+        ORDER BY created_at DESC
+        LIMIT 1
+        FOR UPDATE
+      `);
+      row = ((locked as any).rows ?? [])[0];
+    }
+
+    // 2. Fall back to the most recent event in the same chat.
+    if (!row && eventResponse.chatId) {
+      const phone = normalizeInboxPhone(eventResponse.chatId);
+      if (phone) {
+        const locked = await tx.execute(sql`
+          SELECT id, payload FROM chat_messages
+          WHERE channel_id = ${channelId}
+            AND contact_phone = ${phone}
+            AND message_type = 'event'
+          ORDER BY created_at DESC
+          LIMIT 1
+          FOR UPDATE
+        `);
+        row = ((locked as any).rows ?? [])[0];
+      }
+    }
+
     if (!row) return false;
 
     const payload = messagePayloadObject(row);
@@ -482,6 +522,7 @@ async function applyInboxEventResponse(
     );
     next.push({
       participant: eventResponse.participant,
+      name: eventResponse.name,
       response: eventResponse.response,
       timestamp: eventResponse.timestamp,
     });

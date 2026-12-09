@@ -143,6 +143,10 @@ export interface WhapiInboxMessage {
     message_id?: string;
     /** RSVP action payload (`action.type === "event_response"`). */
     event_response?: WhapiEventResponse;
+    /** Some payloads flatten the RSVP fields onto `action` itself. */
+    participant?: unknown;
+    response?: string;
+    timestamp?: number;
     /** Edited-message action payload (`action.type === "edit"|"edited"`). */
     edited_type?: string;
     edited_content?: { event?: WhapiEventContent } | Record<string, unknown>;
@@ -412,6 +416,7 @@ export interface InboxPayload {
     /** RSVPs: who replied GOING / NOT_GOING and when. */
     responses?: Array<{
       participant: string;
+      name: string | null;
       response: "GOING" | "NOT_GOING" | "UNKNOWN";
       timestamp: number | null;
     }> | null;
@@ -848,6 +853,7 @@ function normalizeParticipantIdentity(value: unknown): string {
 
 export interface InboxEventResponse {
   participant: string;
+  name: string | null;
   response: EventResponseValue;
   timestamp: number | null;
 }
@@ -863,6 +869,7 @@ export function normalizeEventResponses(raw: unknown): InboxEventResponse[] | nu
     const timestamp = Number(record?.timestamp);
     byParticipant.set(participant, {
       participant,
+      name: firstText(record?.name) || null,
       response: normalizeEventResponseValue(record?.response),
       timestamp: Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null,
     });
@@ -870,23 +877,37 @@ export function normalizeEventResponses(raw: unknown): InboxEventResponse[] | nu
   return byParticipant.size > 0 ? Array.from(byParticipant.values()) : null;
 }
 
-/** An RSVP action: a participant replied GOING / NOT_GOING to an event. */
+/** An RSVP action: a participant replied to an event. */
 export function extractInboxEventResponse(
   message: WhapiInboxMessage
-): { targetId: string; participant: string; response: EventResponseValue; timestamp: number | null } | null {
+): {
+  targetId: string | null;
+  chatId: string | null;
+  participant: string;
+  name: string | null;
+  response: EventResponseValue;
+  timestamp: number | null;
+} | null {
   const type = String(message?.type ?? "").toLowerCase();
   if (type !== "action") return null;
   const action = message.action;
   if (!action || String(action.type ?? "").toLowerCase() !== "event_response") return null;
-  const targetId = firstText(action.target, action.msg_id, action.message_id);
-  if (!targetId) return null;
-  const participant = normalizeParticipantIdentity(action.event_response?.participant);
+
+  // WHAPI ships two shapes: `event_response: { participant, response, timestamp }`
+  // nested under `action`, or the same fields flattened onto `action` itself.
+  const nested = action.event_response ?? {};
+  const participant = normalizeParticipantIdentity(nested.participant ?? action.participant);
   if (!participant) return null;
-  const timestamp = Number(action.event_response?.timestamp);
+
+  const timestamp = Number(nested.timestamp ?? action.timestamp);
   return {
-    targetId,
+    // `target` may be a device-local id that does not equal our stored API id;
+    // the caller falls back to matching by chat when it does not resolve.
+    targetId: firstText(action.target, action.msg_id, action.message_id) || null,
+    chatId: firstText(message.chat_id) || null,
     participant,
-    response: normalizeEventResponseValue(action.event_response?.response),
+    name: firstText(message.from_name) || null,
+    response: normalizeEventResponseValue(nested.response ?? action.response),
     timestamp: Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null,
   };
 }

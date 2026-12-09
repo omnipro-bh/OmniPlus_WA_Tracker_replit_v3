@@ -68,6 +68,7 @@ type EventPayload = {
   isCanceled?: boolean;
   responses?: Array<{
     participant: string;
+    name?: string | null;
     response: "GOING" | "NOT_GOING" | "UNKNOWN";
     timestamp: number | null;
   }> | null;
@@ -538,7 +539,11 @@ export function EventCard({
   const responses = event.responses ?? [];
   const going = responses.filter((response) => response.response === "GOING");
   const notGoing = responses.filter((response) => response.response === "NOT_GOING");
-  const rsvpCount = going.length + notGoing.length;
+  const unknown = responses.filter(
+    (response) => response.response !== "GOING" && response.response !== "NOT_GOING"
+  );
+  const rsvpCount = responses.length;
+  const hasKnownDirection = going.length > 0 || notGoing.length > 0;
 
   return (
     <div className={cn("mb-1 rounded-md border px-2 py-1.5", cardTone(outbound))}>
@@ -558,18 +563,31 @@ export function EventCard({
         </p>
       )}
 
-      {(going.length > 0 || notGoing.length > 0) && (
+      {rsvpCount > 0 && (
         <div className="mt-1 space-y-0.5">
-          {going.length > 0 && (
+          {hasKnownDirection ? (
+            <>
+              {going.length > 0 && (
+                <p className="text-[11px]">
+                  <span className="mr-1">✅</span>
+                  {going.length} going
+                </p>
+              )}
+              {notGoing.length > 0 && (
+                <p className="text-[11px]">
+                  <span className="mr-1">❌</span>
+                  {notGoing.length} not going
+                </p>
+              )}
+              {unknown.length > 0 && (
+                <p className="text-[11px] opacity-80">
+                  {unknown.length} responded
+                </p>
+              )}
+            </>
+          ) : (
             <p className="text-[11px]">
-              <span className="mr-1">✅</span>
-              {going.length} going
-            </p>
-          )}
-          {notGoing.length > 0 && (
-            <p className="text-[11px]">
-              <span className="mr-1">❌</span>
-              {notGoing.length} not going
+              {rsvpCount} person{rsvpCount === 1 ? "" : "s"} responded
             </p>
           )}
         </div>

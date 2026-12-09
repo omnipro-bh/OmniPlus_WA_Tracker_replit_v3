@@ -777,8 +777,8 @@ test("normalizeEventResponses keeps the latest reply per participant", () => {
       { participant: "sara", response: "GOING", timestamp: 3 },
     ]),
     [
-      { participant: "97333123456", response: "NOT_GOING", timestamp: 2 },
-      { participant: "sara", response: "GOING", timestamp: 3 },
+      { participant: "97333123456", name: null, response: "NOT_GOING", timestamp: 2 },
+      { participant: "sara", name: null, response: "GOING", timestamp: 3 },
     ]
   );
   assert.equal(normalizeEventResponses(undefined), null);
@@ -786,21 +786,51 @@ test("normalizeEventResponses keeps the latest reply per participant", () => {
 });
 
 test("extractInboxEventResponse parses an event_response action", () => {
+  // Nested shape (the live WHAPI webhook) with a device-local target.
+  assert.deepEqual(
+    extractInboxEventResponse({
+      type: "action",
+      chat_id: "97339116526@s.whatsapp.net",
+      action: {
+        type: "event_response",
+        target: "PsqoukUxtrbn898-hRK58AwAkMU",
+        event_response: {
+          participant: "97339116526@s.whatsapp.net",
+          timestamp: null,
+        },
+      },
+    }),
+    {
+      targetId: "PsqoukUxtrbn898-hRK58AwAkMU",
+      chatId: "97339116526@s.whatsapp.net",
+      participant: "97339116526",
+      name: null,
+      response: "UNKNOWN",
+      timestamp: null,
+    }
+  );
+
+  // Flat shape (participant/response/timestamp directly on `action`).
   assert.deepEqual(
     extractInboxEventResponse({
       type: "action",
       action: {
         type: "event_response",
-        target: "msg-123",
-        event_response: {
-          participant: "97333123456@s.whatsapp.net",
-          response: "GOING",
-          timestamp: 1675964377,
-        },
+        participant: "97333123456",
+        response: "GOING",
+        timestamp: 1675964377,
       },
     }),
-    { targetId: "msg-123", participant: "97333123456", response: "GOING", timestamp: 1675964377 }
+    {
+      targetId: null,
+      chatId: null,
+      participant: "97333123456",
+      name: null,
+      response: "GOING",
+      timestamp: 1675964377,
+    }
   );
+
   assert.equal(
     extractInboxEventResponse({ type: "action", action: { type: "reaction", target: "msg-1", emoji: "👍" } }),
     null
@@ -837,7 +867,7 @@ test("extractInboxEventEdit parses an edit action targeting an event", () => {
       startTime: 1796800000,
       joinLink: null,
       isCanceled: false,
-      responses: [{ participant: "97333123456", response: "GOING", timestamp: 5 }],
+      responses: [{ participant: "97333123456", name: null, response: "GOING", timestamp: 5 }],
     }
   );
   assert.equal(
@@ -856,6 +886,6 @@ test("extractInboxPayload includes event responses", () => {
     },
   });
   assert.deepEqual(payload?.event?.responses, [
-    { participant: "97333123456", response: "GOING", timestamp: 1 },
+    { participant: "97333123456", name: null, response: "GOING", timestamp: 1 },
   ]);
 });

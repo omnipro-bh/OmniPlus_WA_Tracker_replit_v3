@@ -236,6 +236,7 @@ type InboxPayload = {
     isCanceled?: boolean;
     responses?: Array<{
       participant: string;
+      name?: string | null;
       response: "GOING" | "NOT_GOING" | "UNKNOWN";
       timestamp: number | null;
     }> | null;
@@ -375,8 +376,10 @@ function messageTime(iso: string): string {
   return format(date, "MMM dd, HH:mm");
 }
 
-/** Display an event RSVP participant identity (a JID/phone/username). */
-function eventParticipantLabel(participant: string): string {
+/** Display an event RSVP participant (prefer their name, else phone/JID). */
+function eventParticipantLabel(participant: string, name?: string | null): string {
+  const trimmedName = (name ?? "").trim();
+  if (trimmedName) return trimmedName;
   const value = participant.trim();
   if (!value) return "Unknown";
   if (/^\d+$/.test(value)) return `+${value}`;
@@ -384,8 +387,10 @@ function eventParticipantLabel(participant: string): string {
 }
 
 /** Short initials for an event participant (no profile photo available). */
-function eventParticipantInitials(participant: string): string {
-  const label = eventParticipantLabel(participant);
+function eventParticipantInitials(participant: string, name?: string | null): string {
+  const label = eventParticipantLabel(participant, name);
+  const parts = label.trim().split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
   return label.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "?";
 }
 
@@ -4017,21 +4022,24 @@ export default function Inbox() {
                 const notGoing = responses.filter(
                   (response) => response.response === "NOT_GOING"
                 );
+                const responded = responses.filter(
+                  (response) =>
+                    response.response !== "GOING" && response.response !== "NOT_GOING"
+                );
+                const row = (response: { participant: string; name?: string | null }, index: number, group: string) => (
+                  <li key={`${group}-${index}`} className="flex items-center gap-2 text-sm">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold">
+                      {eventParticipantInitials(response.participant, response.name)}
+                    </span>
+                    {eventParticipantLabel(response.participant, response.name)}
+                  </li>
+                );
                 return (
                   <>
                     {going.length > 0 && (
                       <div>
                         <p className="mb-1 text-xs font-semibold">✅ {going.length} going</p>
-                        <ul className="space-y-1">
-                          {going.map((response, index) => (
-                            <li key={`going-${index}`} className="flex items-center gap-2 text-sm">
-                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold">
-                                {eventParticipantInitials(response.participant)}
-                              </span>
-                              {eventParticipantLabel(response.participant)}
-                            </li>
-                          ))}
-                        </ul>
+                        <ul className="space-y-1">{going.map((r, i) => row(r, i, "going"))}</ul>
                       </div>
                     )}
                     {notGoing.length > 0 && (
@@ -4039,16 +4047,15 @@ export default function Inbox() {
                         <p className="mb-1 text-xs font-semibold">
                           ❌ {notGoing.length} not going
                         </p>
-                        <ul className="space-y-1">
-                          {notGoing.map((response, index) => (
-                            <li key={`notgoing-${index}`} className="flex items-center gap-2 text-sm">
-                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold">
-                                {eventParticipantInitials(response.participant)}
-                              </span>
-                              {eventParticipantLabel(response.participant)}
-                            </li>
-                          ))}
-                        </ul>
+                        <ul className="space-y-1">{notGoing.map((r, i) => row(r, i, "notgoing"))}</ul>
+                      </div>
+                    )}
+                    {responded.length > 0 && (
+                      <div>
+                        <p className="mb-1 text-xs font-semibold">
+                          {responded.length} responded
+                        </p>
+                        <ul className="space-y-1">{responded.map((r, i) => row(r, i, "responded"))}</ul>
                       </div>
                     )}
                     {responses.length === 0 && (
