@@ -2487,8 +2487,10 @@ export default function Inbox() {
               data-testid="input-inbox-search"
             />
           </div>
+        </div>
 
-          {filter === "groups" && (
+        {filter === "groups" && (
+          <div className="shrink-0 border-b px-3 pb-3">
             <Button
               variant="outline"
               size="sm"
@@ -2499,8 +2501,8 @@ export default function Inbox() {
             >
               <Users className="h-3.5 w-3.5" /> Manage groups
             </Button>
-          )}
-        </div>
+          </div>
+        )}
 
         {pinnedConversations.length > 0 && (
           <div
