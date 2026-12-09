@@ -10,7 +10,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Code,
-  Download,
   FileText,
   Forward,
   History,
@@ -76,6 +75,11 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import ContactAvatar from "@/components/contact-avatar";
 import GroupManagerDialog from "@/components/group-manager-dialog";
+import {
+  CallRow,
+  MediaAttachment,
+  MessagePayloadCards,
+} from "@/components/inbox-message-bubbles";
 import QuickRepliesDialog from "@/components/quick-replies-settings";
 import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
@@ -195,16 +199,31 @@ type InboxPayload = {
     longitude: number;
     name?: string | null;
     address?: string | null;
+    url?: string | null;
+  } | null;
+  liveLocation?: {
+    latitude: number;
+    longitude: number;
+    caption?: string | null;
+    accuracy?: number | null;
+    sequenceNumber?: number | null;
   } | null;
   poll?: {
     question: string;
     options: string[];
     count?: number | null;
+    counts?: number[] | null;
+    total?: number | null;
+    endTime?: number | null;
+    multiSelect?: boolean;
+    closed?: boolean;
+    correctAnswer?: string | null;
   } | null;
   contact?: {
     name: string;
     phone: string;
   } | null;
+  contacts?: Array<{ name: string; phone: string }> | null;
   event?: {
     title: string;
     description?: string | null;
@@ -212,7 +231,20 @@ type InboxPayload = {
     endTime?: number | null;
     locationName?: string | null;
     locationAddress?: string | null;
+    joinLink?: string | null;
+    isCanceled?: boolean;
   } | null;
+  product?: { catalogId: string | null; productId: string } | null;
+  catalog?: { title: string | null; body: string | null; url: string | null } | null;
+  order?: {
+    orderId: string | null;
+    title: string | null;
+    currency: string | null;
+    totalPrice: number | null;
+    itemCount: number | null;
+    status: string | null;
+  } | null;
+  media?: { viewOnce: boolean; animated: boolean; seconds: number | null } | null;
 };
 
 type InboxMessage = {
@@ -412,14 +444,6 @@ function customerLocalTime(phone: string): string {
 // renders the attachment itself, so the text would be redundant.
 const MEDIA_PLACEHOLDER = /^\[(Image|Video|GIF|Audio|Voice message|Sticker|Document.*)\]$/;
 
-function mediaSource(message: InboxMessage): string | null {
-  if (message.mediaUrl) return message.mediaUrl;
-  if (message.mediaId) {
-    return `/api/media/${encodeURIComponent(message.mediaId)}?channelId=${message.channelId}`;
-  }
-  return null;
-}
-
 /** One row of the WhatsApp-style "+" attachment menu. */
 function AttachMenuItem({
   icon: Icon,
@@ -442,61 +466,6 @@ function AttachMenuItem({
       <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
       <span className="truncate">{label}</span>
     </button>
-  );
-}
-
-function MediaAttachment({
-  message,
-  onMediaLoad,
-}: {
-  message: InboxMessage;
-  /** Called once the image/video has laid out, so the list can re-stick to the bottom. */
-  onMediaLoad?: () => void;
-}) {
-  const src = mediaSource(message);
-  if (!src) return null;
-
-  const kind = (message.mediaType || message.messageType || "").toLowerCase();
-
-  if (kind === "image" || kind === "sticker" || kind === "gif") {
-    return (
-      <img
-        src={src}
-        alt={message.caption || "Attachment"}
-        loading="lazy"
-        onLoad={onMediaLoad}
-        className="mb-1 max-h-64 w-auto max-w-full rounded"
-      />
-    );
-  }
-
-  if (kind === "video") {
-    return (
-      <video
-        src={src}
-        controls
-        onLoadedData={onMediaLoad}
-        className="mb-1 max-h-64 w-auto max-w-full rounded"
-      />
-    );
-  }
-
-  if (kind === "audio" || kind === "voice") {
-    return <audio src={src} controls className="mb-1 w-56 max-w-full" />;
-  }
-
-  return (
-    <a
-      href={src}
-      target="_blank"
-      rel="noreferrer"
-      download={message.mediaFileName || undefined}
-      className="mb-1 flex items-center gap-2 underline underline-offset-2"
-    >
-      <FileText className="h-4 w-4 shrink-0" />
-      <span className="truncate">{message.mediaFileName || "Download attachment"}</span>
-      <Download className="h-3.5 w-3.5 shrink-0" />
-    </a>
   );
 }
 
@@ -814,6 +783,31 @@ export default function Inbox() {
 
   const messages = messagesData?.messages ?? [];
   const newestMessageId = messages.length > 0 ? messages[messages.length - 1].id : null;
+
+  // Collapse consecutive live-location updates (WhatsApp ships one per ping)
+  // into a single moving card. Only messages from the same sender within a
+  // 10-minute window are grouped; the newest one survives with an update count.
+  const liveLocationGroups = useMemo(() => {
+    const hidden = new Set<number>();
+    const updates = new Map<number, number>();
+    let previous: InboxMessage | null = null;
+    for (const message of messages) {
+      const isLive = (message.messageType || "").toLowerCase() === "live_location";
+      if (
+        isLive &&
+        previous &&
+        (previous.messageType || "").toLowerCase() === "live_location" &&
+        previous.direction === message.direction &&
+        Math.abs(Date.parse(message.createdAt) - Date.parse(previous.createdAt)) <= 10 * 60 * 1000
+      ) {
+        hidden.add(previous.id);
+        updates.set(message.id, (updates.get(previous.id) ?? 1) + 1);
+        updates.delete(previous.id);
+      }
+      previous = message;
+    }
+    return { hidden, updates };
+  }, [messages]);
 
   // WhatsApp-style pinned banner: the most recent pinned message in this chat.
   const pinnedMessage = useMemo(() => {
@@ -2670,6 +2664,38 @@ export default function Inbox() {
                   {messages.map((message) => {
                     const outbound = message.direction === "out";
                     const isPrivate = message.isPrivate === true;
+                    const isCall = (message.messageType || "").toLowerCase() === "call";
+                    const isSticker =
+                      (message.mediaType || message.messageType || "").toLowerCase() === "sticker";
+                    const hasCard = Boolean(
+                      message.payload &&
+                        (message.payload.location ||
+                          message.payload.liveLocation ||
+                          message.payload.poll ||
+                          message.payload.contact ||
+                          message.payload.contacts ||
+                          message.payload.event ||
+                          message.payload.product ||
+                          message.payload.catalog ||
+                          message.payload.order)
+                    );
+
+                    // Collapsed live-location updates render only once.
+                    if (liveLocationGroups.hidden.has(message.id)) return null;
+
+                    // Call events render as a centered system row, not a bubble.
+                    if (isCall && !isPrivate) {
+                      return (
+                        <div
+                          key={message.id}
+                          className="flex justify-center"
+                          data-testid={`chat-message-${message.id}`}
+                        >
+                          <CallRow label={message.content} />
+                        </div>
+                      );
+                    }
+
                     return (
                       <div
                         key={message.id}
@@ -2682,12 +2708,15 @@ export default function Inbox() {
                       >
                         <div
                           className={cn(
-                            "relative max-w-[78%] rounded-lg px-3 py-2 text-sm shadow-sm transition-shadow",
+                            "relative max-w-[78%] rounded-lg text-sm shadow-sm transition-shadow",
+                            isSticker ? "p-0 shadow-none" : "px-3 py-2",
                             isPrivate
                               ? "rounded-bl-none border border-amber-300 bg-amber-100 text-amber-950 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-100"
-                              : outbound
-                                ? "rounded-br-none bg-primary text-primary-foreground"
-                                : "rounded-bl-none border bg-background",
+                              : isSticker
+                                ? ""
+                                : outbound
+                                  ? "rounded-br-none bg-primary text-primary-foreground"
+                                  : "rounded-bl-none border bg-background",
                             highlightMessageId === message.id &&
                               "ring-2 ring-amber-400 ring-offset-2 ring-offset-background"
                           )}
@@ -2828,106 +2857,16 @@ export default function Inbox() {
                               </Button>
                             </div>
                           )}
-                          <MediaAttachment message={message} onMediaLoad={handleMediaLoad} />
-                          {message.payload?.location && (
-                            <a
-                              href={`https://maps.google.com/?q=${message.payload.location.latitude},${message.payload.location.longitude}`}
-                              target="_blank"
-                              rel="noreferrer"
-                              className={cn(
-                                "mb-1 flex items-start gap-2 rounded-md border px-2 py-1.5 text-xs underline underline-offset-2",
-                                outbound
-                                  ? "border-primary-foreground/40 text-primary-foreground"
-                                  : "border-border"
-                              )}
-                              data-testid={`message-location-${message.id}`}
-                            >
-                              <MapPin className="mt-0.5 h-4 w-4 shrink-0" />
-                              <span className="min-w-0">
-                                <span className="block font-medium">
-                                  {message.payload.location.name || "Shared location"}
-                                </span>
-                                {message.payload.location.address && (
-                                  <span className="block opacity-80">
-                                    {message.payload.location.address}
-                                  </span>
-                                )}
-                                <span className="block opacity-70">
-                                  {message.payload.location.latitude}, {message.payload.location.longitude}
-                                </span>
-                              </span>
-                            </a>
-                          )}
-                          {message.payload?.poll && (
-                            <div
-                              className={cn(
-                                "mb-1 space-y-1 rounded-md border p-2",
-                                outbound ? "border-primary-foreground/40" : "border-border"
-                              )}
-                              data-testid={`message-poll-${message.id}`}
-                            >
-                              <p className="flex items-center gap-1 text-xs font-semibold">
-                                <ListChecks className="h-3.5 w-3.5" />
-                                Poll
-                              </p>
-                              <ul className="space-y-0.5">
-                                {message.payload.poll.options.map((option, index) => (
-                                  <li key={index} className="text-xs">
-                                    {index + 1}. {option}
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          )}
-                          {message.payload?.contact && (
-                            <div
-                              className={cn(
-                                "mb-1 flex items-center gap-2 rounded-md border p-2",
-                                outbound ? "border-primary-foreground/40" : "border-border"
-                              )}
-                              data-testid={`message-contact-${message.id}`}
-                            >
-                              <UserRound className="h-6 w-6 shrink-0" />
-                              <span className="min-w-0">
-                                <span className="block text-xs font-semibold">
-                                  {message.payload.contact.name}
-                                </span>
-                                <span className="block text-xs opacity-80">
-                                  {message.payload.contact.phone}
-                                </span>
-                              </span>
-                            </div>
-                          )}
-                          {message.payload?.event && (
-                            <div
-                              className={cn(
-                                "mb-1 space-y-0.5 rounded-md border p-2",
-                                outbound ? "border-primary-foreground/40" : "border-border"
-                              )}
-                              data-testid={`message-event-${message.id}`}
-                            >
-                              <p className="flex items-center gap-1 text-xs font-semibold">
-                                <CalendarDays className="h-3.5 w-3.5" />
-                                {message.payload.event.title}
-                              </p>
-                              <p className="text-xs">
-                                {format(new Date(message.payload.event.startTime * 1000), "PPp")}
-                                {message.payload.event.endTime
-                                  ? ` – ${format(new Date(message.payload.event.endTime * 1000), "PPp")}`
-                                  : ""}
-                              </p>
-                              {message.payload.event.locationName && (
-                                <p className="text-xs opacity-80">
-                                  {message.payload.event.locationName}
-                                </p>
-                              )}
-                              {message.payload.event.description && (
-                                <p className="whitespace-pre-wrap break-words text-xs">
-                                  {message.payload.event.description}
-                                </p>
-                              )}
-                            </div>
-                          )}
+                          <MediaAttachment
+                            message={message}
+                            outbound={outbound}
+                            onMediaLoad={handleMediaLoad}
+                          />
+                          <MessagePayloadCards
+                            message={message}
+                            outbound={outbound}
+                            liveLocationUpdates={liveLocationGroups.updates.get(message.id)}
+                          />
                           {message.payload?.quoted && (
                             <div
                               className={cn(
@@ -2954,7 +2893,7 @@ export default function Inbox() {
                           )}
                           {message.content &&
                             !MEDIA_PLACEHOLDER.test(message.content) &&
-                            !message.payload?.contact && (
+                            !hasCard && (
                               <p className="whitespace-pre-wrap break-words">{message.content}</p>
                             )}
                           {message.reaction && (
@@ -3037,9 +2976,11 @@ export default function Inbox() {
                           <p
                             className={cn(
                               "mt-1 text-right text-[10px]",
-                              outbound
-                                ? "text-primary-foreground/70"
-                                : "text-muted-foreground"
+                              isSticker
+                                ? "text-muted-foreground"
+                                : outbound
+                                  ? "text-primary-foreground/70"
+                                  : "text-muted-foreground"
                             )}
                           >
                             {messageTime(message.createdAt)}

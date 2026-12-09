@@ -2133,3 +2133,52 @@ export async function initializeUserLabels(
     return { chatbotLabelId: null, inquiryLabelId: null };
   }
 }
+
+/** A product from the channel's WhatsApp Business catalog. */
+export interface WhapiProduct {
+  id: string;
+  name: string | null;
+  description: string | null;
+  price: number | null;
+  currency: string | null;
+  imageUrl: string | null;
+  url: string | null;
+  availability: string | null;
+}
+
+/**
+ * Fetch one catalog product (`GET /business/products/{id}`).
+ *
+ * Inbound "product" messages only carry IDs, so the Inbox resolves the card on
+ * demand. Any failure (trial limit, 404, transport) returns null and the card
+ * degrades to its id — a product lookup must never block a conversation.
+ */
+export async function getWhapiProduct(
+  channelToken: string,
+  productId: string
+): Promise<WhapiProduct | null> {
+  try {
+    const data = await readWhapiJson(
+      `/business/products/${encodeURIComponent(productId)}`,
+      channelToken
+    );
+    if (!data || typeof data !== "object") return null;
+
+    const images = Array.isArray(data.images) ? data.images : [];
+    const first = images.find((image: any) => image && typeof image === "object") as any;
+    const price = Number(data.price);
+
+    return {
+      id: profileText(data.id) || productId,
+      name: profileText(data.name),
+      description: profileText(data.description),
+      price: Number.isFinite(price) ? price : null,
+      currency: profileText(data.currency),
+      imageUrl: profileText(first?.link) || profileText(first?.url) || null,
+      url: profileText(data.url),
+      availability: profileText(data.availability),
+    };
+  } catch {
+    return null;
+  }
+}

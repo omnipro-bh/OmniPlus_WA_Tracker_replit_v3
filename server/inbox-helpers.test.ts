@@ -14,6 +14,7 @@ import {
   normalizeInboxPhone,
   parseChatFilter,
   parseChatStatus,
+  parseVcard,
   secondsToIso,
   toIsoTimestamp,
 } from "./inbox-helpers";
@@ -192,7 +193,13 @@ test("extractInboxContent uses placeholders for media and ignores events", () =>
 
   assert.equal(extractInboxContent({ type: "action", action: { type: "reaction" } }), null);
   assert.equal(extractInboxContent({ type: "system", system: { body: "x" } }), null);
-  assert.equal(extractInboxContent({ type: "unknown" }), null);
+  // Unknown types are no longer dropped: the thread keeps a visible marker.
+  assert.deepEqual(extractInboxContent({ type: "unknown" }), {
+    content: "[Unsupported message]",
+    messageType: "unknown",
+    caption: null,
+    media: null,
+  });
 });
 
 test("extractInboxContent handles templates, interactive buttons and lists", () => {
@@ -461,4 +468,300 @@ test("normalizeGroupParticipants keeps JIDs, cleans phones, dedupes", () => {
 
 test("groupChatPhone reduces a group JID to the chat key", () => {
   assert.equal(groupChatPhone("120363000000000000@g.us"), "120363000000000000");
+});
+
+const VCARD_SARA = [
+  "BEGIN:VCARD",
+  "VERSION:3.0",
+  "N:;Sara Ali;;;",
+  "FN:Sara Ali",
+  "TEL;type=CELL;type=VOICE;waid=97333123456:+97333123456",
+  "END:VCARD",
+].join("\n");
+
+test("parseVcard reads the display name and the number", () => {
+  assert.deepEqual(parseVcard(VCARD_SARA), { name: "Sara Ali", phone: "97333123456" });
+
+  // RFC 6350 folding: a continuation line starts with a space.
+  assert.deepEqual(parseVcard("BEGIN:VCARD\nVERSION:3.0\nFN:Long\n Name\nEND:VCARD"), {
+    name: "LongName",
+    phone: "",
+  });
+
+  // Number-only card: the number becomes the display name.
+  assert.deepEqual(parseVcard("BEGIN:VCARD\nTEL;TYPE=CELL:+973 3312 3456\nEND:VCARD"), {
+    name: "+97333123456",
+    phone: "97333123456",
+  });
+
+  assert.equal(parseVcard(""), null);
+  assert.equal(parseVcard(undefined), null);
+  assert.equal(parseVcard("not a card"), null);
+});
+
+test("every WhatsApp message type keeps a row (only reactions/system are dropped)", () => {
+  const types = [
+    "text",
+    "markdown",
+    "image",
+    "video",
+    "gif",
+    "audio",
+    "voice",
+    "short",
+    "documentWithCaption",
+    "link_preview",
+    "location",
+    "live_location",
+    "contact",
+    "contact_list",
+    "sticker",
+    "group_invite",
+    "newsletter_invite",
+    "admin_invite",
+    "product",
+    "catalog",
+    "template",
+    "interactive",
+    "interactive_response",
+    "reply",
+    "poll",
+    "quiz",
+    "question",
+    "hsm",
+    "order",
+    "story",
+    "event",
+    "buttons",
+    "list",
+    "pin",
+    "carousel",
+    "album",
+    "unknown",
+  ];
+  for (const type of types) {
+    assert.notEqual(extractInboxContent({ type }), null, `dropped type: ${type}`);
+  }
+  assert.equal(extractInboxContent({ type: "action" }), null);
+  assert.equal(extractInboxContent({ type: "system" }), null);
+});
+
+test("extractInboxContent reads markdown, interactive responses and call text", () => {
+  assert.deepEqual(extractInboxContent({ type: "markdown", markdown: { body: " *hi* " } }), {
+    content: "*hi*",
+    messageType: "markdown",
+    caption: null,
+    media: null,
+  });
+  assert.deepEqual(
+    extractInboxContent({ type: "interactive_response", interactive_response: { body: "Yes" } }),
+    { content: "Yes", messageType: "interactive_response", caption: null, media: null }
+  );
+  assert.deepEqual(extractInboxContent({ type: "call", call: { body: "Missed voice call" } }), {
+    content: "Missed voice call",
+    messageType: "call",
+    caption: null,
+    media: null,
+  });
+});
+
+test("extractInboxPayload keeps location and live location cards", () => {
+  assert.deepEqual(
+    extractInboxPayload({
+      type: "location",
+      location: {
+        latitude: 26.22,
+        longitude: 50.58,
+        name: "Office",
+        address: "Road 1",
+        url: "https://maps.google.com/x",
+      },
+    }),
+    {
+      header: null,
+      footer: null,
+      buttons: null,
+      sections: null,
+      quoted: null,
+      location: {
+        latitude: 26.22,
+        longitude: 50.58,
+        name: "Office",
+        address: "Road 1",
+        url: "https://maps.google.com/x",
+      },
+    }
+  );
+
+  assert.deepEqual(
+    extractInboxPayload({
+      type: "live_location",
+      live_location: { latitude: 1, longitude: 2, caption: "On my way", accuracy: 15 },
+    }),
+    {
+      header: null,
+      footer: null,
+      buttons: null,
+      sections: null,
+      quoted: null,
+      liveLocation: {
+        latitude: 1,
+        longitude: 2,
+        caption: "On my way",
+        accuracy: 15,
+        sequenceNumber: null,
+      },
+    }
+  );
+
+  // An incomplete location has nothing useful to render.
+  assert.equal(extractInboxPayload({ type: "location", location: { latitude: 1 } }), null);
+});
+
+test("extractInboxPayload keeps poll options and result counts", () => {
+  assert.deepEqual(
+    extractInboxPayload({
+      type: "poll",
+      poll: {
+        title: "Lunch?",
+        options: ["Pizza", "Sushi"],
+        results: [
+          { id: "a", name: "Pizza", count: 3 },
+          { id: "b", name: "Sushi", count: 1 },
+        ],
+        total: 4,
+        vote_limit: 0,
+      },
+    }),
+    {
+      header: null,
+      footer: null,
+      buttons: null,
+      sections: null,
+      quoted: null,
+      poll: {
+        question: "Lunch?",
+        options: ["Pizza", "Sushi"],
+        counts: [3, 1],
+        total: 4,
+        endTime: null,
+        multiSelect: true,
+        closed: false,
+        correctAnswer: null,
+      },
+    }
+  );
+
+  // Without results the counts default to zero and the total is derived.
+  const bare = extractInboxPayload({
+    type: "quiz",
+    quiz: { title: "2+2", options: ["3", "4"], correct_answer: "4" },
+  });
+  assert.deepEqual(bare?.poll, {
+    question: "2+2",
+    options: ["3", "4"],
+    counts: [0, 0],
+    total: 0,
+    endTime: null,
+    multiSelect: false,
+    closed: false,
+    correctAnswer: "4",
+  });
+});
+
+test("extractInboxPayload parses contact and contact-list cards", () => {
+  assert.deepEqual(
+    extractInboxPayload({ type: "contact", contact: { name: "Sara Ali", vcard: VCARD_SARA } }),
+    {
+      header: null,
+      footer: null,
+      buttons: null,
+      sections: null,
+      quoted: null,
+      contact: { name: "Sara Ali", phone: "97333123456" },
+    }
+  );
+
+  const list = extractInboxPayload({
+    type: "contact_list",
+    contact_list: { list: [{ name: "Sara Ali", vcard: VCARD_SARA }] },
+  });
+  assert.deepEqual(list?.contacts, [{ name: "Sara Ali", phone: "97333123456" }]);
+});
+
+test("extractInboxPayload keeps event, product, catalog and order cards", () => {
+  const event = extractInboxPayload({
+    type: "event",
+    event: {
+      name: "Kickoff",
+      description: "Q1 planning",
+      start: 1796800000,
+      join_link: "https://call.whatsapp.com/x",
+      is_canceled: false,
+    },
+  });
+  assert.deepEqual(event?.event, {
+    title: "Kickoff",
+    description: "Q1 planning",
+    startTime: 1796800000,
+    endTime: null,
+    locationName: null,
+    locationAddress: null,
+    joinLink: "https://call.whatsapp.com/x",
+    isCanceled: false,
+  });
+
+  const product = extractInboxPayload({
+    type: "product",
+    product: { catalog_id: { id: "cat-1" }, product_id: "sku-9" },
+  });
+  assert.deepEqual(product?.product, { catalogId: "cat-1", productId: "sku-9" });
+
+  const catalog = extractInboxPayload({
+    type: "catalog",
+    catalog: { title: "My shop", body: "Browse", url: "https://wa.me/c/1" },
+  });
+  assert.deepEqual(catalog?.catalog, {
+    title: "My shop",
+    body: "Browse",
+    url: "https://wa.me/c/1",
+  });
+
+  const order = extractInboxPayload({
+    type: "order",
+    order: {
+      order_id: "o-1",
+      title: "Cart",
+      currency: "BHD",
+      total_price: 12.5,
+      item_count: 3,
+      status: "new",
+    },
+  });
+  assert.deepEqual(order?.order, {
+    orderId: "o-1",
+    title: "Cart",
+    currency: "BHD",
+    totalPrice: 12.5,
+    itemCount: 3,
+    status: "new",
+  });
+});
+
+test("extractInboxPayload records view-once, animated and voice-length flags", () => {
+  const sticker = extractInboxPayload({
+    type: "sticker",
+    sticker: { id: "s-1", animated: true, view_once: true },
+  });
+  assert.deepEqual(sticker?.media, { viewOnce: true, animated: true, seconds: null });
+
+  const voice = extractInboxPayload({ type: "voice", voice: { id: "v-1", seconds: 12 } });
+  assert.deepEqual(voice?.media, { viewOnce: false, animated: false, seconds: 12 });
+
+  // A plain image carries no flags, so there is no payload at all.
+  assert.equal(extractInboxPayload({ type: "image", image: { id: "i-1" } }), null);
+});
+
+test("extractInboxPayload returns null for plain text", () => {
+  assert.equal(extractInboxPayload({ type: "text", text: { body: "hello" } }), null);
 });

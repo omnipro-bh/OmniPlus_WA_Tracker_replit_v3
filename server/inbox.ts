@@ -9,7 +9,7 @@ import { chatContacts, chatMessages, channels, departments, users } from "@share
 import type { Channel, InsertChatMessage } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
-import { fetchWhapiMedia, buildVcard } from "./whapi";
+import { fetchWhapiMedia, buildVcard, getWhapiProduct } from "./whapi";
 import {
   deleteWhapiMessage,
   forwardWhapiMessage,
@@ -2436,4 +2436,40 @@ export function registerInboxRoutes(app: Express) {
       }
     }
   });
+
+  // Catalog product details for an inbound "product" message. Inbound payloads
+  // only carry IDs; the card resolves name/price/image lazily. Any provider
+  // failure answers `product: null` and the UI keeps an id-only card.
+  app.get(
+    "/api/catalog/products/:productId",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const productId = String(req.params.productId ?? "").trim();
+        if (!productId) {
+          return res.status(400).json({ error: "productId is required" });
+        }
+
+        const channelId = parseOptionalId(req.query.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const userId = effectiveUserId(req);
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+        if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+          return res.json({ product: null });
+        }
+
+        const product = await getWhapiProduct(channel.whapiChannelToken, productId);
+        res.json({ product });
+      } catch (error: any) {
+        console.error("[Inbox] Product lookup error:", error?.message || error);
+        res.json({ product: null });
+      }
+    }
+  );
 }

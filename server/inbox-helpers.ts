@@ -11,6 +11,24 @@ export interface WhapiMediaFile {
   filename?: string;
   caption?: string;
   seconds?: number;
+  /** Sent as a view-once message (disappears after opening on the phone). */
+  view_once?: boolean;
+  /** Animated sticker. */
+  animated?: boolean;
+  preview?: string;
+}
+
+/** Poll / quiz content (identical shape in WHAPI's schema). */
+export interface WhapiPoll {
+  title?: string;
+  options?: string[];
+  vote_limit?: number;
+  end_time?: number;
+  hide_participant_name?: boolean;
+  allow_add_option?: boolean;
+  total?: number;
+  correct_answer?: string;
+  results?: Array<{ id?: string; name?: string; count?: number }>;
 }
 
 export interface WhapiInboxMessage {
@@ -40,12 +58,25 @@ export interface WhapiInboxMessage {
   sticker?: WhapiMediaFile;
   audio?: WhapiMediaFile;
   voice?: WhapiMediaFile;
-  location?: { latitude?: number; longitude?: number };
-  live_location?: { caption?: string; latitude?: number; longitude?: number };
-  contact?: { name?: string };
-  contact_list?: unknown;
-  poll?: { title?: string };
-  order?: { title?: string; order_id?: string };
+  location?: {
+    latitude?: number;
+    longitude?: number;
+    name?: string;
+    address?: string;
+    url?: string;
+  };
+  live_location?: {
+    caption?: string;
+    latitude?: number;
+    longitude?: number;
+    accuracy?: number;
+    speed?: number;
+    sequence_number?: number;
+  };
+  contact?: { name?: string; vcard?: string };
+  contact_list?: { list?: Array<{ name?: string; vcard?: string }> } | unknown;
+  poll?: WhapiPoll;
+  order?: { title?: string; order_id?: string; currency?: string; total_price?: number; item_count?: number; status?: string };
   template?: {
     body?: string;
     name?: string;
@@ -76,7 +107,11 @@ export interface WhapiInboxMessage {
       rows?: Array<{ id?: string; title?: string; description?: string }>;
     }>;
   };
-  buttons?: Array<{ type?: string; text?: string; id?: string }>;
+  buttons?: {
+    text?: string;
+    footer?: string;
+    buttons?: Array<{ type?: string; text?: string; id?: string }>;
+  };
   context?: {
     quoted_id?: string;
     quoted_type?: string;
@@ -86,6 +121,31 @@ export interface WhapiInboxMessage {
   action?: { type?: string; emoji?: string; target?: string; msg_id?: string; message_id?: string };
   reaction?: { emoji?: string; text?: string; msg_id?: string; message_id?: string; target?: string };
   system?: { body?: string };
+  // Additional message types WHAPI delivers that used to be dropped silently.
+  markdown?: { body?: string };
+  interactive_response?: {
+    type?: string;
+    body?: string;
+    native_flow?: { name?: string; response?: Record<string, unknown> };
+  };
+  group_invite?: { body?: string; title?: string; url?: string; invite_code?: string };
+  newsletter_invite?: { body?: string; title?: string; url?: string; newsletter_id?: string };
+  admin_invite?: { body?: string; title?: string; url?: string; newsletter_id?: string };
+  catalog?: { body?: string; title?: string; url?: string; catalog_id?: unknown };
+  product?: { catalog_id?: unknown; product_id?: string };
+  product_items?: { type?: string };
+  quiz?: WhapiPoll;
+  question?: { body?: string; total?: number };
+  event?: {
+    is_canceled?: boolean;
+    name?: string;
+    description?: string;
+    join_link?: string;
+    start?: number;
+  };
+  album?: { expectedImageCount?: number; expectedVideoCount?: number };
+  /** Call events; the display line is whatever text the provider includes. */
+  call?: { body?: string; status?: string; duration?: number };
 }
 
 const UNSUPPORTED_CHAT_SUFFIXES = ["@g.us", "@newsletter", "@broadcast", "@lid"];
@@ -171,6 +231,66 @@ function firstText(...values: Array<unknown>): string {
   return "";
 }
 
+/** Read an identity that may be a bare string or `{ id | phone }`. */
+function identityText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (value && typeof value === "object") {
+    const candidate = (value as any).id ?? (value as any).phone ?? (value as any).wa_id;
+    if (typeof candidate === "string") return candidate.trim();
+  }
+  return "";
+}
+
+function unescapeVcardText(value: string): string {
+  return value
+    .replace(/\\n/gi, " ")
+    .replace(/\\,/g, ",")
+    .replace(/\\;/g, ";")
+    .replace(/\\\\/g, "\\")
+    .trim();
+}
+
+/**
+ * Parse a vCard 3.0 block into a display name and a digits-only phone.
+ *
+ * WHAPI sends shared contacts as `{ name, vcard }`; the number only exists
+ * inside the vCard (`TEL;...;waid=<digits>:+<digits>`). Handles CRLF/LF,
+ * RFC 6350 line folding, and the `N:` fallback when `FN:` is absent.
+ */
+export function parseVcard(raw: unknown): { name: string; phone: string } | null {
+  const text = typeof raw === "string" ? raw.trim() : "";
+  if (!text) return null;
+
+  const unfolded = text.replace(/\r\n[ \t]/g, "").replace(/\n[ \t]/g, "");
+  const lines = unfolded.split(/\r\n|\n|\r/);
+  let name = "";
+  let phone = "";
+
+  for (const line of lines) {
+    const upper = line.toUpperCase();
+    if (!name && upper.startsWith("FN:")) {
+      name = unescapeVcardText(line.slice(3));
+      continue;
+    }
+    if (!name && upper.startsWith("N:")) {
+      const parts = line.slice(2).split(";").map(unescapeVcardText).filter(Boolean);
+      // N:family;given;additional;prefix;suffix → "given family"
+      name = [parts[1], parts[0]].filter(Boolean).join(" ").trim();
+      continue;
+    }
+    if (!phone && upper.startsWith("TEL")) {
+      const waid = /[;:]waid=([0-9]+)/i.exec(line)?.[1];
+      const colon = line.indexOf(":");
+      const afterColon = colon >= 0 ? line.slice(colon + 1) : "";
+      const digits = (waid || afterColon).replace(/\D/g, "");
+      if (digits) phone = digits;
+    }
+  }
+
+  if (!name && !phone) return null;
+  return { name: name || (phone ? `+${phone}` : ""), phone };
+}
+
 // Interactive bodies arrive as a plain string OR { text: "..." }; normalize both.
 function textOf(value: unknown): string {
   if (typeof value === "string") return value.trim();
@@ -227,6 +347,61 @@ export interface InboxPayload {
     type: string;
     text: string;
   } | null;
+  /** Static location shared in the chat. */
+  location?: {
+    latitude: number;
+    longitude: number;
+    name: string | null;
+    address: string | null;
+    url: string | null;
+  } | null;
+  /** Moving live location; every provider update carries fresh coordinates. */
+  liveLocation?: {
+    latitude: number;
+    longitude: number;
+    caption: string | null;
+    accuracy: number | null;
+    sequenceNumber: number | null;
+  } | null;
+  /** Poll / quiz with optional result counts. `count` mirrors `total`. */
+  poll?: {
+    question: string;
+    options: string[];
+    counts: number[];
+    total: number;
+    endTime: number | null;
+    multiSelect: boolean;
+    closed: boolean;
+    correctAnswer?: string | null;
+  } | null;
+  /** One shared contact card. */
+  contact?: { name: string; phone: string } | null;
+  /** A shared contact list. */
+  contacts?: Array<{ name: string; phone: string }> | null;
+  event?: {
+    title: string;
+    description: string | null;
+    startTime: number;
+    endTime: number | null;
+    locationName: string | null;
+    locationAddress: string | null;
+    joinLink?: string | null;
+    isCanceled?: boolean;
+  } | null;
+  /** A product from the business catalog (provider sends IDs only). */
+  product?: { catalogId: string | null; productId: string } | null;
+  /** A catalog link. */
+  catalog?: { title: string | null; body: string | null; url: string | null } | null;
+  order?: {
+    orderId: string | null;
+    title: string | null;
+    currency: string | null;
+    totalPrice: number | null;
+    itemCount: number | null;
+    status: string | null;
+  } | null;
+  /** Media flags that have no dedicated column (view once / animated / length). */
+  media?: { viewOnce: boolean; animated: boolean; seconds: number | null } | null;
 }
 
 // Message type → payload key holding the media descriptor.
@@ -297,13 +472,21 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
   const direct = firstText(
     message.text?.body,
     message.link_preview?.body,
+    message.markdown?.body,
+    message.interactive_response?.body,
     message.reply?.buttons_reply?.title,
     message.reply?.list_reply?.title,
     message.template?.body,
     message.hsm?.body,
     textOf(message.interactive?.body),
     message.list?.body,
-    message.list?.label
+    message.list?.label,
+    message.group_invite?.body,
+    message.newsletter_invite?.body,
+    message.admin_invite?.body,
+    message.catalog?.body,
+    message.question?.body,
+    message.call?.body
   );
   if (direct) return { content: direct, messageType, caption: null, media };
 
@@ -321,6 +504,7 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
   switch (messageType) {
     case "image":
     case "video":
+    case "short":
     case "gif":
     case "voice":
     case "audio":
@@ -368,12 +552,39 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
         caption: null,
         media: null,
       };
-    case "contact_list":
-      return { content: "[Contacts]", messageType, caption: null, media: null };
+    case "contact_list": {
+      const list = Array.isArray((message.contact_list as any)?.list)
+        ? ((message.contact_list as any).list as unknown[])
+        : [];
+      return {
+        content: list.length > 0 ? `[Contacts] ${list.length}` : "[Contacts]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
     case "poll": {
       const title = firstText(message.poll?.title);
       return {
         content: title ? `[Poll] ${title}` : "[Poll]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
+    case "quiz": {
+      const title = firstText(message.quiz?.title);
+      return {
+        content: title ? `[Quiz] ${title}` : "[Quiz]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
+    case "question": {
+      const body = firstText(message.question?.body);
+      return {
+        content: body ? `[Question] ${body}` : "[Question]",
         messageType,
         caption: null,
         media: null,
@@ -387,6 +598,79 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
         caption: null,
         media: null,
       };
+    }
+    case "event": {
+      const title = firstText(message.event?.name);
+      return {
+        content: title ? `[Event] ${title}` : "[Event]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
+    case "product": {
+      const id = firstText(message.product?.product_id);
+      return {
+        content: id ? `[Product] ${id}` : "[Product]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
+    case "product_items":
+      return { content: "[Products]", messageType, caption: null, media: null };
+    case "catalog": {
+      const title = firstText(message.catalog?.title, message.catalog?.body);
+      return {
+        content: title ? `[Catalog] ${title}` : "[Catalog]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
+    case "group_invite":
+    case "newsletter_invite":
+    case "admin_invite": {
+      const body = firstText(
+        message.group_invite?.title,
+        message.newsletter_invite?.title,
+        message.admin_invite?.title
+      );
+      return {
+        content: body ? `[Invite] ${body}` : "[Invite link]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
+    case "call": {
+      const body = firstText(message.call?.body, message.system?.body);
+      return { content: body || "[Call]", messageType, caption: null, media: null };
+    }
+    case "story":
+      return { content: "[Story]", messageType, caption: null, media: null };
+    case "pin":
+      return { content: "[Pinned message]", messageType, caption: null, media: null };
+    case "carousel":
+      return { content: "[Carousel]", messageType, caption: null, media: null };
+    case "album": {
+      const images = Number(message.album?.expectedImageCount ?? 0) || 0;
+      const videos = Number(message.album?.expectedVideoCount ?? 0) || 0;
+      const total = images + videos;
+      return {
+        content: total > 0 ? `[Album] ${total} item${total === 1 ? "" : "s"}` : "[Album]",
+        messageType,
+        caption: null,
+        media: null,
+      };
+    }
+    case "interactive_response": {
+      const body = firstText(message.interactive_response?.body);
+      return { content: body || "[Response]", messageType, caption: null, media: null };
+    }
+    case "markdown": {
+      const body = firstText(message.markdown?.body);
+      return { content: body || "[Message]", messageType, caption: null, media: null };
     }
 
     // Templates (WHAPI calls these "hsm" or "template"): prefer the body, then
@@ -426,8 +710,13 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
         media: null,
       };
 
+    case "link_preview":
+      return { content: "[Link]", messageType, caption: null, media: null };
+    case "reply":
+      return { content: "[Reply]", messageType, caption: null, media: null };
+
     case "buttons": {
-      const buttons = buttonsText(message.buttons);
+      const buttons = buttonsText(message.buttons?.buttons);
       return {
         content: buttons || "[Buttons]",
         messageType,
@@ -436,15 +725,27 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
       };
     }
 
-    // Reactions, system notices, calls and unknown events are not inbox rows.
+    // Reactions and system notices are not inbox rows; everything else is
+    // stored (with a neutral placeholder) so a conversation never silently
+    // loses a message.
     case "action":
     case "system":
-    case "call":
-    case "unknown":
       return null;
 
-    default:
-      return null;
+    case "unknown":
+      return { content: "[Unsupported message]", messageType, caption: null, media: null };
+
+    default: {
+      // Never drop a message the CRM cannot classify: keep a visible marker.
+      const declared = String(message.type ?? "").trim().toLowerCase();
+      if (!declared) return null;
+      return {
+        content: "[Unsupported message]",
+        messageType: declared.slice(0, 50),
+        caption: null,
+        media: null,
+      };
+    }
   }
 }
 
@@ -557,38 +858,198 @@ function quotedPayload(message: WhapiInboxMessage): InboxPayload["quoted"] {
 }
 
 /**
- * Extract the structured rich-message payload (header, footer, buttons, list
- * sections, quoted reply) for template/interactive/list/quote messages. Null
- * when there is nothing structured to render.
+ * Extract the structured payload for a message: header/footer/buttons/sections,
+ * the quoted reply, and the rich cards for location, live location, poll,
+ * contact, event, catalog, product and order. Null when there is nothing
+ * structured to render.
  */
 export function extractInboxPayload(message: WhapiInboxMessage): InboxPayload | null {
   const type = String(message.type ?? "").toLowerCase();
-  const quoted = quotedPayload(message);
-
-  let header: string | null = null;
-  let footer: string | null = null;
-  let buttons: InboxPayload["buttons"] = null;
-  let sections: InboxPayload["sections"] = null;
+  const payload: InboxPayload = {
+    header: null,
+    footer: null,
+    buttons: null,
+    sections: null,
+    quoted: quotedPayload(message),
+  };
 
   if (type === "hsm" || type === "template") {
-    header = hsmHeaderText(message.hsm) || firstText(message.template?.header?.text) || null;
-    footer = firstText(message.hsm?.footer, (message.template as any)?.footer) || null;
-    buttons = normalizeButtons(message.hsm?.buttons ?? (message.template as any)?.buttons);
+    payload.header =
+      hsmHeaderText(message.hsm) || firstText(message.template?.header?.text) || null;
+    payload.footer = firstText(message.hsm?.footer, (message.template as any)?.footer) || null;
+    payload.buttons = normalizeButtons(
+      message.hsm?.buttons ?? (message.template as any)?.buttons
+    );
   } else if (type === "interactive") {
-    header = firstText(message.interactive?.header) || null;
-    footer = firstText(message.interactive?.footer) || null;
-    buttons = normalizeButtons(message.interactive?.buttons);
+    payload.header = firstText(message.interactive?.header) || null;
+    payload.footer = firstText(message.interactive?.footer) || null;
+    payload.buttons = normalizeButtons(message.interactive?.buttons);
   } else if (type === "list") {
-    header = firstText(message.list?.header) || null;
-    footer = firstText(message.list?.footer) || null;
-    sections = normalizeSections((message.list as any)?.sections);
+    payload.header = firstText(message.list?.header) || null;
+    payload.footer = firstText(message.list?.footer) || null;
+    payload.sections = normalizeSections((message.list as any)?.sections);
+  } else if (type === "buttons") {
+    payload.header = firstText(message.buttons?.text) || null;
+    payload.footer = firstText(message.buttons?.footer) || null;
+    payload.buttons = normalizeButtons(message.buttons?.buttons);
   }
 
-  if (!header && !footer && !buttons && !sections && !quoted) {
-    return null;
+  // Static location.
+  const location = message.location;
+  if (location && Number.isFinite(location.latitude) && Number.isFinite(location.longitude)) {
+    payload.location = {
+      latitude: Number(location.latitude),
+      longitude: Number(location.longitude),
+      name: firstText(location.name) || null,
+      address: firstText(location.address) || null,
+      url: firstText(location.url) || null,
+    };
   }
 
-  return { header, footer, buttons, sections, quoted };
+  // Moving live location (each provider update is a separate message).
+  const live = message.live_location;
+  if (live && Number.isFinite(live.latitude) && Number.isFinite(live.longitude)) {
+    const accuracy = Number(live.accuracy);
+    const sequence = Number(live.sequence_number);
+    payload.liveLocation = {
+      latitude: Number(live.latitude),
+      longitude: Number(live.longitude),
+      caption: firstText(live.caption) || null,
+      accuracy: Number.isFinite(accuracy) ? accuracy : null,
+      sequenceNumber: Number.isFinite(sequence) ? sequence : null,
+    };
+  }
+
+  // Poll / quiz, with result counts when the provider includes them.
+  const poll = message.poll ?? message.quiz;
+  if (poll && Array.isArray(poll.options) && poll.options.length > 0) {
+    const options = poll.options.map((option) => String(option));
+    const results = Array.isArray(poll.results) ? poll.results : [];
+    const counts = options.map((option, index) => {
+      const byName = results.find((result) => String(result?.name ?? "") === option);
+      if (byName && Number.isFinite(Number(byName.count))) return Number(byName.count);
+      const byIndex = results[index];
+      return byIndex && Number.isFinite(Number(byIndex.count)) ? Number(byIndex.count) : 0;
+    });
+    const computedTotal = counts.reduce((sum, value) => sum + value, 0);
+    const total = Number.isFinite(Number(poll.total)) ? Number(poll.total) : computedTotal;
+    const rawEnd = Number(poll.end_time);
+    const endTime = Number.isFinite(rawEnd) && rawEnd > 0 ? rawEnd : null;
+    payload.poll = {
+      question: firstText(poll.title) || "Poll",
+      options,
+      counts,
+      total,
+      endTime,
+      multiSelect: Number(poll.vote_limit) === 0,
+      closed: endTime !== null && endTime * 1000 < Date.now(),
+      correctAnswer: firstText(poll.correct_answer) || null,
+    };
+  }
+
+  // Contact card(s). The number only exists inside the vCard.
+  const single = parseVcard(message.contact?.vcard);
+  const singleName = firstText(message.contact?.name);
+  if (single || singleName) {
+    payload.contact = {
+      name: singleName || single?.name || "",
+      phone: single?.phone || "",
+    };
+  }
+  const rawList = (message.contact_list as any)?.list;
+  if (Array.isArray(rawList)) {
+    const contacts: Array<{ name: string; phone: string }> = [];
+    for (const entry of rawList as any[]) {
+      const parsed = parseVcard(entry?.vcard);
+      const name = firstText(entry?.name) || parsed?.name || "";
+      const phone = parsed?.phone || "";
+      if (name || phone) contacts.push({ name, phone });
+    }
+    if (contacts.length > 0) payload.contacts = contacts;
+  }
+
+  // Event / appointment invitation.
+  const event = message.event;
+  if (event) {
+    const start = Number(event.start);
+    payload.event = {
+      title: firstText(event.name) || "Event",
+      description: firstText(event.description) || null,
+      startTime: Number.isFinite(start) && start > 0 ? start : 0,
+      endTime: null,
+      locationName: null,
+      locationAddress: null,
+      joinLink: firstText(event.join_link) || null,
+      isCanceled: event.is_canceled === true,
+    };
+  }
+
+  // Product shared from the business catalog (provider sends IDs only).
+  if (message.product) {
+    const productId = firstText(message.product.product_id);
+    if (productId) {
+      payload.product = {
+        catalogId: identityText(message.product.catalog_id) || null,
+        productId,
+      };
+    }
+  }
+
+  // Catalog link.
+  if (message.catalog) {
+    const title = firstText(message.catalog.title) || null;
+    const body = firstText(message.catalog.body) || null;
+    const url = firstText(message.catalog.url) || null;
+    if (title || body || url) payload.catalog = { title, body, url };
+  }
+
+  // Order placed in the chat.
+  if (message.order) {
+    const totalPrice = Number(message.order.total_price);
+    const itemCount = Number(message.order.item_count);
+    payload.order = {
+      orderId: firstText(message.order.order_id) || null,
+      title: firstText(message.order.title) || null,
+      currency: firstText(message.order.currency) || null,
+      totalPrice: Number.isFinite(totalPrice) ? totalPrice : null,
+      itemCount: Number.isFinite(itemCount) ? itemCount : null,
+      status: firstText(message.order.status) || null,
+    };
+  }
+
+  // Media flags that have no dedicated column.
+  const mediaKey = MEDIA_PAYLOAD_KEYS[type];
+  if (mediaKey) {
+    const file = message[mediaKey] as WhapiMediaFile | undefined;
+    if (file && typeof file === "object") {
+      const seconds = Number(file.seconds);
+      const flags = {
+        viewOnce: file.view_once === true,
+        animated: file.animated === true,
+        seconds: Number.isFinite(seconds) && seconds > 0 ? seconds : null,
+      };
+      if (flags.viewOnce || flags.animated || flags.seconds !== null) payload.media = flags;
+    }
+  }
+
+  const isEmpty =
+    !payload.header &&
+    !payload.footer &&
+    !payload.buttons &&
+    !payload.sections &&
+    !payload.quoted &&
+    !payload.location &&
+    !payload.liveLocation &&
+    !payload.poll &&
+    !payload.contact &&
+    !payload.contacts &&
+    !payload.event &&
+    !payload.product &&
+    !payload.catalog &&
+    !payload.order &&
+    !payload.media;
+
+  return isEmpty ? null : payload;
 }
 
 /**
