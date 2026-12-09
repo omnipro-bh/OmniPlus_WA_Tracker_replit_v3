@@ -134,6 +134,26 @@ function saveInboxMedia(dataUrl: string): { url: string; mimeType: string; fileN
   return { url: `${UPLOADS_URL_PREFIX}/${fileName}`, mimeType, fileName };
 }
 
+/**
+ * Resolve a stored media reference to a value WHAPI accepts in the `media`
+ * field: a public URL (upload-from-url), or the provider media id (no upload).
+ */
+function resolveOriginalMedia(
+  mediaUrl: string | null | undefined,
+  mediaId: string | null | undefined
+): string | null {
+  if (mediaUrl) {
+    if (/^https?:\/\//i.test(mediaUrl)) return mediaUrl;
+    if (mediaUrl.startsWith("/")) {
+      const origin = process.env.APP_ORIGIN || "https://wt.omniplus-bh.com";
+      return `${origin.replace(/\/+$/, "")}${mediaUrl}`;
+    }
+    return mediaUrl;
+  }
+  if (mediaId) return mediaId;
+  return null;
+}
+
 const TEMPLATE_MEDIA_MIME: Record<string, string> = {
   jpg: "image/jpeg",
   jpeg: "image/jpeg",
@@ -1625,10 +1645,11 @@ export function registerInboxRoutes(app: Express) {
         const isEvent = kind === "event";
         const isContact = kind === "contact";
         const isRich = isLocation || isPoll || isEvent || isContact;
-        // Editing in place: `edit` carries the provider id of the event to change.
+        // Editing in place: `edit` carries the provider id of the message to change.
         const editMessageId = String(req.body?.edit ?? "").trim();
-        if (editMessageId && !isEvent) {
-          return res.status(400).json({ error: "Only events can be edited in place" });
+        const isText = !isNote && !isMedia && !isRich;
+        if (editMessageId && !(isText || isMedia || isEvent)) {
+          return res.status(400).json({ error: "This message type cannot be edited" });
         }
 
         if (isNote) {
@@ -1638,7 +1659,7 @@ export function registerInboxRoutes(app: Express) {
         } else if (!isMedia && !isRich && !body) {
           return res.status(400).json({ error: "Message body is required" });
         }
-        if (isMedia && !mediaData) {
+        if (isMedia && !mediaData && !editMessageId) {
           return res.status(400).json({ error: "Attachment data is required" });
         }
         if (body.length > MAX_MESSAGE_LENGTH) {
@@ -1814,13 +1835,37 @@ export function registerInboxRoutes(app: Express) {
         let row: InsertChatMessage;
 
         if (isMedia) {
-          const savedMedia = saveInboxMedia(mediaData);
-          if (!savedMedia) {
-            return res.status(400).json({ error: "Invalid attachment data" });
+          let mediaToSend = mediaData;
+          let savedMedia: { url: string; mimeType: string; fileName: string } | null = null;
+
+          if (editMessageId) {
+            // Caption edit: re-use the original media instead of uploading new data.
+            const [original] = await db
+              .select({ mediaUrl: chatMessages.mediaUrl, mediaId: chatMessages.mediaId })
+              .from(chatMessages)
+              .where(
+                and(
+                  eq(chatMessages.channelId, channel.id),
+                  eq(chatMessages.providerMessageId, editMessageId)
+                )
+              )
+              .limit(1);
+            mediaToSend = resolveOriginalMedia(original?.mediaUrl, original?.mediaId) ?? "";
+            if (!mediaToSend) {
+              return res
+                .status(400)
+                .json({ error: "Cannot edit this attachment: original media is unavailable" });
+            }
+          } else {
+            savedMedia = saveInboxMedia(mediaData);
+            if (!savedMedia) {
+              return res.status(400).json({ error: "Invalid attachment data" });
+            }
           }
+
           result = await messaging.sendMessage(channel, phone, {
             kind: "media",
-            media: mediaData,
+            media: mediaToSend,
             caption: caption || undefined,
             mediaType:
               mediaType === "image"
@@ -1832,21 +1877,22 @@ export function registerInboxRoutes(app: Express) {
                     : mediaType === "sticker"
                       ? "Sticker"
                       : "Document",
+            edit: editMessageId || undefined,
           });
           row = {
             userId,
             channelId: channel.id,
             provider: "whapi",
-            providerMessageId: providerMessageIdOf(result),
+            providerMessageId: editMessageId || providerMessageIdOf(result),
             contactPhone: phone,
             contactName: knownContact?.contactName ?? null,
             direction: "out",
             content: caption,
             messageType: mediaType,
-            mediaUrl: savedMedia.url,
+            mediaUrl: savedMedia ? savedMedia.url : null,
             mediaType: mediaType,
-            mediaMimeType: savedMedia.mimeType,
-            mediaFileName: savedMedia.fileName,
+            mediaMimeType: savedMedia ? savedMedia.mimeType : null,
+            mediaFileName: savedMedia ? savedMedia.fileName : null,
             caption: caption || null,
             status: "sent",
             readAt: now,
@@ -1973,12 +2019,13 @@ export function registerInboxRoutes(app: Express) {
           result = await messaging.sendMessage(channel, phone, {
             kind: "text",
             body,
+            edit: editMessageId || undefined,
           });
           row = {
             userId,
             channelId: channel.id,
             provider: "whapi",
-            providerMessageId: providerMessageIdOf(result),
+            providerMessageId: editMessageId || providerMessageIdOf(result),
             contactPhone: phone,
             contactName: knownContact?.contactName ?? null,
             direction: "out",
@@ -1991,8 +2038,8 @@ export function registerInboxRoutes(app: Express) {
 
         let saved: any;
         if (editMessageId) {
-          // Editing an event in place: update the existing row and preserve its
-          // RSVP list (responses live on the payload, not on the send body).
+          // Editing an existing message in place: update the row and, for
+          // events, preserve the RSVP list (responses live on the payload).
           const [existing] = await db
             .select({ id: chatMessages.id, payload: chatMessages.payload })
             .from(chatMessages)
@@ -2004,22 +2051,46 @@ export function registerInboxRoutes(app: Express) {
             )
             .limit(1);
 
-          const prior = messagePayloadObject(existing ?? null);
-          const priorEvent = (prior.event ?? {}) as Record<string, any>;
-          const responses = Array.isArray(priorEvent.responses) ? priorEvent.responses : [];
-          const eventPayload = (row.payload as any)?.event ?? {};
-          const mergedPayload = { event: { ...eventPayload, responses } };
-
           if (existing) {
-            [saved] = await db
-              .update(chatMessages)
-              .set({ content: row.content, payload: mergedPayload, status: "sent", updatedAt: now })
-              .where(eq(chatMessages.id, existing.id))
-              .returning();
+            if (isEvent) {
+              const prior = messagePayloadObject(existing);
+              const responses = Array.isArray(prior.event?.responses)
+                ? prior.event.responses
+                : [];
+              const eventPayload = (row.payload as any)?.event ?? {};
+              [saved] = await db
+                .update(chatMessages)
+                .set({
+                  content: row.content,
+                  payload: { event: { ...eventPayload, responses } },
+                  status: "sent",
+                  updatedAt: now,
+                })
+                .where(eq(chatMessages.id, existing.id))
+                .returning();
+            } else if (isMedia) {
+              [saved] = await db
+                .update(chatMessages)
+                .set({
+                  content: row.content,
+                  caption: caption || null,
+                  status: "sent",
+                  updatedAt: now,
+                })
+                .where(eq(chatMessages.id, existing.id))
+                .returning();
+            } else {
+              // Text edit: replace the text only.
+              [saved] = await db
+                .update(chatMessages)
+                .set({ content: row.content, status: "sent", updatedAt: now })
+                .where(eq(chatMessages.id, existing.id))
+                .returning();
+            }
           } else {
             [saved] = await db
               .insert(chatMessages)
-              .values({ ...row, payload: mergedPayload })
+              .values(row)
               .onConflictDoNothing({ target: [chatMessages.channelId, chatMessages.providerMessageId] })
               .returning();
           }

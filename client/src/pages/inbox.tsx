@@ -25,6 +25,7 @@ import {
   MessageSquareText,
   Mic,
   Phone,
+  Pencil,
   Pin,
   Plus,
   Quote,
@@ -394,6 +395,20 @@ function eventParticipantInitials(participant: string, name?: string | null): st
   return label.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "?";
 }
 
+/** How long after sending an outbound message it can still be edited. */
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
+const EDITABLE_MEDIA_TYPES = new Set(["image", "document", "video", "audio", "sticker"]);
+
+/** True when the hover menu should offer "Edit" for this message. */
+function isEditable(message: InboxMessage): boolean {
+  if (message.direction !== "out" || message.isPrivate) return false;
+  if (!message.providerMessageId) return false;
+  if (Date.now() - Date.parse(message.createdAt) > EDIT_WINDOW_MS) return false;
+  const type = (message.messageType || "").toLowerCase();
+  if (type === "text") return true;
+  return EDITABLE_MEDIA_TYPES.has(type);
+}
+
 /** Friendly device label for the contact information panel. */
 function deviceLabel(deviceType: string | null): string {
   switch (deviceType) {
@@ -522,6 +537,7 @@ export default function Inbox() {
   const [membersOpen, setMembersOpen] = useState(false);
   const [groupsManagerOpen, setGroupsManagerOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [editingMessage, setEditingMessage] = useState<InboxMessage | null>(null);
   const [attachment, setAttachment] = useState<{
     dataUrl: string;
     mediaType: "image" | "document" | "video" | "audio" | "sticker";
@@ -794,6 +810,7 @@ export default function Inbox() {
     setContactNotes(selectedConversation?.notes ?? "");
     setContactTags(selectedConversation?.tags ?? []);
     setAttachment(null);
+    setEditingMessage(null);
     setEmojiPickerOpen(false);
     setHighlightMessageId(null);
   }, [selectedPhone, selectedConversation?.notes, selectedConversation?.tags]);
@@ -990,6 +1007,8 @@ export default function Inbox() {
     fileName?: string;
     kind?: "location" | "poll" | "event" | "contact";
     note?: boolean;
+    /** Provider message ID to edit in place (text or media caption). */
+    edit?: string;
     location?: { latitude: number; longitude: number; name?: string; address?: string };
     poll?: { title: string; options: string[]; count?: number };
     contact?: { name: string; phone: string };
@@ -1016,6 +1035,7 @@ export default function Inbox() {
           caption: payload.caption,
           kind: payload.kind,
           note: payload.note,
+          edit: payload.edit,
           location: payload.location,
           poll: payload.poll,
           contact: payload.contact,
@@ -1103,11 +1123,22 @@ export default function Inbox() {
 
       return { previous };
     },
-    onSuccess: (saved) => {
-      queryClient.setQueryData<MessagesResponse>(messagesKey, (old) => ({
-        messages: [...(old?.messages ?? []).filter((message) => message.id > 0), saved],
-        hasMore: old?.hasMore ?? false,
-      }));
+    onSuccess: (saved, payload) => {
+      if (payload.edit) {
+        // Editing in place: replace the existing row rather than appending a
+        // duplicate (the server returns the updated row with the same id).
+        queryClient.setQueryData<MessagesResponse>(messagesKey, (old) => ({
+          messages: (old?.messages ?? []).map((message) =>
+            message.id === saved.id ? saved : message
+          ),
+          hasMore: old?.hasMore ?? false,
+        }));
+      } else {
+        queryClient.setQueryData<MessagesResponse>(messagesKey, (old) => ({
+          messages: [...(old?.messages ?? []).filter((message) => message.id > 0), saved],
+          hasMore: old?.hasMore ?? false,
+        }));
+      }
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
       setAttachment(null);
     },
@@ -1126,9 +1157,54 @@ export default function Inbox() {
     },
   });
 
+  const startEdit = (message: InboxMessage) => {
+    const type = (message.messageType || "").toLowerCase();
+    const isMedia = EDITABLE_MEDIA_TYPES.has(type);
+    setEditingMessage(message);
+    setNoteMode(false);
+    setAttachment(null);
+    setAttachMenuOpen(false);
+    setDraft(isMedia ? (message.caption ?? "") : message.content);
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  const cancelEdit = () => {
+    setEditingMessage(null);
+    setDraft("");
+  };
+
   const handleSend = () => {
     if (!selectedPhone || !selectedChannelId || sendMutation.isPending) return;
     const body = draft.trim();
+
+    // Editing an outbound message in place (text or media caption).
+    if (editingMessage) {
+      const edit = editingMessage.providerMessageId;
+      if (!edit) {
+        toast({
+          title: "This message cannot be edited",
+          description: "No provider message id is stored for it.",
+          variant: "destructive",
+        });
+        return;
+      }
+      if (!body) return;
+      const type = (editingMessage.messageType || "").toLowerCase();
+      const isMedia = EDITABLE_MEDIA_TYPES.has(type);
+      setDraft("");
+      setEditingMessage(null);
+      sendMutation.mutate({
+        phone: selectedPhone,
+        channelId: selectedChannelId,
+        body: isMedia ? "" : body,
+        mediaType: isMedia
+          ? ((editingMessage.mediaType || editingMessage.messageType) as SendPayload["mediaType"])
+          : undefined,
+        caption: isMedia ? body : undefined,
+        edit,
+      });
+      return;
+    }
 
     if (noteMode) {
       if (!body) return;
@@ -2283,7 +2359,7 @@ export default function Inbox() {
     <div className="flex h-[calc(100vh-7rem)] min-h-[520px] gap-4">
       {/* Conversation list */}
       <Card className="flex w-80 shrink-0 flex-col overflow-hidden">
-        <div className="space-y-2 border-b p-3">
+        <div className="shrink-0 space-y-2 border-b p-3">
           <div className="flex items-center justify-between">
             <h1 className="flex items-center gap-2 text-lg font-semibold">
               <MessageSquare className="h-5 w-5" />
@@ -2890,6 +2966,18 @@ export default function Inbox() {
                             >
                               {!isPrivate && (
                                 <>
+                                  {outbound && isEditable(message) && (
+                                    <Button
+                                      variant="ghost"
+                                      size="icon"
+                                      className="h-6 w-6"
+                                      title="Edit"
+                                      aria-label="Edit message"
+                                      onClick={() => startEdit(message)}
+                                    >
+                                      <Pencil className="h-3.5 w-3.5" />
+                                    </Button>
+                                  )}
                                   <Button
                                     variant="ghost"
                                     size="icon"
@@ -3215,6 +3303,24 @@ export default function Inbox() {
                   Note
                 </button>
               </div>
+              {editingMessage && (
+                <div className="mb-2 flex items-center gap-2 rounded-md border bg-muted/60 px-2 py-1.5 text-xs">
+                  <Pencil className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                    Editing message
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-6 w-6 shrink-0"
+                    onClick={cancelEdit}
+                    aria-label="Cancel editing"
+                    data-testid="button-cancel-edit"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              )}
               <form
                 className="flex items-end gap-2"
                 onSubmit={(event) => {
@@ -3551,16 +3657,25 @@ export default function Inbox() {
                 </div>
                 <Button
                   type="submit"
-                  size="icon"
+                  size={editingMessage ? "default" : "icon"}
                   disabled={(!draft.trim() && !attachment) || sendMutation.isPending}
-                  aria-label={noteMode ? "Save note" : "Send message"}
+                  aria-label={
+                    editingMessage ? "Save edit" : noteMode ? "Save note" : "Send message"
+                  }
                   className={cn(
-                    noteMode && "bg-amber-500 text-amber-950 hover:bg-amber-400"
+                    editingMessage
+                      ? "h-9 gap-1.5 px-3"
+                      : noteMode && "bg-amber-500 text-amber-950 hover:bg-amber-400"
                   )}
                   data-testid="button-inbox-send"
                 >
                   {sendMutation.isPending ? (
                     <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : editingMessage ? (
+                    <>
+                      <Pencil className="h-4 w-4" />
+                      Save Edit
+                    </>
                   ) : noteMode ? (
                     <StickyNote className="h-4 w-4" />
                   ) : (

@@ -40,6 +40,8 @@ export interface InteractiveAction {
 export interface TextMessage {
   kind: "text";
   body: string;
+  /** Message ID to edit in place. */
+  edit?: string;
 }
 
 export interface InteractiveMessage {
@@ -58,6 +60,8 @@ export interface MediaMessage {
   media: string;
   caption?: string;
   mediaType?: string;
+  /** Message ID to edit in place (caption only). */
+  edit?: string;
 }
 
 export interface LocationMessage {

@@ -1118,6 +1118,7 @@ export async function sendCarouselMessage(channelToken: string, payload: {
 export async function sendTextMessage(channelToken: string, payload: {
   to: string;
   body: string;
+  edit?: string;
 }) {
   const authToken = channelToken.startsWith("Bearer ") ? channelToken : `Bearer ${channelToken}`;
   
@@ -1159,6 +1160,8 @@ export async function sendMediaMessage(channelToken: string, payload: {
   media: string;
   caption?: string;
   mediaType?: string;
+  /** Message ID of the media message to edit in place (caption only). */
+  edit?: string;
 }) {
   const authToken = channelToken.startsWith("Bearer ") ? channelToken : `Bearer ${channelToken}`;
   
@@ -1185,6 +1188,9 @@ export async function sendMediaMessage(channelToken: string, payload: {
   
   if (payload.caption) {
     mediaPayload.caption = payload.caption;
+  }
+  if (payload.edit) {
+    mediaPayload.edit = payload.edit;
   }
   
   const response = await fetch(`https://gate.whapi.cloud/messages/${whapiMediaType}`, {
