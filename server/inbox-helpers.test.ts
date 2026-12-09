@@ -5,6 +5,7 @@ import {
   extractInboxContent,
   extractInboxEventEdit,
   extractInboxEventResponse,
+  extractInboxEventUpdate,
   extractInboxPayload,
   extractInboxReaction,
   groupChatPhone,
@@ -888,4 +889,48 @@ test("extractInboxPayload includes event responses", () => {
   assert.deepEqual(payload?.event?.responses, [
     { participant: "97333123456", name: null, response: "GOING", timestamp: 1 },
   ]);
+});
+test("extractInboxEventUpdate reads the full RSVP list from a messages.patch update", () => {
+  assert.deepEqual(
+    extractInboxEventUpdate({
+      id: "PsqoukUxtrbn898-wJAWqd0L7g",
+      trigger: { type: "action", action: { type: "event_response", target: "PsqoukUxtrbn898-hRK58AwAkMU" } },
+      before_update: { type: "event", event: { name: "Test 3", responses: [] } },
+      after_update: {
+        type: "event",
+        chat_id: "97339116526@s.whatsapp.net",
+        event: {
+          name: "Test 3",
+          responses: [
+            { participant: "97339116526@s.whatsapp.net", response: "GOING", timestamp: 1796817344 },
+          ],
+        },
+      },
+      changes: ["event"],
+    }),
+    {
+      targetId: "PsqoukUxtrbn898-wJAWqd0L7g",
+      chatId: "97339116526@s.whatsapp.net",
+      responses: [
+        { participant: "97339116526", name: null, response: "GOING", timestamp: 1796817344 },
+      ],
+    }
+  );
+
+  // Defensive `content.responses` shape.
+  assert.deepEqual(
+    extractInboxEventUpdate({
+      id: "m1",
+      after_update: {
+        type: "event",
+        content: {
+          responses: [{ participant: "1234567890@s.whatsapp.net", response: "NOT_GOING", timestamp: 5 }],
+        },
+      },
+    })?.responses,
+    [{ participant: "1234567890", name: null, response: "NOT_GOING", timestamp: 5 }]
+  );
+
+  // Not an event update.
+  assert.equal(extractInboxEventUpdate({ id: "x", after_update: { type: "poll" } }), null);
 });

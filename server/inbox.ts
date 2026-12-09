@@ -41,6 +41,7 @@ import { UPLOADS_ROOT, UPLOADS_URL_PREFIX, resolveUploadPath } from "./uploads";
 import {
   extractInboxEventEdit,
   extractInboxEventResponse,
+  extractInboxEventUpdate,
   extractInboxReaction,
   normalizeDeviceType,
   normalizeInboxPhone,
@@ -321,9 +322,12 @@ export async function processWhapiInboxPayload(
   const whapiChannelId = String(payload?.channel_id ?? "").trim();
   const messages: WhapiInboxMessage[] = Array.isArray(payload?.messages) ? payload.messages : [];
   const statuses: any[] = Array.isArray(payload?.statuses) ? payload.statuses : [];
+  const messageUpdates: any[] = Array.isArray(payload?.messages_updates)
+    ? payload.messages_updates
+    : [];
 
   if (!whapiChannelId) return { stored: 0, statuses: 0, reactions: 0, reason: "missing_channel_id" };
-  if (messages.length === 0 && statuses.length === 0) {
+  if (messages.length === 0 && statuses.length === 0 && messageUpdates.length === 0) {
     return { stored: 0, statuses: 0, reactions: 0, reason: "no_messages" };
   }
 
@@ -415,6 +419,20 @@ export async function processWhapiInboxPayload(
   }
 
   const statusUpdates = statuses.length > 0 ? await applyWhapiStatuses(channel, statuses) : 0;
+
+  // `messages.patch` updates carry the full RSVP list for events (with the
+  // GOING / NOT_GOING value), which the `action.event_response` trigger omits.
+  for (const update of messageUpdates) {
+    const eventUpdate = extractInboxEventUpdate(update);
+    if (eventUpdate && eventUpdate.responses.length > 0) {
+      await applyInboxEventResponses(
+        channel.id,
+        eventUpdate.targetId,
+        eventUpdate.chatId,
+        eventUpdate.responses
+      );
+    }
+  }
 
   return { stored, statuses: statusUpdates, reactions };
 }
@@ -530,6 +548,59 @@ async function applyInboxEventResponse(
     await tx
       .update(chatMessages)
       .set({ payload: { ...payload, event: { ...event, responses: next } }, updatedAt: new Date() })
+      .where(eq(chatMessages.id, Number(row.id)));
+    return true;
+  });
+}
+
+/**
+ * Replace an event's full RSVP list from a `messages.patch` update. Unlike
+ * `applyInboxEventResponse` (which merges one participant), the patch carries
+ * the authoritative list including GOING / NOT_GOING, so it overwrites.
+ */
+async function applyInboxEventResponses(
+  channelId: number,
+  targetId: string | null,
+  chatId: string | null,
+  responses: Array<{ participant: string; name: string | null; response: string; timestamp: number | null }>
+): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    let row: any = null;
+    if (targetId) {
+      const stub = messageIdStub(targetId);
+      const locked = await tx.execute(sql`
+        SELECT id, payload FROM chat_messages
+        WHERE channel_id = ${channelId}
+          AND message_type = 'event'
+          AND (provider_message_id = ${targetId} OR provider_message_id LIKE ${stub + "-%"})
+        ORDER BY created_at DESC
+        LIMIT 1
+        FOR UPDATE
+      `);
+      row = ((locked as any).rows ?? [])[0];
+    }
+    if (!row && chatId) {
+      const phone = normalizeInboxPhone(chatId);
+      if (phone) {
+        const locked = await tx.execute(sql`
+          SELECT id, payload FROM chat_messages
+          WHERE channel_id = ${channelId}
+            AND contact_phone = ${phone}
+            AND message_type = 'event'
+          ORDER BY created_at DESC
+          LIMIT 1
+          FOR UPDATE
+        `);
+        row = ((locked as any).rows ?? [])[0];
+      }
+    }
+    if (!row) return false;
+
+    const payload = messagePayloadObject(row);
+    const event = (payload.event ?? {}) as Record<string, any>;
+    await tx
+      .update(chatMessages)
+      .set({ payload: { ...payload, event: { ...event, responses } }, updatedAt: new Date() })
       .where(eq(chatMessages.id, Number(row.id)));
     return true;
   });

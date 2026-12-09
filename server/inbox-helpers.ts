@@ -949,6 +949,38 @@ export function extractInboxEventEdit(
   };
 }
 
+/** A `messages.patch` update to an event message (carries the full RSVP list). */
+export interface InboxEventUpdate {
+  targetId: string | null;
+  chatId: string | null;
+  responses: InboxEventResponse[];
+}
+
+/**
+ * Extract an event's updated RSVP list from a `messages_updates` entry (WHAPI's
+ * `messages.patch` webhook). This is the only payload that carries the GOING /
+ * NOT_GOING value — it arrives under `after_update.event.responses`.
+ */
+export function extractInboxEventUpdate(update: unknown): InboxEventUpdate | null {
+  if (!update || typeof update !== "object") return null;
+  const record = update as Record<string, any>;
+  const after = record.after_update;
+  if (!after || typeof after !== "object") return null;
+  if (String(after.type ?? "").toLowerCase() !== "event") return null;
+
+  const responses =
+    normalizeEventResponses(after.event?.responses) ??
+    normalizeEventResponses(after.content?.responses);
+  if (!responses) return null;
+
+  const trigger = record.trigger;
+  return {
+    targetId: firstText(record.id, trigger?.action?.target) || null,
+    chatId: firstText(after.chat_id) || null,
+    responses,
+  };
+}
+
 function normalizeButtons(buttons: unknown): InboxPayload["buttons"] {  if (!Array.isArray(buttons)) return null;
   const normalized: Array<{ id: string; text: string }> = [];
   for (const button of buttons) {
