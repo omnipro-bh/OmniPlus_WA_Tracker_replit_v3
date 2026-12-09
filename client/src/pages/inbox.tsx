@@ -79,6 +79,7 @@ import {
   CallRow,
   MediaAttachment,
   MessagePayloadCards,
+  type InboxMessageLike,
 } from "@/components/inbox-message-bubbles";
 import QuickRepliesDialog from "@/components/quick-replies-settings";
 import { useToast } from "@/hooks/use-toast";
@@ -233,6 +234,11 @@ type InboxPayload = {
     locationAddress?: string | null;
     joinLink?: string | null;
     isCanceled?: boolean;
+    responses?: Array<{
+      participant: string;
+      response: "GOING" | "NOT_GOING" | "UNKNOWN";
+      timestamp: number | null;
+    }> | null;
   } | null;
   product?: { catalogId: string | null; productId: string } | null;
   catalog?: { title: string | null; body: string | null; url: string | null } | null;
@@ -367,6 +373,20 @@ function messageTime(iso: string): string {
   if (isToday(date)) return format(date, "HH:mm");
   if (isYesterday(date)) return `Yesterday, ${format(date, "HH:mm")}`;
   return format(date, "MMM dd, HH:mm");
+}
+
+/** Display an event RSVP participant identity (a JID/phone/username). */
+function eventParticipantLabel(participant: string): string {
+  const value = participant.trim();
+  if (!value) return "Unknown";
+  if (/^\d+$/.test(value)) return `+${value}`;
+  return value.replace(/@s\.whatsapp\.net$/, "");
+}
+
+/** Short initials for an event participant (no profile photo available). */
+function eventParticipantInitials(participant: string): string {
+  const label = eventParticipantLabel(participant);
+  return label.replace(/[^a-zA-Z0-9]/g, "").slice(0, 2).toUpperCase() || "?";
 }
 
 /** Friendly device label for the contact information panel. */
@@ -518,6 +538,17 @@ export default function Inbox() {
   });
   const [eventDialogOpen, setEventDialogOpen] = useState(false);
   const [eventForm, setEventForm] = useState({
+    title: "",
+    description: "",
+    startTime: "",
+    endTime: "",
+    locationName: "",
+    locationAddress: "",
+  });
+  // Event management (RSVP viewer + edit) for the card actions.
+  const [eventViewerMessage, setEventViewerMessage] = useState<InboxMessageLike | null>(null);
+  const [eventEditMessage, setEventEditMessage] = useState<InboxMessageLike | null>(null);
+  const [eventEditForm, setEventEditForm] = useState({
     title: "",
     description: "",
     startTime: "",
@@ -1988,6 +2019,121 @@ export default function Inbox() {
     });
   };
 
+  /** Convert an epoch-seconds timestamp to a local `datetime-local` input value. */
+  const toLocalInput = (epochSeconds: number): string => {
+    if (!Number.isFinite(epochSeconds) || epochSeconds <= 0) return "";
+    const date = new Date(epochSeconds * 1000);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return (
+      `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}` +
+      `T${pad(date.getHours())}:${pad(date.getMinutes())}`
+    );
+  };
+
+  const editEventMutation = useMutation({
+    mutationFn: async (payload: {
+      phone: string;
+      channelId: number;
+      edit: string;
+      event: {
+        title: string;
+        description?: string;
+        startTime: number;
+        endTime?: number;
+        locationName?: string;
+        locationAddress?: string;
+      };
+    }) => {
+      const res = await apiRequest(
+        "POST",
+        `/api/chats/${encodeURIComponent(payload.phone)}/send`,
+        {
+          channelId: payload.channelId,
+          kind: "event",
+          edit: payload.edit,
+          event: payload.event,
+        }
+      );
+      return (await res.json()) as { success: boolean; message: InboxMessage };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: messagesKey });
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      toast({ title: "Event updated" });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not update event",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const openEventViewer = (message: InboxMessageLike) => {
+    setEventViewerMessage(message);
+  };
+
+  const openEventEditor = (message: InboxMessageLike) => {
+    const event = message.payload?.event;
+    if (!event) return;
+    setEventEditMessage(message);
+    setEventEditForm({
+      title: event.title ?? "",
+      description: event.description ?? "",
+      startTime: toLocalInput(event.startTime),
+      endTime: toLocalInput(event.endTime ?? 0),
+      locationName: event.locationName ?? "",
+      locationAddress: event.locationAddress ?? "",
+    });
+  };
+
+  const submitEventEdit = () => {
+    if (!eventEditMessage) return;
+    const title = eventEditForm.title.trim();
+    const start = eventEditForm.startTime ? new Date(eventEditForm.startTime) : null;
+    const end = eventEditForm.endTime ? new Date(eventEditForm.endTime) : null;
+    if (!title) {
+      toast({ title: "Event title required", variant: "destructive" });
+      return;
+    }
+    if (!start || Number.isNaN(start.getTime())) {
+      toast({ title: "Event start time required", variant: "destructive" });
+      return;
+    }
+    if (end && end.getTime() < start.getTime()) {
+      toast({
+        title: "Invalid event time",
+        description: "The end time must be after the start time.",
+        variant: "destructive",
+      });
+      return;
+    }
+    const edit = eventEditMessage.providerMessageId;
+    if (!edit) {
+      toast({
+        title: "This event cannot be edited",
+        description: "No provider message id is stored for this event.",
+        variant: "destructive",
+      });
+      return;
+    }
+    editEventMutation.mutate({
+      phone: eventEditMessage.contactPhone,
+      channelId: eventEditMessage.channelId,
+      edit,
+      event: {
+        title,
+        description: eventEditForm.description.trim() || undefined,
+        startTime: Math.floor(start.getTime() / 1000),
+        endTime: end ? Math.floor(end.getTime() / 1000) : undefined,
+        locationName: eventEditForm.locationName.trim() || undefined,
+        locationAddress: eventEditForm.locationAddress.trim() || undefined,
+      },
+    });
+    setEventEditMessage(null);
+  };
+
   const insertQuickReplyText = (content: string) => {
     setDraft(content);
     setQuickReplyIndex(0);
@@ -2866,6 +3012,8 @@ export default function Inbox() {
                             message={message}
                             outbound={outbound}
                             liveLocationUpdates={liveLocationGroups.updates.get(message.id)}
+                            onViewParticipants={openEventViewer}
+                            onEditEvent={outbound ? openEventEditor : undefined}
                           />
                           {message.payload?.quoted && (
                             <div
@@ -3840,6 +3988,164 @@ export default function Inbox() {
             </Button>
             <Button onClick={sendEvent} data-testid="button-send-event">
               Send event
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Event participants (RSVP) */}
+      <Dialog
+        open={eventViewerMessage !== null}
+        onOpenChange={(open) => {
+          if (!open) setEventViewerMessage(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Participants</DialogTitle>
+            <DialogDescription>
+              {eventViewerMessage?.payload?.event?.title ?? "Event"} ·{" "}
+              {(eventViewerMessage?.payload?.event?.responses ?? []).length} response
+              {(eventViewerMessage?.payload?.event?.responses ?? []).length === 1 ? "" : "s"}
+            </DialogDescription>
+          </DialogHeader>
+          <ScrollArea className="max-h-[60vh]">
+            <div className="space-y-3">
+              {(() => {
+                const responses = eventViewerMessage?.payload?.event?.responses ?? [];
+                const going = responses.filter((response) => response.response === "GOING");
+                const notGoing = responses.filter(
+                  (response) => response.response === "NOT_GOING"
+                );
+                return (
+                  <>
+                    {going.length > 0 && (
+                      <div>
+                        <p className="mb-1 text-xs font-semibold">✅ {going.length} going</p>
+                        <ul className="space-y-1">
+                          {going.map((response, index) => (
+                            <li key={`going-${index}`} className="flex items-center gap-2 text-sm">
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[11px] font-semibold">
+                                {eventParticipantInitials(response.participant)}
+                              </span>
+                              {eventParticipantLabel(response.participant)}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {notGoing.length > 0 && (
+                      <div>
+                        <p className="mb-1 text-xs font-semibold">
+                          ❌ {notGoing.length} not going
+                        </p>
+                        <ul className="space-y-1">
+                          {notGoing.map((response, index) => (
+                            <li key={`notgoing-${index}`} className="flex items-center gap-2 text-sm">
+                              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold">
+                                {eventParticipantInitials(response.participant)}
+                              </span>
+                              {eventParticipantLabel(response.participant)}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {responses.length === 0 && (
+                      <p className="py-6 text-center text-sm text-muted-foreground">
+                        No responses yet.
+                      </p>
+                    )}
+                  </>
+                );
+              })()}
+            </div>
+          </ScrollArea>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEventViewerMessage(null)}>
+              Done
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit event */}
+      <Dialog
+        open={eventEditMessage !== null}
+        onOpenChange={(open) => {
+          if (!open) setEventEditMessage(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Edit event</DialogTitle>
+            <DialogDescription>Update the event details for everyone in this chat.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <Input
+              placeholder="Event title"
+              value={eventEditForm.title}
+              onChange={(event) =>
+                setEventEditForm((form) => ({ ...form, title: event.target.value }))
+              }
+              data-testid="input-event-edit-title"
+            />
+            <Textarea
+              placeholder="Description (optional)"
+              rows={3}
+              value={eventEditForm.description}
+              onChange={(event) =>
+                setEventEditForm((form) => ({ ...form, description: event.target.value }))
+              }
+            />
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground">Starts</label>
+              <Input
+                type="datetime-local"
+                value={eventEditForm.startTime}
+                onChange={(event) =>
+                  setEventEditForm((form) => ({ ...form, startTime: event.target.value }))
+                }
+                data-testid="input-event-edit-start"
+              />
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground">
+                Ends (optional)
+              </label>
+              <Input
+                type="datetime-local"
+                value={eventEditForm.endTime}
+                onChange={(event) =>
+                  setEventEditForm((form) => ({ ...form, endTime: event.target.value }))
+                }
+              />
+            </div>
+            <Input
+              placeholder="Location name (optional)"
+              value={eventEditForm.locationName}
+              onChange={(event) =>
+                setEventEditForm((form) => ({ ...form, locationName: event.target.value }))
+              }
+            />
+            <Input
+              placeholder="Location address (optional)"
+              value={eventEditForm.locationAddress}
+              onChange={(event) =>
+                setEventEditForm((form) => ({ ...form, locationAddress: event.target.value }))
+              }
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEventEditMessage(null)}>
+              Cancel
+            </Button>
+            <Button
+              onClick={submitEventEdit}
+              disabled={editEventMutation.isPending}
+              data-testid="button-save-event-edit"
+            >
+              {editEventMutation.isPending ? "Saving…" : "Save"}
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -74,6 +74,7 @@ export const whapiProvider: MessagingProvider = {
           degreesLongitude: message.degreesLongitude,
           locationName: message.locationName,
           locationAddress: message.locationAddress,
+          edit: message.edit,
         });
 
       case "contact":

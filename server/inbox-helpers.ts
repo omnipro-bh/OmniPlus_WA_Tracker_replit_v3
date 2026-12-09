@@ -31,6 +31,23 @@ export interface WhapiPoll {
   results?: Array<{ id?: string; name?: string; count?: number }>;
 }
 
+/** One RSVP on an event: who replied, how, and when. */
+export interface WhapiEventResponse {
+  participant?: unknown;
+  response?: string;
+  timestamp?: number;
+}
+
+/** WhatsApp "event" message content. */
+export interface WhapiEventContent {
+  is_canceled?: boolean;
+  name?: string;
+  description?: string;
+  join_link?: string;
+  start?: number;
+  responses?: WhapiEventResponse[];
+}
+
 export interface WhapiInboxMessage {
   id?: string;
   from_me?: boolean;
@@ -118,7 +135,18 @@ export interface WhapiInboxMessage {
     quoted_content?: Record<string, unknown>;
     quoted_author?: unknown;
   };
-  action?: { type?: string; emoji?: string; target?: string; msg_id?: string; message_id?: string };
+  action?: {
+    type?: string;
+    emoji?: string;
+    target?: string;
+    msg_id?: string;
+    message_id?: string;
+    /** RSVP action payload (`action.type === "event_response"`). */
+    event_response?: WhapiEventResponse;
+    /** Edited-message action payload (`action.type === "edit"|"edited"`). */
+    edited_type?: string;
+    edited_content?: { event?: WhapiEventContent } | Record<string, unknown>;
+  };
   reaction?: { emoji?: string; text?: string; msg_id?: string; message_id?: string; target?: string };
   system?: { body?: string };
   // Additional message types WHAPI delivers that used to be dropped silently.
@@ -136,13 +164,7 @@ export interface WhapiInboxMessage {
   product_items?: { type?: string };
   quiz?: WhapiPoll;
   question?: { body?: string; total?: number };
-  event?: {
-    is_canceled?: boolean;
-    name?: string;
-    description?: string;
-    join_link?: string;
-    start?: number;
-  };
+  event?: WhapiEventContent;
   album?: { expectedImageCount?: number; expectedVideoCount?: number };
   /** Call events; the display line is whatever text the provider includes. */
   call?: { body?: string; status?: string; duration?: number };
@@ -387,6 +409,12 @@ export interface InboxPayload {
     locationAddress: string | null;
     joinLink?: string | null;
     isCanceled?: boolean;
+    /** RSVPs: who replied GOING / NOT_GOING and when. */
+    responses?: Array<{
+      participant: string;
+      response: "GOING" | "NOT_GOING" | "UNKNOWN";
+      timestamp: number | null;
+    }> | null;
   } | null;
   /** A product from the business catalog (provider sends IDs only). */
   product?: { catalogId: string | null; productId: string } | null;
@@ -787,6 +815,119 @@ export function extractInboxReaction(
   return null;
 }
 
+type EventResponseValue = "GOING" | "NOT_GOING" | "UNKNOWN";
+
+function normalizeEventResponseValue(raw: unknown): EventResponseValue {
+  const value = String(raw ?? "").toUpperCase();
+  // WHAPI's example uses the misspelling "JOING"; accept it defensively.
+  if (value === "GOING" || value === "JOING") return "GOING";
+  if (value === "NOT_GOING" || value === "NOT GOING" || value === "NOTGOING") return "NOT_GOING";
+  return "UNKNOWN";
+}
+
+/** Reduce a participant identity (JID, phone, or { id, phone, username }) to a clean string. */
+function normalizeParticipantIdentity(value: unknown): string {
+  if (value && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const phone = record.phone;
+    const username = record.username;
+    const id = record.id;
+    if (typeof phone === "string") {
+      const digits = phone.replace(/\D/g, "");
+      if (digits.length >= 7) return digits;
+    }
+    if (typeof username === "string" && username.trim()) return username.trim();
+    if (typeof id === "string" && id.trim()) return id.trim();
+  }
+  const text = identityText(value);
+  if (!text) return "";
+  const local = text.split("@")[0];
+  const digits = local.replace(/\D/g, "");
+  return digits.length >= 7 ? digits : text;
+}
+
+export interface InboxEventResponse {
+  participant: string;
+  response: EventResponseValue;
+  timestamp: number | null;
+}
+
+/** Normalise an event's RSVP list, keeping the latest reply per participant. */
+export function normalizeEventResponses(raw: unknown): InboxEventResponse[] | null {
+  if (!Array.isArray(raw) || raw.length === 0) return null;
+  const byParticipant = new Map<string, InboxEventResponse>();
+  for (const entry of raw) {
+    const record = entry as Record<string, unknown> | null;
+    const participant = normalizeParticipantIdentity(record?.participant);
+    if (!participant) continue;
+    const timestamp = Number(record?.timestamp);
+    byParticipant.set(participant, {
+      participant,
+      response: normalizeEventResponseValue(record?.response),
+      timestamp: Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null,
+    });
+  }
+  return byParticipant.size > 0 ? Array.from(byParticipant.values()) : null;
+}
+
+/** An RSVP action: a participant replied GOING / NOT_GOING to an event. */
+export function extractInboxEventResponse(
+  message: WhapiInboxMessage
+): { targetId: string; participant: string; response: EventResponseValue; timestamp: number | null } | null {
+  const type = String(message?.type ?? "").toLowerCase();
+  if (type !== "action") return null;
+  const action = message.action;
+  if (!action || String(action.type ?? "").toLowerCase() !== "event_response") return null;
+  const targetId = firstText(action.target, action.msg_id, action.message_id);
+  if (!targetId) return null;
+  const participant = normalizeParticipantIdentity(action.event_response?.participant);
+  if (!participant) return null;
+  const timestamp = Number(action.event_response?.timestamp);
+  return {
+    targetId,
+    participant,
+    response: normalizeEventResponseValue(action.event_response?.response),
+    timestamp: Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null,
+  };
+}
+
+/** An edit action targeting an existing event message. */
+export function extractInboxEventEdit(
+  message: WhapiInboxMessage
+): {
+  targetId: string;
+  title: string | null;
+  description: string | null;
+  startTime: number | null;
+  joinLink: string | null;
+  isCanceled: boolean | null;
+  responses: InboxEventResponse[] | null;
+} | null {
+  const type = String(message?.type ?? "").toLowerCase();
+  if (type !== "action") return null;
+  const action = message.action;
+  if (!action) return null;
+  const actionType = String(action.type ?? "").toLowerCase();
+  if (actionType !== "edit" && actionType !== "edited") return null;
+  const targetId = firstText(action.target, action.msg_id, action.message_id);
+  if (!targetId) return null;
+  const edited = action.edited_content;
+  const event = (edited && typeof edited === "object" && (edited as any)?.event) || undefined;
+  if (!event) return null;
+  const editedType = String(action.edited_type ?? "").toLowerCase();
+  if (editedType && editedType !== "event") return null;
+  const start = Number(event.start);
+  return {
+    targetId,
+    title: firstText(event.name) || null,
+    description: firstText(event.description) || null,
+    startTime: Number.isFinite(start) && start > 0 ? start : null,
+    joinLink: firstText(event.join_link) || null,
+    isCanceled: typeof event.is_canceled === "boolean" ? event.is_canceled : null,
+    responses: normalizeEventResponses(event.responses),
+  };
+}
+
 function normalizeButtons(buttons: unknown): InboxPayload["buttons"] {  if (!Array.isArray(buttons)) return null;
   const normalized: Array<{ id: string; text: string }> = [];
   for (const button of buttons) {
@@ -972,6 +1113,7 @@ export function extractInboxPayload(message: WhapiInboxMessage): InboxPayload | 
   const event = message.event;
   if (event) {
     const start = Number(event.start);
+    const responses = normalizeEventResponses(event.responses);
     payload.event = {
       title: firstText(event.name) || "Event",
       description: firstText(event.description) || null,
@@ -981,6 +1123,7 @@ export function extractInboxPayload(message: WhapiInboxMessage): InboxPayload | 
       locationAddress: null,
       joinLink: firstText(event.join_link) || null,
       isCanceled: event.is_canceled === true,
+      responses,
     };
   }
 

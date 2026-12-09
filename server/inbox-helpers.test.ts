@@ -3,12 +3,15 @@ import test from "node:test";
 
 import {
   extractInboxContent,
+  extractInboxEventEdit,
+  extractInboxEventResponse,
   extractInboxPayload,
   extractInboxReaction,
   groupChatPhone,
   inboxMessageChatIds,
   inboxTimestampDate,
   normalizeDeviceType,
+  normalizeEventResponses,
   normalizeGroupId,
   normalizeGroupParticipants,
   normalizeInboxPhone,
@@ -709,6 +712,7 @@ test("extractInboxPayload keeps event, product, catalog and order cards", () => 
     locationAddress: null,
     joinLink: "https://call.whatsapp.com/x",
     isCanceled: false,
+    responses: null,
   });
 
   const product = extractInboxPayload({
@@ -764,4 +768,94 @@ test("extractInboxPayload records view-once, animated and voice-length flags", (
 
 test("extractInboxPayload returns null for plain text", () => {
   assert.equal(extractInboxPayload({ type: "text", text: { body: "hello" } }), null);
+});
+test("normalizeEventResponses keeps the latest reply per participant", () => {
+  assert.deepEqual(
+    normalizeEventResponses([
+      { participant: "97333123456@s.whatsapp.net", response: "GOING", timestamp: 1 },
+      { participant: { phone: "97333123456", username: "" }, response: "NOT_GOING", timestamp: 2 },
+      { participant: "sara", response: "GOING", timestamp: 3 },
+    ]),
+    [
+      { participant: "97333123456", response: "NOT_GOING", timestamp: 2 },
+      { participant: "sara", response: "GOING", timestamp: 3 },
+    ]
+  );
+  assert.equal(normalizeEventResponses(undefined), null);
+  assert.equal(normalizeEventResponses([]), null);
+});
+
+test("extractInboxEventResponse parses an event_response action", () => {
+  assert.deepEqual(
+    extractInboxEventResponse({
+      type: "action",
+      action: {
+        type: "event_response",
+        target: "msg-123",
+        event_response: {
+          participant: "97333123456@s.whatsapp.net",
+          response: "GOING",
+          timestamp: 1675964377,
+        },
+      },
+    }),
+    { targetId: "msg-123", participant: "97333123456", response: "GOING", timestamp: 1675964377 }
+  );
+  assert.equal(
+    extractInboxEventResponse({ type: "action", action: { type: "reaction", target: "msg-1", emoji: "👍" } }),
+    null
+  );
+  assert.equal(
+    extractInboxEventResponse({ type: "action", action: { type: "event_response", target: "m1" } }),
+    null
+  );
+});
+
+test("extractInboxEventEdit parses an edit action targeting an event", () => {
+  assert.deepEqual(
+    extractInboxEventEdit({
+      type: "action",
+      action: {
+        type: "edit",
+        target: "msg-9",
+        edited_type: "event",
+        edited_content: {
+          event: {
+            name: "New title",
+            description: "Updated",
+            start: 1796800000,
+            is_canceled: false,
+            responses: [{ participant: "97333123456@s.whatsapp.net", response: "GOING", timestamp: 5 }],
+          },
+        },
+      },
+    }),
+    {
+      targetId: "msg-9",
+      title: "New title",
+      description: "Updated",
+      startTime: 1796800000,
+      joinLink: null,
+      isCanceled: false,
+      responses: [{ participant: "97333123456", response: "GOING", timestamp: 5 }],
+    }
+  );
+  assert.equal(
+    extractInboxEventEdit({ type: "action", action: { type: "edit", target: "m", edited_type: "text" } }),
+    null
+  );
+});
+
+test("extractInboxPayload includes event responses", () => {
+  const payload = extractInboxPayload({
+    type: "event",
+    event: {
+      name: "Kickoff",
+      start: 1796800000,
+      responses: [{ participant: "97333123456@s.whatsapp.net", response: "GOING", timestamp: 1 }],
+    },
+  });
+  assert.deepEqual(payload?.event?.responses, [
+    { participant: "97333123456", response: "GOING", timestamp: 1 },
+  ]);
 });

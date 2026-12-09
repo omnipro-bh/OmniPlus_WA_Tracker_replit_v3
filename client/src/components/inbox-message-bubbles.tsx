@@ -66,6 +66,11 @@ type EventPayload = {
   locationAddress?: string | null;
   joinLink?: string | null;
   isCanceled?: boolean;
+  responses?: Array<{
+    participant: string;
+    response: "GOING" | "NOT_GOING" | "UNKNOWN";
+    timestamp: number | null;
+  }> | null;
 };
 
 type ProductPayload = { catalogId: string | null; productId: string };
@@ -95,6 +100,8 @@ export type InboxPayloadLike = {
 export type InboxMessageLike = {
   id: number;
   channelId: number;
+  providerMessageId: string | null;
+  contactPhone: string;
   mediaUrl: string | null;
   mediaId: string | null;
   mediaType: string | null;
@@ -514,9 +521,24 @@ export function ContactCards({
   );
 }
 
-export function EventCard({ event, outbound }: { event: EventPayload; outbound: boolean }) {
+export function EventCard({
+  event,
+  outbound,
+  onViewParticipants,
+  onEdit,
+}: {
+  event: EventPayload;
+  outbound: boolean;
+  onViewParticipants?: () => void;
+  onEdit?: () => void;
+}) {
   const hasTime = Number.isFinite(event.startTime) && event.startTime > 0;
   const when = hasTime ? format(new Date(event.startTime * 1000), "PPp") : null;
+
+  const responses = event.responses ?? [];
+  const going = responses.filter((response) => response.response === "GOING");
+  const notGoing = responses.filter((response) => response.response === "NOT_GOING");
+  const rsvpCount = going.length + notGoing.length;
 
   return (
     <div className={cn("mb-1 rounded-md border px-2 py-1.5", cardTone(outbound))}>
@@ -527,11 +549,32 @@ export function EventCard({ event, outbound }: { event: EventPayload; outbound: 
         </span>
       </p>
       {when && <p className="mt-0.5 text-[11px] opacity-80">{when}</p>}
+      {event.locationName && (
+        <p className="mt-0.5 text-[11px] opacity-80">{event.locationName}</p>
+      )}
       {event.description && (
         <p className="mt-0.5 whitespace-pre-wrap text-[11px] opacity-80">
           {event.description}
         </p>
       )}
+
+      {(going.length > 0 || notGoing.length > 0) && (
+        <div className="mt-1 space-y-0.5">
+          {going.length > 0 && (
+            <p className="text-[11px]">
+              <span className="mr-1">✅</span>
+              {going.length} going
+            </p>
+          )}
+          {notGoing.length > 0 && (
+            <p className="text-[11px]">
+              <span className="mr-1">❌</span>
+              {notGoing.length} not going
+            </p>
+          )}
+        </div>
+      )}
+
       {event.joinLink && !event.isCanceled && (
         <a
           href={event.joinLink}
@@ -543,6 +586,29 @@ export function EventCard({ event, outbound }: { event: EventPayload; outbound: 
         </a>
       )}
       {event.isCanceled && <p className="mt-1 text-[10px] font-medium opacity-70">Canceled</p>}
+
+      {(onViewParticipants || onEdit) && (
+        <div className="mt-1.5 flex flex-wrap gap-1.5">
+          {onViewParticipants && (
+            <button
+              type="button"
+              onClick={onViewParticipants}
+              className={cn("rounded border px-2 py-1 text-[11px]", cardTone(outbound, true))}
+            >
+              View participants{rsvpCount > 0 ? ` (${rsvpCount})` : ""}
+            </button>
+          )}
+          {onEdit && (
+            <button
+              type="button"
+              onClick={onEdit}
+              className={cn("rounded border px-2 py-1 text-[11px]", cardTone(outbound, true))}
+            >
+              Edit event
+            </button>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -697,10 +763,14 @@ export function MessagePayloadCards({
   message,
   outbound,
   liveLocationUpdates,
+  onViewParticipants,
+  onEditEvent,
 }: {
   message: InboxMessageLike;
   outbound: boolean;
   liveLocationUpdates?: number;
+  onViewParticipants?: (message: InboxMessageLike) => void;
+  onEditEvent?: (message: InboxMessageLike) => void;
 }) {
   const payload = message.payload;
   if (!payload) return null;
@@ -722,7 +792,16 @@ export function MessagePayloadCards({
       {payload.contacts && payload.contacts.length > 0 && (
         <ContactCards contacts={payload.contacts} outbound={outbound} />
       )}
-      {payload.event && <EventCard event={payload.event} outbound={outbound} />}
+      {payload.event && (
+        <EventCard
+          event={payload.event}
+          outbound={outbound}
+          onViewParticipants={
+            onViewParticipants ? () => onViewParticipants(message) : undefined
+          }
+          onEdit={onEditEvent ? () => onEditEvent(message) : undefined}
+        />
+      )}
       {payload.catalog && <CatalogCard catalog={payload.catalog} outbound={outbound} />}
       {payload.product && (
         <ProductCard

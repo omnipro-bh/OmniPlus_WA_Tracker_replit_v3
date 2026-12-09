@@ -39,6 +39,8 @@ import {
 } from "./inbox-sync";
 import { UPLOADS_ROOT, UPLOADS_URL_PREFIX, resolveUploadPath } from "./uploads";
 import {
+  extractInboxEventEdit,
+  extractInboxEventResponse,
   extractInboxReaction,
   normalizeDeviceType,
   normalizeInboxPhone,
@@ -349,6 +351,20 @@ export async function processWhapiInboxPayload(
       continue;
     }
 
+    // Event RSVPs and edits patch the existing event row.
+    const eventResponse = extractInboxEventResponse(message);
+    if (eventResponse) {
+      if (await applyInboxEventResponse(channel.id, eventResponse)) {
+        reactions += 1;
+      }
+      continue;
+    }
+    const eventEdit = extractInboxEventEdit(message);
+    if (eventEdit) {
+      await applyInboxEventEdit(channel.id, eventEdit);
+      continue;
+    }
+
     const phone = normalizeInboxPhone(message?.chat_id);
     if (!phone) continue;
 
@@ -420,6 +436,108 @@ async function applyInboxReaction(
     )
     .returning({ id: chatMessages.id });
   return Boolean(updated);
+}
+
+/** Read a message's payload as a plain object (jsonb may arrive parsed or string). */
+function messagePayloadObject(row: { payload?: unknown } | null | undefined): Record<string, any> {
+  const payload = row?.payload;
+  if (payload && typeof payload === "object") return payload as Record<string, any>;
+  if (typeof payload === "string") {
+    try {
+      const parsed = JSON.parse(payload);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+/** Merge one RSVP into the target event's `payload.event.responses` list. */
+async function applyInboxEventResponse(
+  channelId: number,
+  eventResponse: {
+    targetId: string;
+    participant: string;
+    response: "GOING" | "NOT_GOING" | "UNKNOWN";
+    timestamp: number | null;
+  }
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: chatMessages.id, payload: chatMessages.payload })
+    .from(chatMessages)
+    .where(
+      and(
+        eq(chatMessages.channelId, channelId),
+        eq(chatMessages.providerMessageId, eventResponse.targetId)
+      )
+    )
+    .limit(1);
+  if (!row) return false;
+
+  const payload = messagePayloadObject(row);
+  const event = (payload.event ?? {}) as Record<string, any>;
+  const existing = Array.isArray(event.responses) ? (event.responses as any[]) : [];
+  const next = existing.filter(
+    (item) => item?.participant !== eventResponse.participant
+  );
+  next.push({
+    participant: eventResponse.participant,
+    response: eventResponse.response,
+    timestamp: eventResponse.timestamp,
+  });
+
+  await db
+    .update(chatMessages)
+    .set({ payload: { ...payload, event: { ...event, responses: next } }, updatedAt: new Date() })
+    .where(eq(chatMessages.id, row.id));
+  return true;
+}
+
+/** Apply an edit action to an existing event row (title/description/time/etc.). */
+async function applyInboxEventEdit(
+  channelId: number,
+  edit: {
+    targetId: string;
+    title: string | null;
+    description: string | null;
+    startTime: number | null;
+    joinLink: string | null;
+    isCanceled: boolean | null;
+    responses: Array<{ participant: string; response: string; timestamp: number | null }> | null;
+  }
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: chatMessages.id, payload: chatMessages.payload, content: chatMessages.content })
+    .from(chatMessages)
+    .where(
+      and(
+        eq(chatMessages.channelId, channelId),
+        eq(chatMessages.providerMessageId, edit.targetId)
+      )
+    )
+    .limit(1);
+  if (!row) return false;
+
+  const payload = messagePayloadObject(row);
+  const event = (payload.event ?? {}) as Record<string, any>;
+  const merged = { ...event };
+  if (edit.title !== null) merged.title = edit.title;
+  if (edit.description !== null) merged.description = edit.description;
+  if (edit.startTime !== null) merged.startTime = edit.startTime;
+  if (edit.joinLink !== null) merged.joinLink = edit.joinLink;
+  if (edit.isCanceled !== null) merged.isCanceled = edit.isCanceled;
+  if (edit.responses !== null) merged.responses = edit.responses;
+
+  await db
+    .update(chatMessages)
+    .set({
+      content: edit.title !== null ? edit.title : row.content,
+      payload: { ...payload, event: merged },
+      updatedAt: new Date(),
+    })
+    .where(eq(chatMessages.id, row.id));
+  return true;
 }
 
 /** Sidebar counters for the filter tabs (same join as the list). */
@@ -1397,6 +1515,11 @@ export function registerInboxRoutes(app: Express) {
         const isEvent = kind === "event";
         const isContact = kind === "contact";
         const isRich = isLocation || isPoll || isEvent || isContact;
+        // Editing in place: `edit` carries the provider id of the event to change.
+        const editMessageId = String(req.body?.edit ?? "").trim();
+        if (editMessageId && !isEvent) {
+          return res.status(400).json({ error: "Only events can be edited in place" });
+        }
 
         if (isNote) {
           if (!body) {
@@ -1685,6 +1808,7 @@ export function registerInboxRoutes(app: Express) {
             degreesLongitude: Number.isFinite(eventLng) ? eventLng : undefined,
             locationName: eventLocationName || undefined,
             locationAddress: eventLocationAddress || undefined,
+            edit: editMessageId || undefined,
           });
           row = {
             userId,
@@ -1755,16 +1879,52 @@ export function registerInboxRoutes(app: Express) {
           };
         }
 
-        const [saved] = await db
-          .insert(chatMessages)
-          .values(row)
-          // The `from_me` echo may already have landed and inserted this row
-          // (same provider id); upsert so we neither duplicate nor throw.
-          .onConflictDoUpdate({
-            target: [chatMessages.channelId, chatMessages.providerMessageId],
-            set: { status: "sent", updatedAt: now },
-          })
-          .returning();
+        let saved: any;
+        if (editMessageId) {
+          // Editing an event in place: update the existing row and preserve its
+          // RSVP list (responses live on the payload, not on the send body).
+          const [existing] = await db
+            .select({ id: chatMessages.id, payload: chatMessages.payload })
+            .from(chatMessages)
+            .where(
+              and(
+                eq(chatMessages.channelId, channel.id),
+                eq(chatMessages.providerMessageId, editMessageId)
+              )
+            )
+            .limit(1);
+
+          const prior = messagePayloadObject(existing ?? null);
+          const priorEvent = (prior.event ?? {}) as Record<string, any>;
+          const responses = Array.isArray(priorEvent.responses) ? priorEvent.responses : [];
+          const eventPayload = (row.payload as any)?.event ?? {};
+          const mergedPayload = { event: { ...eventPayload, responses } };
+
+          if (existing) {
+            [saved] = await db
+              .update(chatMessages)
+              .set({ content: row.content, payload: mergedPayload, status: "sent", updatedAt: now })
+              .where(eq(chatMessages.id, existing.id))
+              .returning();
+          } else {
+            [saved] = await db
+              .insert(chatMessages)
+              .values({ ...row, payload: mergedPayload })
+              .onConflictDoNothing({ target: [chatMessages.channelId, chatMessages.providerMessageId] })
+              .returning();
+          }
+        } else {
+          [saved] = await db
+            .insert(chatMessages)
+            .values(row)
+            // The `from_me` echo may already have landed and inserted this row
+            // (same provider id); upsert so we neither duplicate nor throw.
+            .onConflictDoUpdate({
+              target: [chatMessages.channelId, chatMessages.providerMessageId],
+              set: { status: "sent", updatedAt: now },
+            })
+            .returning();
+        }
 
         await touchChatContact(channel, phone, { lastMessageAt: now });
 

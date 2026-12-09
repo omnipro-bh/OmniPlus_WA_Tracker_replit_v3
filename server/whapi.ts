@@ -1309,6 +1309,8 @@ export async function sendEventMessage(channelToken: string, payload: {
   degreesLongitude?: number;
   locationName?: string;
   locationAddress?: string;
+  /** Message ID of the event to edit in place (instead of sending a new one). */
+  edit?: string;
 }) {
   const authToken = channelToken.startsWith("Bearer ") ? channelToken : `Bearer ${channelToken}`;
 

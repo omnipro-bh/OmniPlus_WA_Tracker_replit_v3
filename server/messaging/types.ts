@@ -85,6 +85,8 @@ export interface EventMessage {
   degreesLongitude?: number;
   locationName?: string;
   locationAddress?: string;
+  /** Message ID of the event to edit in place. */
+  edit?: string;
 }
 
 /** A shared contact card, rendered by WhatsApp as a vCard attachment. */
