@@ -2,11 +2,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, isToday, isYesterday } from "date-fns";
 import {
+  AlertCircle,
   BellOff,
   Bold,
   CalendarDays,
   Camera,
   Check,
+  CheckCheck,
   CheckCircle2,
   ChevronDown,
   Code,
@@ -24,6 +26,7 @@ import {
   MessageSquare,
   MessageSquareText,
   Mic,
+  MoreVertical,
   Phone,
   Pencil,
   Pin,
@@ -62,6 +65,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { Input } from "@/components/ui/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -272,6 +285,8 @@ type InboxMessage = {
   caption: string | null;
   payload: InboxPayload | null;
   status: string | null;
+  /** Client-only: why a locally failed send failed (shown on hover). */
+  failureReason?: string | null;
   reaction: string | null;
   starred: boolean;
   pinned: boolean;
@@ -398,6 +413,40 @@ function eventParticipantInitials(participant: string, name?: string | null): st
 /** How long after sending an outbound message it can still be edited. */
 const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const EDITABLE_MEDIA_TYPES = new Set(["image", "document", "video", "audio", "sticker"]);
+
+/**
+ * WhatsApp-style delivery ticks for an outbound message:
+ * ✓ sent/pending, ✓✓ delivered, ✓✓ (blue) read/played.
+ */
+function MessageReceipt({ status }: { status: string | null }) {
+  const value = (status || "").toLowerCase();
+  if (value === "failed" || value === "error") return null;
+  if (value === "read" || value === "played") {
+    return (
+      <CheckCheck
+        className="h-3.5 w-3.5 text-sky-400"
+        aria-label="Read"
+        data-testid="message-receipt-read"
+      />
+    );
+  }
+  if (value === "delivered") {
+    return (
+      <CheckCheck
+        className="h-3.5 w-3.5 opacity-70"
+        aria-label="Delivered"
+        data-testid="message-receipt-delivered"
+      />
+    );
+  }
+  return (
+    <Check
+      className="h-3.5 w-3.5 opacity-70"
+      aria-label="Sent"
+      data-testid="message-receipt-sent"
+    />
+  );
+}
 
 /** True when the hover menu should offer "Edit" for this message. */
 function isEditable(message: InboxMessage): boolean {
@@ -530,7 +579,6 @@ export default function Inbox() {
   const [newLabelName, setNewLabelName] = useState("");
   const [forwardMessage, setForwardMessage] = useState<InboxMessage | null>(null);
   const [forwardTo, setForwardTo] = useState("");
-  const [reactionPickerFor, setReactionPickerFor] = useState<number | null>(null);
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
   const [markUnreadDraft, setMarkUnreadDraft] = useState(false);
   const [highlightMessageId, setHighlightMessageId] = useState<number | null>(null);
@@ -1022,7 +1070,13 @@ export default function Inbox() {
     };
   };
 
-  const sendMutation = useMutation({
+  type SendContext = {
+    previous?: MessagesResponse;
+    /** Client id of the optimistic bubble, when one was inserted. */
+    optimisticId?: number;
+  };
+
+  const sendMutation = useMutation<InboxMessage, any, SendPayload, SendContext>({
     mutationFn: async (payload: SendPayload) => {
       const res = await apiRequest(
         "POST",
@@ -1087,7 +1141,7 @@ export default function Inbox() {
           messages: [...(old?.messages ?? []), optimistic],
           hasMore: old?.hasMore ?? false,
         }));
-        return { previous };
+        return { previous, optimisticId: optimistic.id };
       }
 
       const isMedia = payload.mediaType !== undefined;
@@ -1121,7 +1175,7 @@ export default function Inbox() {
         hasMore: old?.hasMore ?? false,
       }));
 
-      return { previous };
+      return { previous, optimisticId: optimistic.id };
     },
     onSuccess: (saved, payload) => {
       if (payload.edit) {
@@ -1135,7 +1189,14 @@ export default function Inbox() {
         }));
       } else {
         queryClient.setQueryData<MessagesResponse>(messagesKey, (old) => ({
-          messages: [...(old?.messages ?? []).filter((message) => message.id > 0), saved],
+          messages: [
+            ...(old?.messages ?? []).filter(
+              // Drop the optimistic bubble, but keep locally failed sends so the
+              // agent still sees the red "!" until they reload.
+              (message) => message.id > 0 || message.status === "failed"
+            ),
+            saved,
+          ],
           hasMore: old?.hasMore ?? false,
         }));
       }
@@ -1143,15 +1204,32 @@ export default function Inbox() {
       setAttachment(null);
     },
     onError: (error: any, payload, context) => {
-      if (context?.previous) {
+      const reason = error?.error || error?.message || "Please try again.";
+      const failedId = context?.optimisticId;
+
+      if (failedId && !payload.note) {
+        // Keep the bubble on screen and flag it failed, so the agent can see
+        // exactly which message did not go out (WhatsApp shows a red "!").
+        queryClient.setQueryData<MessagesResponse>(messagesKey, (old) => ({
+          messages: (old?.messages ?? []).map((message) =>
+            message.id === failedId
+              ? { ...message, status: "failed", failureReason: reason }
+              : message
+          ),
+          hasMore: old?.hasMore ?? false,
+        }));
+      } else if (context?.previous) {
         queryClient.setQueryData(messagesKey, context.previous);
       }
+
       // Rich sends (location/poll/event) originate from a dialog, so keep any
-      // text the agent had already typed in the composer.
-      if (!payload.kind) setDraft(payload.body);
+      // text the agent had already typed in the composer. A failed plain send
+      // keeps its bubble instead of re-filling the composer.
+      if (!payload.kind && !failedId) setDraft(payload.body);
+
       toast({
         title: "Message not sent",
-        description: error?.error || error?.message || "Please try again.",
+        description: reason,
         variant: "destructive",
       });
     },
@@ -2356,10 +2434,31 @@ export default function Inbox() {
   };
 
   return (
-    <div className="flex h-[calc(100vh-7rem)] min-h-[520px] gap-4">
-      {/* Conversation list */}
-      <Card className="flex w-80 shrink-0 flex-col overflow-hidden">
-        <div className="shrink-0 space-y-2 border-b p-3">
+    <div className="grid h-[calc(100vh-7rem)] min-h-[520px] grid-cols-[320px_minmax(0,1fr)] gap-4 lg:grid-cols-[320px_minmax(0,1fr)_288px]">
+      {/*
+        Left rail. The "Manage groups" action lives in its own card ABOVE the
+        conversation list — it is never nested inside the list header, so it
+        cannot be compressed into, or paint over, the chat header.
+      */}
+      <div className="flex min-h-0 flex-col gap-3">
+        {filter === "groups" && (
+          <Card className="shrink-0 p-2" data-testid="manage-groups-bar">
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 w-full gap-1.5 text-xs"
+              onClick={() => setGroupsManagerOpen(true)}
+              disabled={selectedChannelId === null}
+              data-testid="button-manage-groups"
+            >
+              <Users className="h-3.5 w-3.5" /> Manage groups
+            </Button>
+          </Card>
+        )}
+
+        {/* Conversation list */}
+        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div className="space-y-2 border-b p-3">
           <div className="flex items-center justify-between">
             <h1 className="flex items-center gap-2 text-lg font-semibold">
               <MessageSquare className="h-5 w-5" />
@@ -2489,21 +2588,6 @@ export default function Inbox() {
           </div>
         </div>
 
-        {filter === "groups" && (
-          <div className="shrink-0 border-b px-3 pb-3">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 w-full gap-1.5 text-xs"
-              onClick={() => setGroupsManagerOpen(true)}
-              disabled={selectedChannelId === null}
-              data-testid="button-manage-groups"
-            >
-              <Users className="h-3.5 w-3.5" /> Manage groups
-            </Button>
-          </div>
-        )}
-
         {pinnedConversations.length > 0 && (
           <div
             className="max-h-[40%] shrink-0 overflow-y-auto border-b bg-muted/20"
@@ -2517,7 +2601,7 @@ export default function Inbox() {
           </div>
         )}
 
-        <ScrollArea className="flex-1">
+        <ScrollArea className="min-h-0 flex-1">
           {whapiChannels.length === 0 ? (
             <div className="space-y-2 p-4 text-sm text-muted-foreground">
               <p>No QR channels yet.</p>
@@ -2545,10 +2629,11 @@ export default function Inbox() {
             otherConversations.map(renderConversationRow)
           )}
         </ScrollArea>
-      </Card>
+        </Card>
+      </div>
 
       {/* Chat window */}
-      <Card className="flex min-w-0 flex-1 flex-col overflow-hidden">
+      <Card className="flex min-h-0 min-w-0 flex-col overflow-hidden">
         {!selectedPhone ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground">
             <MessageSquare className="h-10 w-10" />
@@ -2879,17 +2964,17 @@ export default function Inbox() {
             <div
               ref={messagesContainerRef}
               onScroll={handleMessagesScroll}
-              className="flex-1 overflow-y-auto overflow-x-hidden bg-muted/20 p-4"
+              className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-muted/20"
             >
               {messagesLoading ? (
-                <p className="text-sm text-muted-foreground">Loading messages…</p>
+                <p className="p-4 text-sm text-muted-foreground">Loading messages…</p>
               ) : messages.length === 0 ? (
-                <p className="text-sm text-muted-foreground">
+                <p className="p-4 text-sm text-muted-foreground">
                   No messages stored for this chat. Click Sync to re-sync the whole
                   channel from WhatsApp.
                 </p>
               ) : (
-                <div ref={messagesContentRef} className="space-y-2">
+                <div ref={messagesContentRef} className="space-y-2 p-4">
                   {messages.map((message) => {
                     const outbound = message.direction === "out";
                     const isPrivate = message.isPrivate === true;
@@ -2930,22 +3015,32 @@ export default function Inbox() {
                         key={message.id}
                         id={message.id > 0 ? `inbox-message-${message.id}` : undefined}
                         className={cn(
-                          "group flex",
+                          "group flex items-center gap-1.5",
                           isPrivate || !outbound ? "justify-start" : "justify-end"
                         )}
                         data-testid={`chat-message-${message.id}`}
                       >
+                        {outbound && !isPrivate && message.status === "failed" && (
+                          <span
+                            className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-red-500/10 text-red-500"
+                            title={message.failureReason || "Message failed to send"}
+                            aria-label={message.failureReason || "Message failed to send"}
+                            data-testid={`message-failed-${message.id}`}
+                          >
+                            <AlertCircle className="h-4 w-4" />
+                          </span>
+                        )}
                         <div
                           className={cn(
-                            "relative max-w-[78%] rounded-lg text-sm shadow-sm transition-shadow",
-                            isSticker ? "p-0 shadow-none" : "px-3 py-2",
+                            "relative max-w-[78%] rounded-2xl text-sm transition-shadow",
+                            isSticker ? "p-0 shadow-none" : "px-3 py-2 shadow-sm",
                             isPrivate
-                              ? "rounded-bl-none border border-amber-300 bg-amber-100 text-amber-950 dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-100"
+                              ? "rounded-bl-md border border-amber-300 bg-amber-100 text-amber-950 shadow-none dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-100"
                               : isSticker
                                 ? ""
                                 : outbound
-                                  ? "rounded-br-none bg-primary text-primary-foreground"
-                                  : "rounded-bl-none border bg-background",
+                                  ? "rounded-br-md bg-primary text-primary-foreground shadow-md"
+                                  : "rounded-bl-md border bg-background shadow-sm",
                             highlightMessageId === message.id &&
                               "ring-2 ring-amber-400 ring-offset-2 ring-offset-background"
                           )}
@@ -2959,143 +3054,125 @@ export default function Inbox() {
                           {message.id > 0 && (
                             <div
                               className={cn(
-                                "absolute -top-4 z-10 flex items-center gap-0.5 rounded-full border bg-background p-0.5 text-foreground shadow-sm transition-opacity",
-                                reactionPickerFor === message.id
-                                  ? "opacity-100"
-                                  : "opacity-0 group-hover:opacity-100",
+                                "absolute -top-4 z-10 opacity-0 transition-opacity group-hover:opacity-100",
                                 isPrivate || !outbound ? "left-1" : "right-1"
                               )}
                             >
-                              {!isPrivate && (
-                                <>
-                                  {outbound && isEditable(message) && (
-                                    <Button
-                                      variant="ghost"
-                                      size="icon"
-                                      className="h-6 w-6"
-                                      title="Edit"
-                                      aria-label="Edit message"
-                                      onClick={() => startEdit(message)}
-                                    >
-                                      <Pencil className="h-3.5 w-3.5" />
-                                    </Button>
-                                  )}
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
                                   <Button
                                     variant="ghost"
                                     size="icon"
-                                    className="h-6 w-6"
-                                    title="Forward"
-                                    aria-label="Forward message"
+                                    className="h-6 w-6 rounded-full border bg-background shadow-sm"
+                                    title="Message actions"
+                                    aria-label="Message actions"
+                                  >
+                                    <MoreVertical className="h-3.5 w-3.5" />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent
+                                  align={outbound ? "end" : "start"}
+                                  className="w-44"
+                                >
+                                  {outbound && isEditable(message) && (
+                                    <DropdownMenuItem onClick={() => startEdit(message)}>
+                                      <Pencil />
+                                      Edit
+                                    </DropdownMenuItem>
+                                  )}
+                                  {!isPrivate && (
+                                    <>
+                                      <DropdownMenuItem
+                                        onClick={() => {
+                                          setForwardMessage(message);
+                                          setForwardTo("");
+                                        }}
+                                      >
+                                        <Forward />
+                                        Forward
+                                      </DropdownMenuItem>
+                                      <DropdownMenuSub>
+                                        <DropdownMenuSubTrigger>
+                                          <Smile />
+                                          React
+                                        </DropdownMenuSubTrigger>
+                                        <DropdownMenuSubContent className="w-auto p-1.5">
+                                          <div className="flex items-center gap-0.5">
+                                            {QUICK_REACTIONS.map((emoji) => (
+                                              <button
+                                                key={emoji}
+                                                type="button"
+                                                className="rounded p-1 text-lg leading-none hover:bg-accent"
+                                                onClick={() =>
+                                                  runMessageAction(message, "react", { emoji })
+                                                }
+                                              >
+                                                {emoji}
+                                              </button>
+                                            ))}
+                                            {message.reaction && (
+                                              <button
+                                                type="button"
+                                                className="ml-1 rounded px-2 py-1 text-xs hover:bg-accent"
+                                                onClick={() =>
+                                                  runMessageAction(message, "react", { emoji: "" })
+                                                }
+                                              >
+                                                Remove
+                                              </button>
+                                            )}
+                                          </div>
+                                        </DropdownMenuSubContent>
+                                      </DropdownMenuSub>
+                                      <DropdownMenuItem
+                                        onClick={() =>
+                                          runMessageAction(message, "star", {
+                                            value: !message.starred,
+                                          })
+                                        }
+                                      >
+                                        <Star
+                                          className={cn(
+                                            message.starred && "fill-yellow-400 text-yellow-500"
+                                          )}
+                                        />
+                                        {message.starred ? "Unstar" : "Star"}
+                                      </DropdownMenuItem>
+                                      <DropdownMenuItem
+                                        onClick={() =>
+                                          runMessageAction(message, "pin", {
+                                            value: !message.pinned,
+                                          })
+                                        }
+                                      >
+                                        <Pin
+                                          className={cn(
+                                            message.pinned && "fill-blue-400 text-blue-500"
+                                          )}
+                                        />
+                                        {message.pinned ? "Unpin" : "Pin"}
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
+                                  <DropdownMenuItem
+                                    className="text-red-500 focus:text-red-500"
                                     onClick={() => {
-                                      setForwardMessage(message);
-                                      setForwardTo("");
+                                      if (
+                                        confirm(
+                                          isPrivate
+                                            ? "Delete this private note?"
+                                            : "Delete this message for everyone? This cannot be undone."
+                                        )
+                                      ) {
+                                        runMessageAction(message, "delete");
+                                      }
                                     }}
                                   >
-                                    <Forward className="h-3.5 w-3.5" />
-                                  </Button>
-                              <Popover
-                                open={reactionPickerFor === message.id}
-                                onOpenChange={(open) =>
-                                  setReactionPickerFor(open ? message.id : null)
-                                }
-                              >
-                                <PopoverTrigger asChild>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-6 w-6"
-                                    title="React"
-                                    aria-label="React to message"
-                                  >
-                                    <Smile className="h-3.5 w-3.5" />
-                                  </Button>
-                                </PopoverTrigger>
-                                <PopoverContent align="end" className="w-auto p-1">
-                                  <div className="flex items-center gap-0.5">
-                                    {QUICK_REACTIONS.map((emoji) => (
-                                      <button
-                                        key={emoji}
-                                        type="button"
-                                        className="rounded p-1 text-lg leading-none hover:bg-accent"
-                                        onClick={() => {
-                                          runMessageAction(message, "react", { emoji });
-                                          setReactionPickerFor(null);
-                                        }}
-                                      >
-                                        {emoji}
-                                      </button>
-                                    ))}
-                                    {message.reaction && (
-                                      <button
-                                        type="button"
-                                        className="ml-1 rounded px-2 py-1 text-xs hover:bg-accent"
-                                        onClick={() => {
-                                          runMessageAction(message, "react", { emoji: "" });
-                                          setReactionPickerFor(null);
-                                        }}
-                                      >
-                                        Remove
-                                      </button>
-                                    )}
-                                  </div>
-                                </PopoverContent>
-                              </Popover>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-6 w-6"
-                                title={message.starred ? "Unstar" : "Star"}
-                                aria-label={message.starred ? "Unstar message" : "Star message"}
-                                onClick={() =>
-                                  runMessageAction(message, "star", { value: !message.starred })
-                                }
-                              >
-                                <Star
-                                  className={cn(
-                                    "h-3.5 w-3.5",
-                                    message.starred && "fill-yellow-400 text-yellow-500"
-                                  )}
-                                />
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-6 w-6"
-                                title={message.pinned ? "Unpin" : "Pin"}
-                                aria-label={message.pinned ? "Unpin message" : "Pin message"}
-                                onClick={() =>
-                                  runMessageAction(message, "pin", { value: !message.pinned })
-                                }
-                              >
-                                <Pin
-                                  className={cn(
-                                    "h-3.5 w-3.5",
-                                    message.pinned && "fill-blue-400 text-blue-500"
-                                  )}
-                                />
-                              </Button>
-                                </>
-                              )}
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="h-6 w-6 text-red-500 hover:text-red-600"
-                                title="Delete"
-                                aria-label="Delete message"
-                                onClick={() => {
-                                  if (
-                                    confirm(
-                                      isPrivate
-                                        ? "Delete this private note?"
-                                        : "Delete this message for everyone? This cannot be undone."
-                                    )
-                                  ) {
-                                    runMessageAction(message, "delete");
-                                  }
-                                }}
-                              >
-                                <Trash2 className="h-3.5 w-3.5" />
-                              </Button>
+                                    <Trash2 />
+                                    Delete
+                                  </DropdownMenuItem>
+                                </DropdownMenuContent>
+                              </DropdownMenu>
                             </div>
                           )}
                           <MediaAttachment
@@ -3216,9 +3293,9 @@ export default function Inbox() {
                               {message.payload.footer}
                             </p>
                           )}
-                          <p
+                          <div
                             className={cn(
-                              "mt-1 text-right text-[10px]",
+                              "mt-1 flex items-center justify-end gap-1 text-[10px]",
                               isSticker
                                 ? "text-muted-foreground"
                                 : outbound
@@ -3226,8 +3303,9 @@ export default function Inbox() {
                                   : "text-muted-foreground"
                             )}
                           >
-                            {messageTime(message.createdAt)}
-                          </p>
+                            <span>{messageTime(message.createdAt)}</span>
+                            {outbound && !isPrivate && <MessageReceipt status={message.status} />}
+                          </div>
                         </div>
                       </div>
                     );
@@ -3691,7 +3769,7 @@ export default function Inbox() {
       </Card>
 
       {/* Contact profile panel */}
-      <Card className="hidden w-72 shrink-0 flex-col overflow-hidden lg:flex">
+      <Card className="hidden min-h-0 flex-col overflow-hidden lg:flex">
         {!selectedPhone ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground">
             <MessageSquare className="h-10 w-10" />

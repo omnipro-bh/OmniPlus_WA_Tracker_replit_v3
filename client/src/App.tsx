@@ -68,7 +68,7 @@ function Router() {
       {/* Protected routes */}
       <Route path="/dashboard">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="dashboard">
+          <ProtectedRoute requiredKey="dashboard" blockAgents>
             <Dashboard />
           </ProtectedRoute>
         </DashboardLayout>
@@ -96,7 +96,7 @@ function Router() {
       </Route>
       <Route path="/safety-meter">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="safetyMeter">
+          <ProtectedRoute requiredKey="safetyMeter" blockAgents>
             <SafetyMeter />
           </ProtectedRoute>
         </DashboardLayout>
@@ -117,28 +117,28 @@ function Router() {
       </Route>
       <Route path="/meta-templates">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="templates">
+          <ProtectedRoute requiredKey="templates" blockAgents>
             <MetaTemplates />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>
       <Route path="/workflows">
         <DashboardLayout fullWidth>
-          <ProtectedRoute requiredKey="workflows">
+          <ProtectedRoute requiredKey="workflows" blockAgents>
             <Workflows />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>
       <Route path="/ai-studio">
         <DashboardLayout fullWidth>
-          <ProtectedRoute requiredKey="workflows">
+          <ProtectedRoute requiredKey="workflows" blockAgents>
             <AIStudio />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>
       <Route path="/capture-list">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="captureList">
+          <ProtectedRoute requiredKey="captureList" blockAgents>
             <CaptureList />
           </ProtectedRoute>
         </DashboardLayout>
@@ -148,28 +148,28 @@ function Router() {
       </Route>
       <Route path="/booking-scheduler/departments">
         <DashboardLayout fullWidth>
-          <ProtectedRoute requiredKey="bookingScheduler">
+          <ProtectedRoute requiredKey="bookingScheduler" blockAgents>
             <BookingScheduler />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>
       <Route path="/booking-scheduler/bookings">
         <DashboardLayout fullWidth>
-          <ProtectedRoute requiredKey="bookingScheduler">
+          <ProtectedRoute requiredKey="bookingScheduler" blockAgents>
             <BookingScheduler />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>
       <Route path="/booking-scheduler/settings">
         <DashboardLayout fullWidth>
-          <ProtectedRoute requiredKey="bookingScheduler">
+          <ProtectedRoute requiredKey="bookingScheduler" blockAgents>
             <BookingScheduler />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>
       <Route path="/booking-scheduler/calendar">
         <DashboardLayout fullWidth>
-          <ProtectedRoute requiredKey="bookingScheduler">
+          <ProtectedRoute requiredKey="bookingScheduler" blockAgents>
             <BookingCalendar />
           </ProtectedRoute>
         </DashboardLayout>
@@ -190,7 +190,7 @@ function Router() {
       </Route>
       <Route path="/subscribers">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="subscribers">
+          <ProtectedRoute requiredKey="subscribers" blockAgents>
             <Subscribers />
           </ProtectedRoute>
         </DashboardLayout>
@@ -204,21 +204,21 @@ function Router() {
       </Route>
       <Route path="/logs">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="logs">
+          <ProtectedRoute requiredKey="logs" blockAgents>
             <Logs />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>
       <Route path="/bulk-logs">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="bulkLogs">
+          <ProtectedRoute requiredKey="bulkLogs" blockAgents>
             <BulkLogs />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>
       <Route path="/label-logs">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="workflows">
+          <ProtectedRoute requiredKey="workflows" blockAgents>
             <LabelLogs />
           </ProtectedRoute>
         </DashboardLayout>

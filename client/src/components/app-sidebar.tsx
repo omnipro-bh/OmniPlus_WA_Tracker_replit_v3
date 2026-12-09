@@ -223,18 +223,20 @@ export function AppSidebar() {
   
   const labelManagementAllowed = (user as any)?.labelManagementAllowed;
 
-  // Pages that sub-users (agents) must never see.
-  const AGENT_HIDDEN_PAGES = new Set([
-    "Channels",
-    "Settings",
-    "Pricing",
-    "Safety Meter",
-    "Label Logs",
-    "Meta Templates",
+  // Pages that sub-users (agents) are allowed to see — a fixed whitelist.
+  const AGENT_ALLOWED_PAGES = new Set([
+    "Inbox",
+    "Contacts",
+    "Send",
+    "Templates",
+    "Phonebooks",
+    "Outbox",
   ]);
 
   const mainItems = allMainItems.filter(item => {
-    if (isAgent && AGENT_HIDDEN_PAGES.has(item.title)) return false;
+    if (isAgent) {
+      return AGENT_ALLOWED_PAGES.has(item.title);
+    }
     // Hide Label Logs when label management is not allowed for this user
     if (item.title === "Label Logs" && !labelManagementAllowed) return false;
     // Admins see all pages unless impersonating
