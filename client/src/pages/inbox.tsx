@@ -2641,14 +2641,14 @@ export default function Inbox() {
           </div>
         ) : (
           <>
-            <div className="flex flex-wrap items-center gap-2 border-b p-3">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-3 border-b p-3">
               <ContactAvatar
                 name={selectedConversation?.contactName ?? null}
                 phone={selectedPhone}
                 src={selectedConversation?.profilePicUrl ?? null}
                 className="h-9 w-9 text-sm"
               />
-              <div className="mr-4 min-w-0 flex-1">
+              <div className="mr-4 min-w-[140px] flex-1">
                 <p
                   className="max-w-[200px] truncate font-medium sm:max-w-[260px]"
                   title={
@@ -2699,7 +2699,7 @@ export default function Inbox() {
                   </div>
                 )}
               </div>
-              <div className="ml-4 flex shrink-0 flex-wrap items-center gap-1.5" data-testid="chat-header-actions">
+              <div className="ml-4 flex min-w-0 flex-wrap items-center gap-1.5" data-testid="chat-header-actions">
                 {selectedConversation?.isGroup && (
                   <Button
                     variant="outline"
