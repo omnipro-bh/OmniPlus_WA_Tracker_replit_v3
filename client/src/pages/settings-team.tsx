@@ -2,9 +2,11 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
+  Building2,
   Check,
   Crown,
   Loader2,
+  Pencil,
   Plus,
   RotateCcw,
   Trash2,
@@ -23,6 +25,14 @@ import {
 } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -45,6 +55,8 @@ type Agent = {
   role: string;
   status: string;
   createdAt: string | null;
+  departmentId?: number | null;
+  departmentName?: string | null;
 };
 
 type AgentsResponse = {
@@ -54,7 +66,384 @@ type AgentsResponse = {
   activeCount: number;
 };
 
+type Department = {
+  id: number;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+};
+
+type DepartmentsResponse = {
+  departments: Department[];
+  departmentLimit: number;
+  inboxAccess: boolean;
+};
+
 const AGENTS_KEY = ["/api/agents"] as const;
+const DEPARTMENTS_KEY = ["/api/departments"] as const;
+
+/** Departments tab: create/rename/delete departments and assign agents. */
+function DepartmentsPanel() {
+  const { toast } = useToast();
+  const [newName, setNewName] = useState("");
+  const [renameTarget, setRenameTarget] = useState<Department | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [deleteTarget, setDeleteTarget] = useState<Department | null>(null);
+
+  const { data, isLoading } = useQuery<DepartmentsResponse>({
+    queryKey: DEPARTMENTS_KEY,
+  });
+  const departments = data?.departments ?? [];
+  const departmentLimit = data?.departmentLimit ?? 0;
+  const inboxAccess = data?.inboxAccess ?? false;
+  const available = inboxAccess && departmentLimit > 0;
+  const atLimit = departments.length >= departmentLimit;
+
+  const { data: agentsData } = useQuery<AgentsResponse>({ queryKey: AGENTS_KEY });
+  const agents = (agentsData?.agents ?? []).filter((agent) => agent.status === "active");
+
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: DEPARTMENTS_KEY });
+    queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
+    queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+  };
+
+  const createMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/departments", { name: newName });
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      setNewName("");
+      invalidate();
+      toast({ title: "Department created" });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not create department",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const renameMutation = useMutation({
+    mutationFn: async ({ id, name }: { id: number; name: string }) => {
+      const res = await apiRequest("PATCH", `/api/departments/${id}`, { name });
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      setRenameTarget(null);
+      setRenameValue("");
+      invalidate();
+      toast({ title: "Department renamed" });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not rename department",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const res = await apiRequest("DELETE", `/api/departments/${id}`);
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      setDeleteTarget(null);
+      invalidate();
+      toast({
+        title: "Department deleted",
+        description: "Agents and chats routed to it were unassigned.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not delete department",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const assignMutation = useMutation({
+    mutationFn: async ({ agentId, departmentId }: { agentId: number; departmentId: number | null }) => {
+      const res = await apiRequest("PATCH", `/api/agents/${agentId}`, { departmentId });
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      invalidate();
+      toast({ title: "Agent department updated" });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not update agent department",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  if (!available) {
+    return (
+      <Card className="border-dashed">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Crown className="h-5 w-5 text-amber-500" /> Departments are not included
+          </CardTitle>
+          <CardDescription>
+            Your current plan does not include departments. Upgrade to route chats to
+            teams and organise your agents.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button asChild>
+            <Link href="/pricing">View plans</Link>
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 px-4 py-3">
+        <div className="text-sm">
+          <span className="font-medium">{departments.length}</span> of{" "}
+          <span className="font-medium">{departmentLimit}</span> departments used
+        </div>
+        <Badge variant={atLimit ? "destructive" : "secondary"}>
+          {atLimit ? "Limit reached" : `${departmentLimit - departments.length} available`}
+        </Badge>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <Building2 className="h-5 w-5" /> Add a department
+          </CardTitle>
+          <CardDescription>
+            Departments route conversations to a specific team. Agents belong to one
+            department.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form
+            className="flex flex-wrap items-end gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (newName.trim() && !atLimit && !createMutation.isPending) {
+                createMutation.mutate();
+              }
+            }}
+          >
+            <div className="min-w-[220px] flex-1 space-y-1.5">
+              <Label htmlFor="department-name">Name</Label>
+              <Input
+                id="department-name"
+                value={newName}
+                onChange={(event) => setNewName(event.target.value)}
+                placeholder="Sales"
+                maxLength={50}
+                disabled={atLimit}
+              />
+            </div>
+            <Button
+              type="submit"
+              className="gap-1.5"
+              disabled={!newName.trim() || atLimit || createMutation.isPending}
+            >
+              {createMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Plus className="h-4 w-4" />
+              )}
+              Add department
+            </Button>
+          </form>
+          {atLimit && (
+            <p className="mt-2 flex items-center gap-1 text-xs text-amber-600">
+              <AlertCircle className="h-3.5 w-3.5" />
+              You have reached your department limit. Delete one to add another.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">Departments</CardTitle>
+          <CardDescription>
+            {isLoading ? "Loading…" : `${departments.length} total`}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {departments.length === 0 && !isLoading && (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              No departments yet. Add your first one above.
+            </p>
+          )}
+          {departments.map((department) => {
+            const members = agents.filter((agent) => agent.departmentId === department.id);
+            return (
+              <div
+                key={department.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-medium">
+                    <Building2 className="mr-1.5 inline h-4 w-4 text-muted-foreground" />
+                    {department.name}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {members.length === 0
+                      ? "No agents assigned"
+                      : `${members.length} agent${members.length === 1 ? "" : "s"}: ${members
+                          .map((member) => member.name)
+                          .join(", ")}`}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-muted-foreground"
+                    onClick={() => {
+                      setRenameTarget(department);
+                      setRenameValue(department.name);
+                    }}
+                    aria-label={`Rename ${department.name}`}
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                    onClick={() => setDeleteTarget(department)}
+                    aria-label={`Delete ${department.name}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">Agent departments</CardTitle>
+          <CardDescription>Assign each active agent to a department.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {agents.length === 0 && (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              No active agents yet. Add one in the Agents tab.
+            </p>
+          )}
+          {agents.map((agent) => (
+            <div
+              key={agent.id}
+              className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+            >
+              <div className="min-w-0">
+                <p className="truncate font-medium">{agent.name}</p>
+                <p className="truncate text-xs text-muted-foreground">{agent.email}</p>
+              </div>
+              <Select
+                value={agent.departmentId != null ? String(agent.departmentId) : "none"}
+                onValueChange={(value) =>
+                  assignMutation.mutate({
+                    agentId: agent.id,
+                    departmentId: value === "none" ? null : Number(value),
+                  })
+                }
+                disabled={assignMutation.isPending}
+              >
+                <SelectTrigger className="h-8 w-[180px] text-xs">
+                  <SelectValue placeholder="No department" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No department</SelectItem>
+                  {departments.map((department) => (
+                    <SelectItem key={department.id} value={String(department.id)}>
+                      {department.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+
+      <AlertDialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => !open && setRenameTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Rename department</AlertDialogTitle>
+            <AlertDialogDescription>
+              Give “{renameTarget?.name}” a new name. Existing assignments are kept.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="py-2">
+            <Input
+              value={renameValue}
+              onChange={(event) => setRenameValue(event.target.value)}
+              maxLength={50}
+              placeholder="Department name"
+            />
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() =>
+                renameTarget &&
+                renameValue.trim() &&
+                renameMutation.mutate({ id: renameTarget.id, name: renameValue })
+              }
+              disabled={!renameValue.trim() || renameMutation.isPending}
+            >
+              {renameMutation.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+              Save
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => !open && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{deleteTarget?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Agents in this department and any chats routed to it will be unassigned.
+              This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Delete department
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
 
 export default function SettingsTeam() {
   const { toast } = useToast();
@@ -155,6 +544,17 @@ export default function SettingsTeam() {
         </p>
       </div>
 
+      <Tabs defaultValue="agents" className="space-y-6">
+        <TabsList>
+          <TabsTrigger value="agents" className="gap-1.5">
+            <Users className="h-4 w-4" /> Agents
+          </TabsTrigger>
+          <TabsTrigger value="departments" className="gap-1.5">
+            <Building2 className="h-4 w-4" /> Departments
+          </TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="agents" className="space-y-6">
       {!teamAvailable ? (
         <Card className="border-dashed">
           <CardHeader>
@@ -276,6 +676,11 @@ export default function SettingsTeam() {
                     <p className="truncate text-xs text-muted-foreground">{agent.email}</p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
+                    {agent.departmentName && (
+                      <Badge variant="outline" className="gap-1">
+                        <Building2 className="h-3 w-3" /> {agent.departmentName}
+                      </Badge>
+                    )}
                     <Badge variant="secondary" className="gap-1">
                       <Check className="h-3 w-3" /> Active
                     </Badge>
@@ -333,6 +738,12 @@ export default function SettingsTeam() {
           </Card>
         </>
       )}
+        </TabsContent>
+
+        <TabsContent value="departments" className="space-y-6">
+          <DepartmentsPanel />
+        </TabsContent>
+      </Tabs>
 
       <AlertDialog
         open={removeTarget !== null}

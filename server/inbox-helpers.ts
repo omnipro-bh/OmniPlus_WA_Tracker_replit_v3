@@ -657,6 +657,9 @@ export interface InboxConversation {
   deviceType: string | null;
   createdAt: string | null;
   status: ChatStatus;
+  // Stage 2 (Departments): routed department of the conversation.
+  departmentId: number | null;
+  departmentName: string | null;
   // Stage 3: the `chat_contacts` row (null when the chat only exists as
   // messages) and the labels applied to this conversation.
   contactId: number | null;

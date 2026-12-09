@@ -127,6 +127,15 @@ type Assignee = {
   email: string;
   role: string;
   isOwner: boolean;
+  departmentId?: number | null;
+  departmentName?: string | null;
+};
+
+type Department = {
+  id: number;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
 };
 
 type Conversation = {
@@ -157,6 +166,8 @@ type Conversation = {
   pinned: boolean;
   mutedUntil: string | null;
   ephemeral: string | null;
+  departmentId: number | null;
+  departmentName: string | null;
 };
 
 type Label = {
@@ -500,6 +511,7 @@ export default function Inbox() {
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<ChatFilter>("all");
+  const [departmentFilter, setDepartmentFilter] = useState<number | null>(null);
   const [messageLimit, setMessageLimit] = useState(100);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [quickReplyIndex, setQuickReplyIndex] = useState(0);
@@ -600,10 +612,16 @@ export default function Inbox() {
   }, [selectedPhone, selectedChannelId, setActiveChat]);
 
   const { data: chatsData, isLoading: chatsLoading } = useQuery<ChatsResponse>({
-    // One cached list per channel (no filter in the key): tabs are derived on the
-    // client so switching All/Mine/Unassigned/Resolved/Groups is instant.
-    queryKey: ["/api/chats", selectedChannelId, "full"],
-    queryFn: () => getJson(`/api/chats?channelId=${selectedChannelId}&scope=full`),
+    // One cached list per channel + department filter (no tab filter in the key):
+    // tabs are derived on the client so switching All/Mine/Unassigned/Resolved/
+    // Groups is instant.
+    queryKey: ["/api/chats", selectedChannelId, "full", departmentFilter],
+    queryFn: () =>
+      getJson(
+        `/api/chats?channelId=${selectedChannelId}&scope=full${
+          departmentFilter != null ? `&departmentId=${departmentFilter}` : ""
+        }`
+      ),
     enabled: selectedChannelId !== null,
     placeholderData: keepPreviousData,
     refetchInterval: selectedChannelId !== null ? CHATS_POLL_MS : false,
@@ -668,6 +686,18 @@ export default function Inbox() {
   });
   const assignees = assigneesData?.assignees ?? [];
   const assigneeIds = useMemo(() => new Set(assignees.map((a) => a.id)), [assignees]);
+
+  // Departments (Stage 2 CRM). Available to every inbox user; only owners can
+  // create/edit them (Settings → Team → Departments).
+  const { data: departmentsData } = useQuery<{
+    departments: Department[];
+    departmentLimit: number;
+    inboxAccess: boolean;
+  }>({
+    queryKey: ["/api/departments"],
+  });
+  const departments = departmentsData?.departments ?? [];
+  const departmentsEnabled = (departmentsData?.departmentLimit ?? 0) > 0;
 
   const { data: quickRepliesData } = useQuery<{ quickReplies: QuickReply[] }>({
     queryKey: ["/api/quick-replies"],
@@ -1273,6 +1303,35 @@ export default function Inbox() {
     onError: (error: any) => {
       toast({
         title: "Failed to assign",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const departmentMutation = useMutation({
+    mutationFn: async (departmentId: number | null) => {
+      const res = await apiRequest(
+        "PATCH",
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/assign`,
+        { channelId: selectedChannelId, departmentId }
+      );
+      return (await res.json()) as {
+        success: boolean;
+        departmentId: number | null;
+      };
+    },
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      const name = departments.find((d) => d.id === result.departmentId)?.name;
+      toast({
+        title: result.departmentId ? "Department updated" : "Department cleared",
+        description: name ? name : "This chat is no longer routed to a department.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to update department",
         description: error?.error || error?.message || "Please try again.",
         variant: "destructive",
       });
@@ -2132,6 +2191,7 @@ export default function Inbox() {
                 setSelectedChannelId(Number(value));
                 setSelectedPhone(null);
                 setDraft("");
+                setDepartmentFilter(null);
               }}
             >
               <SelectTrigger data-testid="select-inbox-channel">
@@ -2148,6 +2208,27 @@ export default function Inbox() {
                     </SelectItem>
                   );
                 })}
+              </SelectContent>
+            </Select>
+          )}
+
+          {departmentsEnabled && departments.length > 0 && (
+            <Select
+              value={departmentFilter != null ? String(departmentFilter) : "all"}
+              onValueChange={(value) =>
+                setDepartmentFilter(value === "all" ? null : Number(value))
+              }
+            >
+              <SelectTrigger data-testid="select-inbox-department">
+                <SelectValue placeholder="All departments" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All departments</SelectItem>
+                {departments.map((department) => (
+                  <SelectItem key={department.id} value={String(department.id)}>
+                    {department.name}
+                  </SelectItem>
+                ))}
               </SelectContent>
             </Select>
           )}
@@ -2418,6 +2499,41 @@ export default function Inbox() {
                     ))}
                   </SelectContent>
                 </Select>
+                {departmentsEnabled && (
+                  <Select
+                    value={
+                      selectedConversation?.departmentId != null
+                        ? String(selectedConversation.departmentId)
+                        : "none"
+                    }
+                    onValueChange={(value) =>
+                      departmentMutation.mutate(value === "none" ? null : Number(value))
+                    }
+                    disabled={departmentMutation.isPending || !selectedConversation || selectedConversation.isGroup}
+                  >
+                    <SelectTrigger
+                      className="h-8 w-[150px] text-xs"
+                      title="Route this chat to a department"
+                      data-testid="select-chat-department"
+                    >
+                      <SelectValue placeholder="Department…" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">No department</SelectItem>
+                      {selectedConversation?.departmentId != null &&
+                        !departments.some((d) => d.id === selectedConversation.departmentId) && (
+                          <SelectItem value={String(selectedConversation.departmentId)}>
+                            {selectedConversation.departmentName ?? "Former department"}
+                          </SelectItem>
+                        )}
+                      {departments.map((department) => (
+                        <SelectItem key={department.id} value={String(department.id)}>
+                          {department.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                )}
                 {selectedConversation?.status === "resolved" ? (
                   <Button
                     variant="outline"

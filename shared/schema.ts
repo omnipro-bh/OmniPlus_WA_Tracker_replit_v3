@@ -71,6 +71,11 @@ export const users = pgTable("users", {
   chatbotLabelName: text("chatbot_label_name").notNull().default("Chatbot"),
   inquiryLabelId: text("inquiry_label_id"), // WHAPI label ID for "Inquiries" label
   inquiryLabelName: text("inquiry_label_name").notNull().default("Inquiries"),
+  // Agent's department (Stage 2 CRM). null = unassigned. Set by the owner in
+  // Settings → Team → Departments; deleting the department clears this (handled
+  // in the delete route, since this is a plain id to avoid a users↔departments
+  // circular FK).
+  departmentId: integer("department_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -94,6 +99,19 @@ export const usersRelations = relations(users, ({ many, one }) => ({
     relationName: "parentUser",
   }),
   agents: many(users, { relationName: "parentUser" }),
+}));
+
+// Departments (Stage 2 CRM): the owner's routing buckets. Agents belong to one
+// department; chats are routed to a department. Department count is gated by
+// `plans.departmentLimit` (0 = disabled).
+export const departments = pgTable("departments", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  ownerNameIdx: uniqueIndex("departments_owner_name_idx").on(table.userId, table.name),
 }));
 
 // White-label REST API keys. Only the SHA-256 hash is stored; `keyPrefix` and
@@ -148,6 +166,7 @@ export const plans = pgTable("plans", {
   // Unified Inbox + team (sub-users) gating.
   inboxAccess: boolean("inbox_access").notNull().default(false),
   agentLimit: integer("agent_limit").notNull().default(0),
+  departmentLimit: integer("department_limit").notNull().default(0),
   chatbotsLimit: integer("chatbots_limit").notNull().default(-1),
   phonebookLimit: integer("phonebook_limit").notNull().default(-1), // Max contacts per phonebook (-1 = unlimited)
   captureSequenceLimit: integer("capture_sequence_limit").notNull().default(-1), // Max capture sequences user can create (-1 = unlimited)
@@ -676,6 +695,8 @@ export const chatContacts = pgTable("chat_contacts", {
   // The agent who previously held this chat (Stage 2 CRM). Preserved across
   // reassignments so the contact panel can show "last assigned".
   lastAssignedTo: integer("last_assigned_to").references(() => users.id, { onDelete: "set null" }),
+  // Routed department (Stage 2 CRM). null = unassigned.
+  departmentId: integer("department_id").references(() => departments.id, { onDelete: "set null" }),
   // Customer's device, parsed from the WHAPI webhook `source`/`device` on inbound
   // messages ("iphone" | "android" | "web" | "business" | "unknown", or null).
   deviceType: text("device_type"),

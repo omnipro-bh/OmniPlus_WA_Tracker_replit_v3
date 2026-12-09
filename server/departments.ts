@@ -1,0 +1,242 @@
+import type { Express, Response } from "express";
+import { and, eq, sql } from "drizzle-orm";
+import { db } from "./db";
+import { departments, users } from "@shared/schema";
+import { storage } from "./storage";
+import {
+  effectiveUserId,
+  requireAuth,
+  requireOwner,
+  type AuthRequest,
+} from "./auth";
+
+/**
+ * Departments (Stage 2 CRM): the owner's routing buckets for the shared inbox.
+ *
+ * - Owners create/rename/delete departments (gated by `plans.departmentLimit`).
+ * - Agents belong to one department (`users.departmentId`); chats are routed to
+ *   a department (`chat_contacts.departmentId`).
+ * - Reads are open to any inbox user (agents need the list for the header
+ *   dropdown and the sidebar filter); writes are owner-only.
+ */
+
+const MAX_NAME_LENGTH = 50;
+
+function publicDepartment(row: {
+  id: number;
+  name: string;
+  createdAt: Date;
+  updatedAt: Date;
+}) {
+  return {
+    id: row.id,
+    name: row.name,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+/** Resolve the owner's department gating (0 = departments not available). */
+async function resolveDepartmentLimit(ownerId: number): Promise<{
+  inboxAccess: boolean;
+  departmentLimit: number;
+}> {
+  const subscription = await storage.getActiveSubscriptionForUser(ownerId);
+  if (!subscription) return { inboxAccess: false, departmentLimit: 0 };
+  const plan = await storage.getPlan(subscription.planId);
+  if (!plan) return { inboxAccess: false, departmentLimit: 0 };
+  return {
+    inboxAccess: !!plan.inboxAccess,
+    departmentLimit: Math.max(0, plan.departmentLimit ?? 0),
+  };
+}
+
+export function registerDepartmentRoutes(app: Express) {
+  // List the owner's departments. Open to agents (tenant-scoped).
+  app.get(
+    "/api/departments",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const ownerId = effectiveUserId(req);
+        const rows = await db
+          .select()
+          .from(departments)
+          .where(eq(departments.userId, ownerId))
+          .orderBy(sql`lower(${departments.name})`);
+
+        const { inboxAccess, departmentLimit } = await resolveDepartmentLimit(ownerId);
+
+        res.json({
+          departments: rows.map(publicDepartment),
+          departmentLimit,
+          inboxAccess,
+        });
+      } catch (error: any) {
+        console.error("[Departments] List error:", error);
+        res.status(500).json({ error: "Failed to load departments" });
+      }
+    }
+  );
+
+  // Create a department, enforcing the owner's plan limit.
+  app.post(
+    "/api/departments",
+    requireAuth,
+    requireOwner,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const ownerId = effectiveUserId(req);
+        const name = String(req.body?.name ?? "").trim();
+
+        if (!name) {
+          return res.status(400).json({ error: "Department name is required" });
+        }
+        if (name.length > MAX_NAME_LENGTH) {
+          return res
+            .status(400)
+            .json({ error: `Department name is too long (max ${MAX_NAME_LENGTH} characters)` });
+        }
+
+        const { inboxAccess, departmentLimit } = await resolveDepartmentLimit(ownerId);
+        if (!inboxAccess || departmentLimit <= 0) {
+          return res.status(403).json({
+            error: "Your plan does not include departments. Upgrade to use departments.",
+            code: "PLAN_NO_DEPARTMENTS",
+          });
+        }
+
+        const existing = await db
+          .select({ id: departments.id })
+          .from(departments)
+          .where(eq(departments.userId, ownerId));
+        if (existing.length >= departmentLimit) {
+          return res.status(403).json({
+            error: `Department limit reached (${departmentLimit}). Delete a department first.`,
+            code: "DEPARTMENT_LIMIT",
+          });
+        }
+
+        const [dupe] = await db
+          .select({ id: departments.id })
+          .from(departments)
+          .where(
+            and(
+              eq(departments.userId, ownerId),
+              eq(sql`lower(${departments.name})`, name.toLowerCase())
+            )
+          )
+          .limit(1);
+        if (dupe) {
+          return res.status(400).json({ error: "A department with this name already exists" });
+        }
+
+        const [created] = await db
+          .insert(departments)
+          .values({ userId: ownerId, name })
+          .returning();
+        res.json({ success: true, department: publicDepartment(created) });
+      } catch (error: any) {
+        console.error("[Departments] Create error:", error);
+        res.status(500).json({ error: "Failed to create department" });
+      }
+    }
+  );
+
+  // Rename a department.
+  app.patch(
+    "/api/departments/:id",
+    requireAuth,
+    requireOwner,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const ownerId = effectiveUserId(req);
+        const id = Number(req.params.id);
+        if (!Number.isFinite(id) || id <= 0) {
+          return res.status(400).json({ error: "Invalid department id" });
+        }
+        const name = String(req.body?.name ?? "").trim();
+        if (!name) {
+          return res.status(400).json({ error: "Department name is required" });
+        }
+        if (name.length > MAX_NAME_LENGTH) {
+          return res
+            .status(400)
+            .json({ error: `Department name is too long (max ${MAX_NAME_LENGTH} characters)` });
+        }
+
+        const [existing] = await db
+          .select()
+          .from(departments)
+          .where(and(eq(departments.id, id), eq(departments.userId, ownerId)))
+          .limit(1);
+        if (!existing) {
+          return res.status(404).json({ error: "Department not found" });
+        }
+
+        const [dupe] = await db
+          .select({ id: departments.id })
+          .from(departments)
+          .where(
+            and(
+              eq(departments.userId, ownerId),
+              eq(sql`lower(${departments.name})`, name.toLowerCase()),
+              sql`${departments.id} <> ${id}`
+            )
+          )
+          .limit(1);
+        if (dupe) {
+          return res.status(400).json({ error: "A department with this name already exists" });
+        }
+
+        const [updated] = await db
+          .update(departments)
+          .set({ name, updatedAt: new Date() })
+          .where(eq(departments.id, id))
+          .returning();
+        res.json({ success: true, department: publicDepartment(updated) });
+      } catch (error: any) {
+        console.error("[Departments] Rename error:", error);
+        res.status(500).json({ error: "Failed to rename department" });
+      }
+    }
+  );
+
+  // Delete a department: clears agent and chat assignments.
+  app.delete(
+    "/api/departments/:id",
+    requireAuth,
+    requireOwner,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const ownerId = effectiveUserId(req);
+        const id = Number(req.params.id);
+        if (!Number.isFinite(id) || id <= 0) {
+          return res.status(400).json({ error: "Invalid department id" });
+        }
+
+        const [existing] = await db
+          .select({ id: departments.id })
+          .from(departments)
+          .where(and(eq(departments.id, id), eq(departments.userId, ownerId)))
+          .limit(1);
+        if (!existing) {
+          return res.status(404).json({ error: "Department not found" });
+        }
+
+        // Clear the department from this owner's agents (users.departmentId is a
+        // plain id; chat_contacts.departmentId clears via its FK onDelete set null).
+        await db
+          .update(users)
+          .set({ departmentId: null })
+          .where(and(eq(users.parentUserId, ownerId), eq(users.departmentId, id)));
+
+        await db.delete(departments).where(eq(departments.id, id));
+        res.json({ success: true, deleted: true });
+      } catch (error: any) {
+        console.error("[Departments] Delete error:", error);
+        res.status(500).json({ error: "Failed to delete department" });
+      }
+    }
+  );
+}

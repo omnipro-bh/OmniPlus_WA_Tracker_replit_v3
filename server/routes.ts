@@ -14,6 +14,7 @@ import { registerQuickReplyRoutes } from "./quick-replies";
 import { registerLabelRoutes } from "./labels";
 import { registerChatContactRoutes } from "./chat-contacts";
 import { registerAgentRoutes } from "./agents";
+import { registerDepartmentRoutes } from "./departments";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
@@ -15545,4 +15546,7 @@ export function registerRoutes(app: Express) {
 
   // Team management: owner-scoped agent (sub-user) CRUD.
   registerAgentRoutes(app);
+
+  // Departments: owner-scoped routing buckets + agent assignment.
+  registerDepartmentRoutes(app);
 }

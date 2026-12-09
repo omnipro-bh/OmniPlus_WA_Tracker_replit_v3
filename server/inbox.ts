@@ -5,7 +5,7 @@ import path from "path";
 import crypto from "crypto";
 import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
 import { db } from "./db";
-import { chatContacts, chatMessages, channels, users } from "@shared/schema";
+import { chatContacts, chatMessages, channels, departments, users } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
@@ -529,13 +529,16 @@ async function loadDbConversations(
   userId: number,
   channelId: number | null,
   filter: ChatFilter | null,
-  identityId: number
+  identityId: number,
+  departmentId: number | null = null
 ): Promise<InboxConversation[]> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
   const unreadFilter = channelId ? sql`AND u.channel_id = ${channelId}` : sql``;
   const statusExpr = sql`COALESCE(ct.status, 'open')`;
   const notGroup = sql`COALESCE(ct.is_group, false) = false`;
+  const departmentFilter =
+    departmentId != null ? sql`AND ct.department_id = ${departmentId}` : sql``;
   const filterClause =
     filter === null
       ? sql`TRUE`
@@ -605,7 +608,9 @@ async function loadDbConversations(
       COALESCE(ct.status, 'open') AS "status",
       COALESCE(ct.pinned, false) AS "pinned",
       ct.muted_until AS "mutedUntil",
-      ct.ephemeral AS "ephemeral"
+      ct.ephemeral AS "ephemeral",
+      ct.department_id AS "departmentId",
+      d.name AS "departmentName"
     FROM contacts ct
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
@@ -616,7 +621,8 @@ async function loadDbConversations(
     JOIN channels ch ON ch.id = COALESCE(l.channel_id, ct.channel_id)
     LEFT JOIN users a ON a.id = ct.assigned_to
     LEFT JOIN users la ON la.id = ct.last_assigned_to
-    WHERE ${filterClause}
+    LEFT JOIN departments d ON d.id = ct.department_id
+    WHERE ${filterClause} ${departmentFilter}
     ORDER BY COALESCE(l.created_at, ct.last_message_at) DESC NULLS LAST
     LIMIT 200
   `);
@@ -674,6 +680,8 @@ async function loadDbConversations(
     deviceType: (row.deviceType as string | null) ?? null,
     createdAt: toIsoTimestamp(row.createdAt),
     status: parseChatStatus(row.status),
+    departmentId: row.departmentId == null ? null : Number(row.departmentId),
+    departmentName: (row.departmentName as string | null) ?? null,
     contactId: row.contactId == null ? null : Number(row.contactId),
     labels: labelsByContact.get(Number(row.contactId)) ?? [],
     pinned: Boolean(row.pinned),
@@ -797,13 +805,14 @@ export function registerInboxRoutes(app: Express) {
       const userId = effectiveUserId(req);
       const channelId = parseOptionalId(req.query.channelId);
       const filter = parseChatFilter(req.query.filter);
+      const departmentId = parseOptionalId(req.query.departmentId);
       const identityId = identityUserId(req);
       // `scope=full` returns every conversation (open + resolved + groups) in a
       // single query so the client can switch tabs instantly from cache instead
       // of re-fetching per filter.
       const fullScope = String(req.query.scope ?? "").trim().toLowerCase() === "full";
       const [conversations, counts, unreadTotal] = await Promise.all([
-        loadDbConversations(userId, channelId, fullScope ? null : filter, identityId),
+        loadDbConversations(userId, channelId, fullScope ? null : filter, identityId, departmentId),
         loadChatCounts(userId, channelId, identityId),
         // Global across every connected channel: the sidebar badge is not
         // channel-scoped. It counts distinct unread chats, not messages.
@@ -1016,47 +1025,89 @@ export function registerInboxRoutes(app: Express) {
           return res.status(404).json({ error: "Channel not found" });
         }
 
-        const raw = req.body?.assignedTo;
-        let assignedTo: number | null = null;
-        let assignedToName: string | null = null;
-        if (raw !== null && raw !== undefined && raw !== "") {
-          assignedTo = parseOptionalId(raw);
-          if (!assignedTo) {
-            return res.status(400).json({ error: "Invalid assignee" });
-          }
-          const [assignee] = await db
-            .select({ id: users.id, name: users.name })
-            .from(users)
-            .where(
-              and(
-                eq(users.id, assignedTo),
-                eq(users.status, "active"),
-                or(eq(users.id, userId), eq(users.parentUserId, userId))
-              )
-            )
-            .limit(1);
-          if (!assignee) {
-            return res
-              .status(400)
-              .json({ error: "Assignee is not an active member of this team" });
-          }
-          assignedToName = assignee.name;
-        }
-
+        const body = req.body ?? {};
         const now = new Date();
 
-        // Track who last held the chat before this reassignment. First assignment
-        // (no prior owner) leaves last_assigned_to null; unassigning preserves it.
+        // Read the current routing so a partial update (only assignee, or only
+        // department) never clears the other side.
         const [current] = await db
-          .select({ assignedTo: chatContacts.assignedTo })
+          .select({
+            assignedTo: chatContacts.assignedTo,
+            assignedAt: chatContacts.assignedAt,
+            departmentId: chatContacts.departmentId,
+          })
           .from(chatContacts)
           .where(
             and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone))
           )
           .limit(1);
+
+        const hasAssignee = Object.prototype.hasOwnProperty.call(body, "assignedTo");
+        let assignedTo: number | null = current?.assignedTo ?? null;
+        let assignedToName: string | null = null;
+        if (hasAssignee) {
+          const raw = body.assignedTo;
+          if (raw !== null && raw !== undefined && raw !== "") {
+            assignedTo = parseOptionalId(raw);
+            if (!assignedTo) {
+              return res.status(400).json({ error: "Invalid assignee" });
+            }
+            const [assignee] = await db
+              .select({ id: users.id, name: users.name })
+              .from(users)
+              .where(
+                and(
+                  eq(users.id, assignedTo),
+                  eq(users.status, "active"),
+                  or(eq(users.id, userId), eq(users.parentUserId, userId))
+                )
+              )
+              .limit(1);
+            if (!assignee) {
+              return res
+                .status(400)
+                .json({ error: "Assignee is not an active member of this team" });
+            }
+            assignedToName = assignee.name;
+          } else {
+            assignedTo = null;
+          }
+        }
+
+        // Optional department routing (Stage 2 CRM). Only touched when the caller
+        // sends the key, so the existing assignee-only calls are unaffected.
+        const hasDepartment = Object.prototype.hasOwnProperty.call(body, "departmentId");
+        let departmentId: number | null = current?.departmentId ?? null;
+        if (hasDepartment) {
+          const rawDepartment = body.departmentId;
+          if (rawDepartment !== null && rawDepartment !== undefined && rawDepartment !== "") {
+            departmentId = parseOptionalId(rawDepartment);
+            if (!departmentId) {
+              return res.status(400).json({ error: "Invalid department" });
+            }
+            const [department] = await db
+              .select({ id: departments.id })
+              .from(departments)
+              .where(and(eq(departments.id, departmentId), eq(departments.userId, userId)))
+              .limit(1);
+            if (!department) {
+              return res.status(400).json({ error: "Department not found" });
+            }
+          } else {
+            departmentId = null;
+          }
+        }
+
+        // Track who last held the chat before this reassignment. First assignment
+        // (no prior owner) leaves last_assigned_to null; unassigning preserves it.
         const previousOwner = current?.assignedTo ?? null;
+        const assignedAt = hasAssignee
+          ? assignedTo
+            ? now
+            : null
+          : (current?.assignedAt ?? null);
         const lastAssignedTo =
-          assignedTo !== null && previousOwner !== null && previousOwner !== assignedTo
+          hasAssignee && assignedTo !== null && previousOwner !== null && previousOwner !== assignedTo
             ? previousOwner
             : null;
 
@@ -1067,7 +1118,8 @@ export function registerInboxRoutes(app: Express) {
           contactPhone: phone,
           contactName: null,
           assignedTo,
-          assignedAt: assignedTo ? now : null,
+          assignedAt,
+          departmentId,
           lastSyncedAt: now,
           updatedAt: now,
         };
@@ -1078,11 +1130,11 @@ export function registerInboxRoutes(app: Express) {
           .onConflictDoUpdate({
             target: [chatContacts.channelId, chatContacts.contactPhone],
             set: {
-              assignedTo,
-              assignedAt: contactValues.assignedAt,
+              ...(hasAssignee ? { assignedTo, assignedAt } : {}),
               // Only overwrite last_assigned_to when we actually found a previous
               // owner being replaced; otherwise keep whatever history exists.
               ...(lastAssignedTo !== null ? { lastAssignedTo } : {}),
+              ...(hasDepartment ? { departmentId } : {}),
               updatedAt: now,
             },
           });
@@ -1092,7 +1144,8 @@ export function registerInboxRoutes(app: Express) {
           contactPhone: phone,
           assignedTo,
           assignedToName,
-          assignedAt: assignedTo ? now.toISOString() : null,
+          assignedAt: assignedAt ? new Date(assignedAt).toISOString() : null,
+          departmentId,
         });
       } catch (error: any) {
         console.error("[Inbox] Assign error:", error);
