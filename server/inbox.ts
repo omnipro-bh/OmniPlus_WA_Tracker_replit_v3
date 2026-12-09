@@ -68,6 +68,8 @@ import {
  */
 
 const MAX_MESSAGE_LENGTH = 4096;
+/** WhatsApp lets you edit a sent message for ~15 minutes; mirror that here. */
+const EDIT_WINDOW_MS = 15 * 60 * 1000;
 const DEFAULT_PAGE_SIZE = 50;
 // "Load More" widens the window past the default; cap it so a single request
 // never pulls an unbounded number of rows.
@@ -1829,6 +1831,38 @@ export function registerInboxRoutes(app: Express) {
           .limit(1);
 
         const now = new Date();
+
+        // Enforce the provider's edit window server-side too, so a stale client
+        // cannot fire an edit that WhatsApp would reject anyway. Events use a
+        // different provider flow and are exempt.
+        if (editMessageId && !isEvent) {
+          const [original] = await db
+            .select({
+              createdAt: chatMessages.createdAt,
+              direction: chatMessages.direction,
+              isPrivate: chatMessages.isPrivate,
+            })
+            .from(chatMessages)
+            .where(
+              and(
+                eq(chatMessages.channelId, channel.id),
+                eq(chatMessages.providerMessageId, editMessageId)
+              )
+            )
+            .limit(1);
+
+          if (!original) {
+            return res.status(404).json({ error: "Original message not found" });
+          }
+          if (original.direction !== "out" || original.isPrivate) {
+            return res.status(400).json({ error: "Only your own messages can be edited" });
+          }
+          if (now.getTime() - new Date(original.createdAt).getTime() > EDIT_WINDOW_MS) {
+            return res
+              .status(400)
+              .json({ error: "This message is too old to edit (15 minute limit)" });
+          }
+        }
 
         // Resolve the outbound message and the row we store for it.
         let result: any;
