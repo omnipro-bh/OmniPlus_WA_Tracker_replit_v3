@@ -2648,19 +2648,27 @@ export default function Inbox() {
                 src={selectedConversation?.profilePicUrl ?? null}
                 className="h-9 w-9 text-sm"
               />
-              <div className="min-w-0 flex-1">
-                <p className="truncate font-medium">
+              <div className="mr-4 min-w-0 flex-1">
+                <p
+                  className="max-w-[200px] truncate font-medium sm:max-w-[260px]"
+                  title={
+                    selectedConversation
+                      ? displayName(selectedConversation)
+                      : `+${selectedPhone}`
+                  }
+                  data-testid="chat-header-name"
+                >
                   {selectedConversation
                     ? displayName(selectedConversation)
                     : `+${selectedPhone}`}
                 </p>
-                <p className="flex items-center gap-1 text-xs text-muted-foreground">
-                  <span>+{selectedPhone}</span>
+                <p className="flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground">
+                  <span className="truncate">+{selectedPhone}</span>
                   {selectedConversation && (
                     <>
-                      <span>·</span>
-                      <span>{selectedConversation.assignedToName ?? "Unassigned"}</span>
-                      <span>·</span>
+                      <span className="shrink-0">·</span>
+                      <span className="truncate">{selectedConversation.assignedToName ?? "Unassigned"}</span>
+                      <span className="shrink-0">·</span>
                       <span
                         className={cn(
                           selectedConversation.status === "resolved" && "text-emerald-600"
@@ -2691,7 +2699,7 @@ export default function Inbox() {
                   </div>
                 )}
               </div>
-              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              <div className="ml-4 flex shrink-0 flex-wrap items-center gap-1.5" data-testid="chat-header-actions">
                 {selectedConversation?.isGroup && (
                   <Button
                     variant="outline"
