@@ -15,6 +15,7 @@ import { registerLabelRoutes } from "./labels";
 import { registerChatContactRoutes } from "./chat-contacts";
 import { registerAgentRoutes } from "./agents";
 import { registerDepartmentRoutes } from "./departments";
+import { registerGroupRoutes } from "./groups";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
@@ -15549,4 +15550,7 @@ export function registerRoutes(app: Express) {
 
   // Departments: owner-scoped routing buckets + agent assignment.
   registerDepartmentRoutes(app);
+
+  // WhatsApp group management: list/create/rename/participants/leave.
+  registerGroupRoutes(app);
 }

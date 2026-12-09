@@ -75,6 +75,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import ContactAvatar from "@/components/contact-avatar";
+import GroupManagerDialog from "@/components/group-manager-dialog";
 import QuickRepliesDialog from "@/components/quick-replies-settings";
 import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
@@ -525,6 +526,7 @@ export default function Inbox() {
   const [markUnreadDraft, setMarkUnreadDraft] = useState(false);
   const [highlightMessageId, setHighlightMessageId] = useState<number | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [groupsManagerOpen, setGroupsManagerOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [attachment, setAttachment] = useState<{
     dataUrl: string;
@@ -2264,6 +2266,19 @@ export default function Inbox() {
               data-testid="input-inbox-search"
             />
           </div>
+
+          {filter === "groups" && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 w-full gap-1.5 text-xs"
+              onClick={() => setGroupsManagerOpen(true)}
+              disabled={selectedChannelId === null}
+              data-testid="button-manage-groups"
+            >
+              <Users className="h-3.5 w-3.5" /> Manage groups
+            </Button>
+          )}
         </div>
 
         {pinnedConversations.length > 0 && (
@@ -4031,6 +4046,12 @@ export default function Inbox() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <GroupManagerDialog
+        open={groupsManagerOpen}
+        onOpenChange={setGroupsManagerOpen}
+        channelId={selectedChannelId}
+      />
 
       {/* Group members */}
       <Dialog open={membersOpen} onOpenChange={setMembersOpen}>

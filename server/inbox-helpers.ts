@@ -705,6 +705,47 @@ export function parseChatStatus(value: unknown): ChatStatus {
     : "open";
 }
 
+/**
+ * Normalise one group participant: keep a JID verbatim (digits + domain) or
+ * accept a bare phone number of 7–20 digits. Anything else returns null.
+ */
+export function normalizeGroupParticipant(raw: unknown): string | null {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+  if (value.includes("@")) {
+    const [local, domain] = value.split("@");
+    const digits = local.replace(/\D/g, "");
+    return digits && domain ? `${digits}@${domain}` : null;
+  }
+  const digits = value.replace(/\D/g, "");
+  return digits.length >= 7 && digits.length <= 20 ? digits : null;
+}
+
+/** Deduplicate a raw participant list through `normalizeGroupParticipant`. */
+export function normalizeGroupParticipants(raw: unknown): string[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const unique = new Set<string>();
+  for (const entry of list) {
+    const normalized = normalizeGroupParticipant(entry);
+    if (normalized) unique.add(normalized);
+  }
+  return Array.from(unique);
+}
+
+/** Accept `1203…@g.us` or bare digits; return a canonical group JID or null. */
+export function normalizeGroupId(raw: unknown): string | null {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+  const digits = value.split("@")[0].replace(/\D/g, "");
+  if (digits.length < 10) return null;
+  return `${digits}@g.us`;
+}
+
+/** Digits-only chat key used by `chat_contacts.contact_phone` for a group. */
+export function groupChatPhone(groupJid: string): string {
+  return groupJid.split("@")[0].replace(/\D/g, "");
+}
+
 // The conversation list is built in SQL (see loadDbConversations in
 // server/inbox.ts) from `chat_contacts` + `chat_messages`; there is no
 // in-memory merge with WHAPI any more.

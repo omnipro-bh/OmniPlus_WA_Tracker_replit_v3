@@ -5,9 +5,12 @@ import {
   extractInboxContent,
   extractInboxPayload,
   extractInboxReaction,
+  groupChatPhone,
   inboxMessageChatIds,
   inboxTimestampDate,
   normalizeDeviceType,
+  normalizeGroupId,
+  normalizeGroupParticipants,
   normalizeInboxPhone,
   parseChatFilter,
   parseChatStatus,
@@ -427,4 +430,35 @@ test("parseChatStatus treats only resolved as resolved", () => {
   assert.equal(parseChatStatus(null), "open");
   assert.equal(parseChatStatus(undefined), "open");
   assert.equal(parseChatStatus("weird"), "open");
+});
+
+test("normalizeGroupId accepts a JID or bare digits and rejects short junk", () => {
+  assert.equal(
+    normalizeGroupId("120363000000000000@g.us"),
+    "120363000000000000@g.us"
+  );
+  assert.equal(normalizeGroupId("120363000000000000"), "120363000000000000@g.us");
+  assert.equal(normalizeGroupId("+120363000000000000"), "120363000000000000@g.us");
+  assert.equal(normalizeGroupId("123"), null);
+  assert.equal(normalizeGroupId(""), null);
+  assert.equal(normalizeGroupId(undefined), null);
+});
+
+test("normalizeGroupParticipants keeps JIDs, cleans phones, dedupes", () => {
+  assert.deepEqual(normalizeGroupParticipants(["97333123456"]), ["97333123456"]);
+  assert.deepEqual(normalizeGroupParticipants(["+973 3312 3456"]), ["97333123456"]);
+  assert.deepEqual(
+    normalizeGroupParticipants(["97333123456@s.whatsapp.net"]),
+    ["97333123456@s.whatsapp.net"]
+  );
+  assert.deepEqual(
+    normalizeGroupParticipants(["97333123456", "97333123456", "123"]),
+    ["97333123456"]
+  );
+  assert.deepEqual(normalizeGroupParticipants("not an array"), []);
+  assert.deepEqual(normalizeGroupParticipants([null, "", "abc"]), []);
+});
+
+test("groupChatPhone reduces a group JID to the chat key", () => {
+  assert.equal(groupChatPhone("120363000000000000@g.us"), "120363000000000000");
 });

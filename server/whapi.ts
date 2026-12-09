@@ -417,10 +417,78 @@ function profileText(value: unknown): string | null {
 
 /** A WhatsApp group's public metadata (subject + icon). */
 export interface WhapiGroup {
+  /** Group JID, e.g. `1203…@g.us`. */
+  id: string;
   name: string | null;
   profilePicUrl: string | null;
   /** Participants, when the response includes them (GET /groups/{id}). */
   participants: Array<{ id: string; name: string | null; isAdmin: boolean }>;
+  /** Optional extras present on GET /groups/{id}. */
+  description?: string | null;
+  participantsCount?: number;
+  createdAt?: string | null;
+  /** True when our connected account holds admin/creator rank in the group. */
+  amAdmin?: boolean;
+  inviteCode?: string | null;
+}
+
+/** Normalise a participant id that may be a plain JID, a phone, or an object. */
+function identityText(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (value && typeof value === "object") {
+    const candidate = (value as any).id ?? (value as any).phone ?? (value as any).wa_id;
+    if (typeof candidate === "string") return candidate.trim();
+  }
+  return "";
+}
+
+/** Parse the `rank`/`is_admin`/`admin` trio WHAPI uses across group responses. */
+function participantIsAdmin(participant: any): boolean {
+  const rank = String(participant?.rank ?? participant?.admin ?? "").toLowerCase();
+  return (
+    participant?.is_admin === true ||
+    rank === "admin" ||
+    rank === "superadmin" ||
+    rank === "creator"
+  );
+}
+
+/** Normalise `GET /groups/{id}` and the list entries into one shape. */
+function toWhapiGroup(data: any, ourId?: string | null): WhapiGroup {
+  const rawParticipants = Array.isArray(data?.participants) ? data.participants : [];
+  const participants: Array<{ id: string; name: string | null; isAdmin: boolean }> = [];
+  for (const participant of rawParticipants) {
+    const id = identityText(participant?.id) || identityText(participant);
+    if (!id) continue;
+    participants.push({
+      id,
+      name: profileText(participant?.name) || profileText(participant?.push_name),
+      isAdmin: participantIsAdmin(participant),
+    });
+  }
+
+  const ourDigits = String(ourId ?? "").replace(/\D/g, "");
+  const me = ourDigits
+    ? participants.find((participant) => participant.id.replace(/\D/g, "") === ourDigits)
+    : undefined;
+
+  return {
+    id: typeof data?.id === "string" ? data.id : "",
+    name: profileText(data?.name) || profileText(data?.subject),
+    profilePicUrl: profileText(data?.chat_pic) || profileText(data?.chat_pic_full),
+    participants,
+    description: profileText(data?.description),
+    participantsCount:
+      typeof data?.participants_count === "number"
+        ? data.participants_count
+        : participants.length,
+    createdAt:
+      typeof data?.created_at === "number"
+        ? new Date(data.created_at * 1000).toISOString()
+        : null,
+    amAdmin: me ? me.isAdmin : undefined,
+    inviteCode: profileText(data?.invite_code),
+  };
 }
 
 /**
@@ -431,35 +499,132 @@ export interface WhapiGroup {
  */
 export async function getWhapiGroup(
   channelToken: string,
-  groupId: string
+  groupId: string,
+  ourId?: string | null
 ): Promise<WhapiGroup | null> {
   const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
   try {
     const data = await readWhapiJson(`/groups/${encoded}`, channelToken);
     if (!data || typeof data !== "object") return null;
-    const rawParticipants = Array.isArray(data.participants) ? data.participants : [];
-    const participants: Array<{ id: string; name: string | null; isAdmin: boolean }> = [];
-    for (const participant of rawParticipants) {
-      const id = profileText(participant?.id) || profileText(participant?.wa_id);
-      if (!id) continue;
-      participants.push({
-        id,
-        name: profileText(participant?.name) || profileText(participant?.push_name),
-        isAdmin:
-          participant?.is_admin === true ||
-          participant?.admin === "admin" ||
-          participant?.admin === "superadmin",
-      });
-    }
-    return {
-      name: profileText(data.name) || profileText(data.subject),
-      profilePicUrl: profileText(data.chat_pic),
-      participants,
-    };
+    return toWhapiGroup(data, ourId);
   } catch {
     return null;
   }
 }
+
+/**
+ * List the channel's groups (`GET /groups`). Throws on transport/quota failure
+ * so the management UI can surface a retry instead of silently showing none.
+ */
+export async function listWhapiGroups(
+  channelToken: string,
+  options: { count?: number; offset?: number; ourId?: string | null } = {}
+): Promise<WhapiGroup[]> {
+  const count = Math.min(Math.max(options.count ?? 100, 1), 500);
+  const offset = Math.max(options.offset ?? 0, 0);
+  const data = await readWhapiJson(
+    `/groups?count=${count}&offset=${offset}`,
+    channelToken
+  );
+  const list: any[] = Array.isArray(data?.groups) ? data.groups : Array.isArray(data) ? data : [];
+  return list.map((group) => toWhapiGroup(group, options.ourId));
+}
+
+/** Create a group with at least one participant (`POST /groups`). */
+export async function createWhapiGroup(
+  channelToken: string,
+  subject: string,
+  participants: string[]
+): Promise<{ id: string; name: string | null; participants: string[] }> {
+  const data = await writeWhapiJson(`/groups`, channelToken, {
+    method: "POST",
+    body: { subject, participants },
+  });
+  return {
+    id: typeof data?.id === "string" ? data.id : "",
+    name: profileText(data?.name) || profileText(data?.subject),
+    participants: Array.isArray(data?.participants)
+      ? data.participants.map((p: any) => identityText(p?.id) || identityText(p)).filter(Boolean)
+      : [],
+  };
+}
+
+/** Rename a group and/or change its description (`PUT /groups/{id}`). */
+export async function updateWhapiGroupInfo(
+  channelToken: string,
+  groupId: string,
+  patch: { subject?: string; description?: string }
+): Promise<void> {
+  const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
+  const body: Record<string, unknown> = {};
+  if (patch.subject !== undefined) body.subject = patch.subject;
+  if (patch.description !== undefined) body.description = patch.description;
+  await writeWhapiJson(`/groups/${encoded}`, channelToken, { method: "PUT", body });
+}
+
+/** Add participants (`POST /groups/{id}/participants`). */
+export async function addWhapiGroupParticipants(
+  channelToken: string,
+  groupId: string,
+  participants: string[]
+): Promise<any> {
+  const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
+  return writeWhapiJson(`/groups/${encoded}/participants`, channelToken, {
+    method: "POST",
+    body: { participants },
+  });
+}
+
+/** Remove participants (`DELETE /groups/{id}/participants`). */
+export async function removeWhapiGroupParticipants(
+  channelToken: string,
+  groupId: string,
+  participants: string[]
+): Promise<any> {
+  const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
+  return writeWhapiJson(`/groups/${encoded}/participants`, channelToken, {
+    method: "DELETE",
+    body: { participants },
+  });
+}
+
+/** Promote (PATCH) or demote (DELETE) participants to/from admin. */
+export async function setWhapiGroupAdmin(
+  channelToken: string,
+  groupId: string,
+  participants: string[],
+  promote: boolean
+): Promise<any> {
+  const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
+  return writeWhapiJson(`/groups/${encoded}/admins`, channelToken, {
+    method: promote ? "PATCH" : "DELETE",
+    body: { participants },
+  });
+}
+
+/** Leave a group (`DELETE /groups/{id}`). */
+export async function leaveWhapiGroup(
+  channelToken: string,
+  groupId: string
+): Promise<void> {
+  const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
+  await writeWhapiJson(`/groups/${encoded}`, channelToken, { method: "DELETE" });
+}
+
+/** Fetch the group's invite code (`GET /groups/{id}/invite`). */
+export async function getWhapiGroupInvite(
+  channelToken: string,
+  groupId: string
+): Promise<{ inviteCode: string | null; link: string | null }> {
+  const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
+  const data = await readWhapiJson(`/groups/${encoded}/invite`, channelToken);
+  const inviteCode = profileText(data?.invite_code) || profileText(data?.code);
+  return {
+    inviteCode,
+    link: inviteCode ? `https://chat.whatsapp.com/${inviteCode}` : null,
+  };
+}
+
 
 /**
  * Fetch a contact's public profile (`GET /contacts/{id}/profile`).
