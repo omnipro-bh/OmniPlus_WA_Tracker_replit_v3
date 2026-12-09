@@ -2699,7 +2699,7 @@ export default function Inbox() {
                   </div>
                 )}
               </div>
-              <div className="ml-4 flex min-w-0 flex-wrap items-center gap-1.5" data-testid="chat-header-actions">
+              <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-1.5" data-testid="chat-header-actions">
                 {selectedConversation?.isGroup && (
                   <Button
                     variant="outline"
