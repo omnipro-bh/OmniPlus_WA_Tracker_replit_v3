@@ -463,35 +463,35 @@ async function applyInboxEventResponse(
     timestamp: number | null;
   }
 ): Promise<boolean> {
-  const [row] = await db
-    .select({ id: chatMessages.id, payload: chatMessages.payload })
-    .from(chatMessages)
-    .where(
-      and(
-        eq(chatMessages.channelId, channelId),
-        eq(chatMessages.providerMessageId, eventResponse.targetId)
-      )
-    )
-    .limit(1);
-  if (!row) return false;
+  // Row-lock + merge in one transaction so concurrent RSVPs (or an RSVP racing
+  // an edit) can never clobber each other's read-modify-write on the payload.
+  return db.transaction(async (tx) => {
+    const locked = await tx.execute(sql`
+      SELECT id, payload FROM chat_messages
+      WHERE channel_id = ${channelId} AND provider_message_id = ${eventResponse.targetId}
+      FOR UPDATE
+    `);
+    const row = ((locked as any).rows ?? [])[0];
+    if (!row) return false;
 
-  const payload = messagePayloadObject(row);
-  const event = (payload.event ?? {}) as Record<string, any>;
-  const existing = Array.isArray(event.responses) ? (event.responses as any[]) : [];
-  const next = existing.filter(
-    (item) => item?.participant !== eventResponse.participant
-  );
-  next.push({
-    participant: eventResponse.participant,
-    response: eventResponse.response,
-    timestamp: eventResponse.timestamp,
+    const payload = messagePayloadObject(row);
+    const event = (payload.event ?? {}) as Record<string, any>;
+    const existing = Array.isArray(event.responses) ? (event.responses as any[]) : [];
+    const next = existing.filter(
+      (item) => item?.participant !== eventResponse.participant
+    );
+    next.push({
+      participant: eventResponse.participant,
+      response: eventResponse.response,
+      timestamp: eventResponse.timestamp,
+    });
+
+    await tx
+      .update(chatMessages)
+      .set({ payload: { ...payload, event: { ...event, responses: next } }, updatedAt: new Date() })
+      .where(eq(chatMessages.id, Number(row.id)));
+    return true;
   });
-
-  await db
-    .update(chatMessages)
-    .set({ payload: { ...payload, event: { ...event, responses: next } }, updatedAt: new Date() })
-    .where(eq(chatMessages.id, row.id));
-  return true;
 }
 
 /** Apply an edit action to an existing event row (title/description/time/etc.). */
@@ -507,37 +507,35 @@ async function applyInboxEventEdit(
     responses: Array<{ participant: string; response: string; timestamp: number | null }> | null;
   }
 ): Promise<boolean> {
-  const [row] = await db
-    .select({ id: chatMessages.id, payload: chatMessages.payload, content: chatMessages.content })
-    .from(chatMessages)
-    .where(
-      and(
-        eq(chatMessages.channelId, channelId),
-        eq(chatMessages.providerMessageId, edit.targetId)
-      )
-    )
-    .limit(1);
-  if (!row) return false;
+  return db.transaction(async (tx) => {
+    const locked = await tx.execute(sql`
+      SELECT id, payload, content FROM chat_messages
+      WHERE channel_id = ${channelId} AND provider_message_id = ${edit.targetId}
+      FOR UPDATE
+    `);
+    const row = ((locked as any).rows ?? [])[0];
+    if (!row) return false;
 
-  const payload = messagePayloadObject(row);
-  const event = (payload.event ?? {}) as Record<string, any>;
-  const merged = { ...event };
-  if (edit.title !== null) merged.title = edit.title;
-  if (edit.description !== null) merged.description = edit.description;
-  if (edit.startTime !== null) merged.startTime = edit.startTime;
-  if (edit.joinLink !== null) merged.joinLink = edit.joinLink;
-  if (edit.isCanceled !== null) merged.isCanceled = edit.isCanceled;
-  if (edit.responses !== null) merged.responses = edit.responses;
+    const payload = messagePayloadObject(row);
+    const event = (payload.event ?? {}) as Record<string, any>;
+    const merged = { ...event };
+    if (edit.title !== null) merged.title = edit.title;
+    if (edit.description !== null) merged.description = edit.description;
+    if (edit.startTime !== null) merged.startTime = edit.startTime;
+    if (edit.joinLink !== null) merged.joinLink = edit.joinLink;
+    if (edit.isCanceled !== null) merged.isCanceled = edit.isCanceled;
+    if (edit.responses !== null) merged.responses = edit.responses;
 
-  await db
-    .update(chatMessages)
-    .set({
-      content: edit.title !== null ? edit.title : row.content,
-      payload: { ...payload, event: merged },
-      updatedAt: new Date(),
-    })
-    .where(eq(chatMessages.id, row.id));
-  return true;
+    await tx
+      .update(chatMessages)
+      .set({
+        content: edit.title !== null ? edit.title : (row.content as string | null) ?? "",
+        payload: { ...payload, event: merged },
+        updatedAt: new Date(),
+      })
+      .where(eq(chatMessages.id, Number(row.id)));
+    return true;
+  });
 }
 
 /** Sidebar counters for the filter tabs (same join as the list). */
