@@ -299,7 +299,8 @@ export function whapiInboxWebhookUrl(
 }
 
 /**
- * Make sure the channel delivers `messages` and `statuses` to this app.
+ * Make sure the channel delivers `messages` (post + patch) and `statuses` to
+ * this app.
  *
  * Without a registered webhook WHAPI only answers history pulls, so a live
  * message stays invisible until the agent clicks "Load More"/"Sync". The
@@ -320,19 +321,23 @@ export async function ensureWhapiInboxWebhook(
     const index = current.findIndex((hook) => String(hook?.url ?? "") === webhookUrl);
     const existing = index >= 0 ? current[index] : null;
     const existingEvents: any[] = Array.isArray(existing?.events) ? existing.events : [];
-    const has = (type: string) =>
-      existingEvents.some((event) => event?.type === type && event?.method === "post");
-
-    if (existing && has("messages") && has("statuses")) {
-      return { ok: true, changed: false };
-    }
+    const has = (type: string, method = "post") =>
+      existingEvents.some((event) => event?.type === type && event?.method === method);
 
     const required = [
       { type: "messages", method: "post" },
+      // `messages.patch` carries the full RSVP list for events (with the
+      // GOING / NOT_GOING value); without it the response status is lost.
+      { type: "messages", method: "patch" },
       { type: "statuses", method: "post" },
     ];
+
+    if (existing && required.every((want) => has(want.type, want.method))) {
+      return { ok: true, changed: false };
+    }
+
     const events = [
-      ...required.filter((want) => !has(want.type)),
+      ...required.filter((want) => !has(want.type, want.method)),
       ...existingEvents,
     ];
     const repaired = { ...(existing ?? {}), url: webhookUrl, mode: "body", events };
