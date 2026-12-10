@@ -195,6 +195,9 @@ export const plans = pgTable("plans", {
   }),
   labelManagementEnabled: boolean("label_management_enabled").notNull().default(false), // Enable auto-labeling feature for this plan
   contactExportEnabled: boolean("contact_export_enabled").notNull().default(false), // Enable contact export from WHAPI for this plan
+  // WhatsApp Channels (newsletters) gating: list/manage followed channels,
+  // publish posts and read poll results. Off by default.
+  newsletterAccess: boolean("newsletter_access").notNull().default(false),
   features: jsonb("features").notNull().default([]), // Array of feature strings (marketing bullets)
   featureFlags: jsonb("feature_flags").notNull().default({
     coexistence: false,
@@ -806,6 +809,85 @@ export const chatLabelsRelations = relations(chatLabels, ({ one }) => ({
   }),
   label: one(labels, { fields: [chatLabels.labelId], references: [labels.id] }),
 }));
+
+// ---------------------------------------------------------------------------
+// WhatsApp Channels (newsletters) — broadcast-only, gated by
+// `plans.newsletterAccess`.
+//
+// A newsletter belongs to one QR channel (the WhatsApp account that follows or
+// owns it): the gateway token lives on `channels`, so without `channelId` we
+// could not send a post or read history. `trackingEnabled` mirrors the WHAPI
+// per-account poll-tracking subscription (one channel at a time).
+// ---------------------------------------------------------------------------
+export const newsletters = pgTable("newsletters", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  channelId: integer("channel_id").notNull().references(() => channels.id, { onDelete: "cascade" }),
+  // WhatsApp Channel id, always `<digits>@newsletter`.
+  whapiNewsletterId: text("whapi_newsletter_id").notNull(),
+  name: text("name").notNull(),
+  description: text("description"),
+  subscriberCount: integer("subscriber_count").notNull().default(0),
+  // Poll vote callbacks only arrive while tracking is on (WHAPI allows one
+  // tracked channel per account, so setting it clears the siblings).
+  trackingEnabled: boolean("tracking_enabled").notNull().default(false),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  newsletterIdx: uniqueIndex("newsletters_channel_newsletter_idx").on(
+    table.channelId,
+    table.whapiNewsletterId
+  ),
+  userIdx: index("newsletters_user_idx").on(table.userId),
+}));
+
+// Posts published in a channel (ours and other admins'). `pollResults` holds
+// the last `messages.patch` poll snapshot:
+// `{ title, options: [{ id, name, count }], total }`.
+export const channelPosts = pgTable("channel_posts", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  newsletterId: integer("newsletter_id")
+    .notNull()
+    .references(() => newsletters.id, { onDelete: "cascade" }),
+  providerMessageId: text("provider_message_id").notNull(),
+  content: text("content").notNull().default(""),
+  // text | image | video | sticker | voice | poll | link (WhatsApp Channels
+  // support only these; documents/contacts are rejected by the gateway).
+  messageType: varchar("message_type", { length: 32 }).notNull().default("text"),
+  mediaType: varchar("media_type", { length: 32 }),
+  mediaUrl: text("media_url"),
+  pollResults: jsonb("poll_results"),
+  isPaidPartnership: boolean("is_paid_partnership").notNull().default(false),
+  // false when another admin of the same channel published the post.
+  fromMe: boolean("from_me").notNull().default(true),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+}, (table) => ({
+  postIdx: uniqueIndex("channel_posts_newsletter_message_idx").on(
+    table.newsletterId,
+    table.providerMessageId
+  ),
+  timelineIdx: index("channel_posts_timeline_idx").on(table.newsletterId, table.createdAt),
+  userIdx: index("channel_posts_user_idx").on(table.userId),
+}));
+
+export const newslettersRelations = relations(newsletters, ({ one, many }) => ({
+  user: one(users, { fields: [newsletters.userId], references: [users.id] }),
+  channel: one(channels, { fields: [newsletters.channelId], references: [channels.id] }),
+  posts: many(channelPosts),
+}));
+
+export const channelPostsRelations = relations(channelPosts, ({ one }) => ({
+  newsletter: one(newsletters, {
+    fields: [channelPosts.newsletterId],
+    references: [newsletters.id],
+  }),
+}));
+
+export type Newsletter = typeof newsletters.$inferSelect;
+export type InsertNewsletter = typeof newsletters.$inferInsert;
+export type ChannelPost = typeof channelPosts.$inferSelect;
+export type InsertChannelPost = typeof channelPosts.$inferInsert;
 
 // Workflows table (for Chatbot)
 export const workflows = pgTable("workflows", {

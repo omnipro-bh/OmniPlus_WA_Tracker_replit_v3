@@ -2195,3 +2195,123 @@ export async function getWhapiProduct(
     return null;
   }
 }
+
+// ---------------------------------------------------------------------------
+// WhatsApp Channels (newsletters)
+//
+// Broadcast-only: posts go out to `<id>@newsletter` through the normal message
+// senders, while channel metadata, history, poll tracking and the paid
+// partnership label have dedicated endpoints. Only text, image, video, sticker,
+// voice, poll and link posts are supported by WhatsApp (no documents/contacts).
+// ---------------------------------------------------------------------------
+
+export type WhapiNewsletter = {
+  id: string;
+  name: string;
+  description: string | null;
+  subscribers: number;
+};
+
+/** `GET /newsletters` — channels this WhatsApp account follows or owns. */
+export async function listWhapiNewsletters(
+  channelToken: string,
+  count = 100
+): Promise<WhapiNewsletter[]> {
+  const data = await readWhapiJson(`/newsletters?count=${count}`, channelToken);
+  const list: any[] = Array.isArray(data)
+    ? data
+    : Array.isArray(data?.newsletters)
+      ? data.newsletters
+      : Array.isArray(data?.channels)
+        ? data.channels
+        : [];
+
+  return list
+    .filter((entry) => entry && typeof entry === "object" && entry.id)
+    .map((entry) => {
+      const id = String(entry.id);
+      const subscribers = Number(
+        entry.subscribers ?? entry.subscriber_count ?? entry.subscribers_count ?? 0
+      );
+      return {
+        // Some payloads omit the suffix; WhatsApp channel ids always carry it.
+        id: id.includes("@") ? id : `${id}@newsletter`,
+        name: String(entry.name ?? entry.subject ?? "").trim() || id,
+        description: String(entry.description ?? "").trim() || null,
+        subscribers: Number.isFinite(subscribers) ? subscribers : 0,
+      };
+    });
+}
+
+/** `GET /newsletters/{id}/messages` — post history (newest first). */
+export async function getWhapiNewsletterMessages(
+  channelToken: string,
+  newsletterId: string,
+  count = 50
+): Promise<any[]> {
+  const data = await readWhapiJson(
+    `/newsletters/${encodeURIComponent(newsletterId)}/messages?count=${count}`,
+    channelToken
+  );
+  if (Array.isArray(data)) return data;
+  if (Array.isArray(data?.messages)) return data.messages;
+  if (Array.isArray(data?.posts)) return data.posts;
+  return [];
+}
+
+/**
+ * `POST /newsletters/{id}/tracking` — subscribe the account to poll-vote
+ * callbacks for this channel. WHAPI tracks **one** channel per account at a
+ * time; enabling another silently stops the previous one.
+ */
+export async function trackWhapiNewsletter(
+  channelToken: string,
+  newsletterId: string
+): Promise<any> {
+  return writeWhapiJson(
+    `/newsletters/${encodeURIComponent(newsletterId)}/tracking`,
+    channelToken,
+    { method: "POST" }
+  );
+}
+
+/**
+ * `POST /newsletters/{id}/messages/{messageId}/paid_partnership` — adds
+ * WhatsApp's native "paid partnership" label to an existing post.
+ */
+export async function markWhapiPostPaidPartnership(
+  channelToken: string,
+  newsletterId: string,
+  messageId: string
+): Promise<any> {
+  return writeWhapiJson(
+    `/newsletters/${encodeURIComponent(newsletterId)}/messages/${encodeURIComponent(
+      messageId
+    )}/paid_partnership`,
+    channelToken,
+    { method: "POST" }
+  );
+}
+
+/**
+ * `POST /messages/link-preview` — a text post with a rich preview card.
+ * Channels render previews for plain text too, so a 404 (endpoint missing on
+ * this gateway version) falls back to `sendTextMessage` instead of failing the
+ * post.
+ */
+export async function sendLinkPreviewMessage(
+  channelToken: string,
+  payload: { to: string; body: string; title?: string; preview?: string }
+): Promise<any> {
+  try {
+    return await writeWhapiJson("/messages/link-preview", channelToken, {
+      method: "POST",
+      body: payload,
+    });
+  } catch (error: any) {
+    if (error?.status !== 404) throw error;
+    return sendTextMessage(channelToken, { to: payload.to, body: payload.body });
+  }
+}
+
+

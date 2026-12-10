@@ -1,0 +1,838 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { format } from "date-fns";
+import {
+  BarChart3,
+  CircleHelp,
+  Image as ImageIcon,
+  Link2,
+  Loader2,
+  Megaphone,
+  MessageCircleQuestion,
+  Mic,
+  RefreshCw,
+  Send,
+  Sticker,
+  Type,
+  Video,
+  X,
+} from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
+import ContactAvatar from "@/components/contact-avatar";
+import { useToast } from "@/hooks/use-toast";
+import { cn } from "@/lib/utils";
+
+/**
+ * WhatsApp Channels (newsletters) — broadcast-only feed.
+ *
+ * Plan-gated by `plans.newsletterAccess` (nav + route guard + 403 on every API
+ * call). Documents and contacts are intentionally absent: WhatsApp Channels do
+ * not accept them.
+ */
+
+type PollOption = { id: string | null; name: string; count: number };
+
+type PollResults = { title: string; options: PollOption[]; total: number };
+
+type Newsletter = {
+  id: number;
+  channelId: number;
+  channelLabel: string | null;
+  whapiNewsletterId: string;
+  name: string;
+  description: string | null;
+  subscriberCount: number;
+  trackingEnabled: boolean;
+  createdAt: string | null;
+};
+
+type ChannelPost = {
+  id: number;
+  newsletterId: number;
+  providerMessageId: string;
+  content: string;
+  messageType: string;
+  mediaType: string | null;
+  mediaUrl: string | null;
+  pollResults: PollResults | null;
+  isPaidPartnership: boolean;
+  fromMe: boolean;
+  createdAt: string | null;
+};
+
+type ComposerKind =
+  | "text"
+  | "image"
+  | "video"
+  | "sticker"
+  | "voice"
+  | "poll"
+  | "quiz"
+  | "question"
+  | "link";
+
+const COMPOSER_KINDS: {
+  kind: ComposerKind;
+  label: string;
+  icon: typeof Type;
+  media: boolean;
+}[] = [
+  { kind: "text", label: "Text", icon: Type, media: false },
+  { kind: "image", label: "Image", icon: ImageIcon, media: true },
+  { kind: "video", label: "Video", icon: Video, media: true },
+  { kind: "sticker", label: "Sticker", icon: Sticker, media: true },
+  { kind: "voice", label: "Voice", icon: Mic, media: true },
+  { kind: "poll", label: "Poll", icon: BarChart3, media: false },
+  { kind: "quiz", label: "Quiz", icon: CircleHelp, media: false },
+  { kind: "question", label: "Question", icon: MessageCircleQuestion, media: false },
+  { kind: "link", label: "Link", icon: Link2, media: false },
+];
+
+const POLL_KINDS = new Set<ComposerKind>(["poll", "quiz", "question"]);
+const MAX_POLL_OPTIONS = 12;
+
+function composerAccept(kind: ComposerKind): string {
+  if (kind === "image" || kind === "sticker") return "image/*";
+  if (kind === "video") return "video/*";
+  if (kind === "voice") return "audio/*";
+  return "";
+}
+
+async function readJson(res: Response) {
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data?.error || `Request failed (${res.status})`);
+  }
+  return data;
+}
+
+function mediaUrl(post: ChannelPost): string | null {
+  if (!post.mediaUrl) return null;
+  return post.mediaUrl;
+}
+
+function PollBars({
+  results,
+  trackingEnabled,
+  onEnableTracking,
+  trackingBusy,
+}: {
+  results: PollResults;
+  trackingEnabled: boolean;
+  onEnableTracking: () => void;
+  trackingBusy: boolean;
+}) {
+  const total =
+    results.total || results.options.reduce((sum, option) => sum + option.count, 0);
+
+  return (
+    <div className="mt-2 space-y-1.5" data-testid="poll-results">
+      <div className="flex items-center justify-between gap-2 text-[11px] font-medium uppercase tracking-wide opacity-70">
+        <span>{results.title}</span>
+        <span>
+          {total} {total === 1 ? "vote" : "votes"}
+        </span>
+      </div>
+      {results.options.map((option, index) => {
+        const percent = total > 0 ? Math.round((option.count / total) * 100) : 0;
+        return (
+          <div key={`${option.name}-${index}`} className="space-y-1">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="truncate">{option.name}</span>
+              <span className="shrink-0 tabular-nums opacity-80">
+                {option.count} · {percent}%
+              </span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-black/10">
+              <div
+                className="h-full rounded-full bg-primary"
+                style={{ width: `${percent}%` }}
+              />
+            </div>
+          </div>
+        );
+      })}
+      {!trackingEnabled && (
+        <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] opacity-80">
+          <span>Votes are hidden — enable tracking to receive them.</span>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-6 px-2 text-[11px]"
+            onClick={onEnableTracking}
+            disabled={trackingBusy}
+            data-testid="button-enable-tracking"
+          >
+            {trackingBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+            Enable tracking
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export default function Newsletters() {
+  const { toast } = useToast();
+  const queryClient = useQueryClient();
+
+  const [selectedId, setSelectedId] = useState<number | null>(null);
+  const [kind, setKind] = useState<ComposerKind>("text");
+  const [text, setText] = useState("");
+  const [attachment, setAttachment] = useState<{
+    dataUrl: string;
+    mediaType: string;
+    fileName: string;
+  } | null>(null);
+  const [mediaLink, setMediaLink] = useState("");
+  const [pollQuestion, setPollQuestion] = useState("");
+  const [pollOptions, setPollOptions] = useState<string[]>(["", ""]);
+  const [pollMulti, setPollMulti] = useState(false);
+  const [paidPartnership, setPaidPartnership] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const listQuery = useQuery<{ newsletters: Newsletter[] }>({
+    queryKey: ["/api/newsletters"],
+    queryFn: async () => readJson(await fetch("/api/newsletters", { credentials: "include" })),
+    retry: false,
+  });
+
+  const newsletters = listQuery.data?.newsletters ?? [];
+  const accessDenied = listQuery.error instanceof Error && /plan does not include/i.test(listQuery.error.message);
+  const selected = useMemo(
+    () => newsletters.find((entry) => entry.id === selectedId) ?? null,
+    [newsletters, selectedId]
+  );
+
+  useEffect(() => {
+    if (newsletters.length === 0) return;
+    if (selectedId && newsletters.some((entry) => entry.id === selectedId)) return;
+    setSelectedId(newsletters[0].id);
+  }, [newsletters, selectedId]);
+
+  const postsQuery = useQuery<{ newsletter: Newsletter; posts: ChannelPost[] }>({
+    queryKey: ["/api/newsletters/messages", selectedId],
+    enabled: selectedId != null,
+    queryFn: async () =>
+      readJson(
+        await fetch(`/api/newsletters/${selectedId}/messages`, { credentials: "include" })
+      ),
+  });
+
+  const posts = postsQuery.data?.posts ?? [];
+
+  const syncMutation = useMutation({
+    mutationFn: async () =>
+      readJson(
+        await fetch("/api/newsletters/sync", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+        })
+      ),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/newsletters"] });
+      toast({ title: "Channels refreshed", description: `${data?.synced ?? 0} channel(s) synced.` });
+    },
+    onError: (error: Error) =>
+      toast({ title: "Could not refresh", description: error.message, variant: "destructive" }),
+  });
+
+  const trackMutation = useMutation({
+    mutationFn: async (id: number) =>
+      readJson(
+        await fetch(`/api/newsletters/${id}/track`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+        })
+      ),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/newsletters"] });
+      const stopped: string[] = Array.isArray(data?.stoppedTracking) ? data.stoppedTracking : [];
+      toast({
+        title: "Poll tracking enabled",
+        description:
+          stopped.length > 0
+            ? `Tracking switched from ${stopped.join(", ")} — votes for that channel stop arriving.`
+            : "Votes for this channel's polls will now arrive.",
+      });
+    },
+    onError: (error: Error) =>
+      toast({ title: "Tracking failed", description: error.message, variant: "destructive" }),
+  });
+
+  const postMutation = useMutation({
+    mutationFn: async (payload: Record<string, unknown>) =>
+      readJson(
+        await fetch(`/api/newsletters/${selectedId}/post`, {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+      ),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/newsletters/messages", selectedId] });
+      setText("");
+      setAttachment(null);
+      setMediaLink("");
+      setPollQuestion("");
+      setPollOptions(["", ""]);
+      setPollMulti(false);
+      setPaidPartnership(false);
+      setKind("text");
+      toast(
+        data?.paidPartnershipError
+          ? {
+              title: "Post published, label failed",
+              description: data.paidPartnershipError,
+              variant: "destructive",
+            }
+          : { title: "Post published to the channel" }
+      );
+    },
+    onError: (error: Error) =>
+      toast({ title: "Post failed", description: error.message, variant: "destructive" }),
+  });
+
+  const partnershipMutation = useMutation({
+    mutationFn: async (post: ChannelPost) =>
+      readJson(
+        await fetch(
+          `/api/newsletters/${post.newsletterId}/messages/${encodeURIComponent(
+            post.providerMessageId
+          )}/paid-partnership`,
+          {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+          }
+        )
+      ),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/newsletters/messages", selectedId] });
+      toast({ title: "Paid partnership label applied" });
+    },
+    onError: (error: Error) =>
+      toast({ title: "Could not label the post", description: error.message, variant: "destructive" }),
+  });
+
+  const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      setAttachment({
+        dataUrl: String(reader.result),
+        mediaType: file.type || "application/octet-stream",
+        fileName: file.name,
+      });
+      setMediaLink("");
+    };
+    reader.readAsDataURL(file);
+    event.target.value = "";
+  };
+
+  const isPoll = POLL_KINDS.has(kind);
+  const needsMedia = kind === "image" || kind === "video" || kind === "sticker" || kind === "voice";
+  const canSend = isPoll
+    ? pollQuestion.trim().length > 0 &&
+      pollOptions.filter((option) => option.trim()).length >= 2
+    : needsMedia
+      ? Boolean(attachment || mediaLink.trim())
+      : text.trim().length > 0;
+
+  const handleSend = () => {
+    if (!selectedId || !canSend) return;
+
+    let payload: Record<string, unknown>;
+    if (isPoll) {
+      payload = {
+        type: "poll",
+        poll: {
+          title: pollQuestion.trim(),
+          options: pollOptions.map((option) => option.trim()).filter(Boolean),
+          multi: pollMulti,
+        },
+        paidPartnership,
+      };
+    } else if (needsMedia) {
+      payload = {
+        type: kind,
+        media: attachment?.dataUrl || mediaLink.trim(),
+        text: text.trim(),
+        paidPartnership,
+      };
+    } else {
+      payload = { type: kind, text: text.trim(), paidPartnership };
+    }
+
+    postMutation.mutate(payload);
+  };
+
+  if (accessDenied) {
+    return (
+      <div className="mx-auto max-w-xl p-6">
+        <Card>
+          <CardContent className="space-y-3 p-6 text-center">
+            <Megaphone className="mx-auto h-10 w-10 text-muted-foreground" />
+            <h2 className="text-lg font-semibold">WhatsApp Channels are not in your plan</h2>
+            <p className="text-sm text-muted-foreground">
+              Ask an administrator to enable WhatsApp Channels on your plan to list followed
+              channels and publish posts.
+            </p>
+          </CardContent>
+        </Card>
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid h-[calc(100vh-7rem)] min-h-[520px] grid-cols-[320px_minmax(0,1fr)] gap-4">
+      {/* Channel list */}
+      <div className="flex min-h-0 flex-col rounded-lg border bg-card">
+        <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
+          <div>
+            <h2 className="text-sm font-semibold">Broadcast Channels</h2>
+            <p className="text-[11px] text-muted-foreground">
+              {newsletters.length} channel{newsletters.length === 1 ? "" : "s"}
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="h-7 w-7"
+            title="Refresh channels"
+            onClick={() => syncMutation.mutate()}
+            disabled={syncMutation.isPending}
+            data-testid="button-sync-channels"
+          >
+            {syncMutation.isPending ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <RefreshCw className="h-4 w-4" />
+            )}
+          </Button>
+        </div>
+
+        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+          {listQuery.isLoading && (
+            <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading channels…
+            </div>
+          )}
+          {!listQuery.isLoading && listQuery.isError && (
+            <p className="px-2 py-4 text-sm text-destructive">
+              {(listQuery.error as Error).message}
+            </p>
+          )}
+          {!listQuery.isLoading && !listQuery.isError && newsletters.length === 0 && (
+            <div className="space-y-2 px-2 py-6 text-center text-sm text-muted-foreground">
+              <Megaphone className="mx-auto h-8 w-8 opacity-60" />
+              <p>No channels found.</p>
+              <p className="text-xs">
+                Follow a channel in WhatsApp, then refresh to import it here.
+              </p>
+            </div>
+          )}
+          {newsletters.map((entry) => (
+            <button
+              key={entry.id}
+              type="button"
+              onClick={() => setSelectedId(entry.id)}
+              className={cn(
+                "flex w-full items-start gap-2 rounded-md px-2 py-2 text-left transition-colors hover:bg-accent",
+                entry.id === selectedId && "bg-accent"
+              )}
+              data-testid={`newsletter-${entry.id}`}
+            >
+              <ContactAvatar
+                name={entry.name}
+                phone={entry.whapiNewsletterId}
+                src={null}
+                className="h-9 w-9 text-sm"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate text-sm font-medium">{entry.name}</span>
+                  {entry.trackingEnabled && (
+                    <Badge variant="secondary" className="shrink-0 px-1.5 py-0 text-[10px]">
+                      tracking
+                    </Badge>
+                  )}
+                </div>
+                <p className="truncate text-xs text-muted-foreground">
+                  {entry.subscriberCount.toLocaleString()} subscriber
+                  {entry.subscriberCount === 1 ? "" : "s"}
+                </p>
+                {entry.description && (
+                  <p className="line-clamp-1 text-xs text-muted-foreground/80">
+                    {entry.description}
+                  </p>
+                )}
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Channel view */}
+      <div className="flex min-h-0 flex-col rounded-lg border bg-card">
+        {!selected ? (
+          <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
+            Select a channel to see its posts.
+          </div>
+        ) : (
+          <>
+            <div className="flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3">
+              <div className="min-w-0">
+                <h2 className="truncate text-base font-semibold" data-testid="channel-title">
+                  {selected.name}
+                </h2>
+                <p className="text-xs text-muted-foreground">
+                  {selected.subscriberCount.toLocaleString()} subscribers ·{" "}
+                  {selected.channelLabel ?? "channel"}
+                </p>
+                {selected.description && (
+                  <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
+                    {selected.description}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={selected.trackingEnabled ? "secondary" : "outline"}
+                  onClick={() => trackMutation.mutate(selected.id)}
+                  disabled={trackMutation.isPending || selected.trackingEnabled}
+                  data-testid="button-track-channel"
+                >
+                  {trackMutation.isPending ? (
+                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <BarChart3 className="mr-1 h-3.5 w-3.5" />
+                  )}
+                  {selected.trackingEnabled ? "Tracking polls" : "Track polls"}
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="h-8 w-8"
+                  title="Reload posts"
+                  onClick={() =>
+                    queryClient.invalidateQueries({
+                      queryKey: ["/api/newsletters/messages", selected.id],
+                    })
+                  }
+                  data-testid="button-reload-posts"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </Button>
+              </div>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/30 p-4">
+              {postsQuery.isLoading && (
+                <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading posts…
+                </div>
+              )}
+              {!postsQuery.isLoading && posts.length === 0 && (
+                <p className="py-8 text-center text-sm text-muted-foreground">
+                  No posts yet. Publish the first update below.
+                </p>
+              )}
+              {posts
+                .slice()
+                .reverse()
+                .map((post) => (
+                  <div
+                    key={post.id}
+                    className="ml-auto w-full max-w-[560px] rounded-lg border border-border/60 bg-background p-3 shadow-sm"
+                    data-testid={`post-${post.id}`}
+                  >
+                    <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <span className="inline-flex items-center gap-1 font-medium uppercase tracking-wide">
+                        <Megaphone className="h-3 w-3" />
+                        {post.messageType}
+                        {!post.fromMe && " · channel admin"}
+                      </span>
+                      <span>
+                        {post.createdAt ? format(new Date(post.createdAt), "PP p") : ""}
+                      </span>
+                    </div>
+
+                    {post.mediaUrl && post.messageType === "image" && (
+                      <img
+                        src={mediaUrl(post)!}
+                        alt=""
+                        loading="lazy"
+                        className="mb-2 max-h-72 w-full rounded object-cover"
+                      />
+                    )}
+                    {post.mediaUrl && post.messageType === "sticker" && (
+                      <img
+                        src={mediaUrl(post)!}
+                        alt=""
+                        loading="lazy"
+                        className="mb-2 h-32 w-32 object-contain"
+                      />
+                    )}
+                    {post.mediaUrl && post.messageType === "video" && (
+                      <video
+                        src={mediaUrl(post)!}
+                        controls
+                        className="mb-2 max-h-72 w-full rounded"
+                      />
+                    )}
+                    {post.mediaUrl && post.messageType === "voice" && (
+                      <audio src={mediaUrl(post)!} controls className="mb-2 w-full" />
+                    )}
+
+                    {post.content && (
+                      <p className="whitespace-pre-wrap break-words text-sm">{post.content}</p>
+                    )}
+
+                    {post.pollResults && (
+                      <PollBars
+                        results={post.pollResults}
+                        trackingEnabled={selected.trackingEnabled}
+                        trackingBusy={trackMutation.isPending}
+                        onEnableTracking={() => trackMutation.mutate(selected.id)}
+                      />
+                    )}
+
+                    <div className="mt-2 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5">
+                        {post.isPaidPartnership && (
+                          <Badge className="bg-amber-500/15 px-1.5 py-0 text-[10px] text-amber-700 hover:bg-amber-500/15 dark:text-amber-300">
+                            Paid partnership
+                          </Badge>
+                        )}
+                        {post.mediaUrl && (
+                          <a
+                            href={post.mediaUrl}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-[11px] text-muted-foreground underline underline-offset-2"
+                          >
+                            open media
+                          </a>
+                        )}
+                      </div>
+                      {!post.isPaidPartnership && post.providerMessageId && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-6 px-2 text-[11px] text-muted-foreground"
+                          onClick={() => partnershipMutation.mutate(post)}
+                          disabled={partnershipMutation.isPending}
+                          data-testid={`button-paid-partnership-${post.id}`}
+                        >
+                          Mark paid partnership
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+            </div>
+
+            {/* Composer */}
+            <div className="border-t bg-card p-3">
+              <div className="mb-2 flex flex-wrap items-center gap-1">
+                {COMPOSER_KINDS.map((entry) => {
+                  const Icon = entry.icon;
+                  const active = kind === entry.kind;
+                  return (
+                    <Button
+                      key={entry.kind}
+                      type="button"
+                      size="sm"
+                      variant={active ? "default" : "ghost"}
+                      className="h-7 gap-1 px-2 text-xs"
+                      onClick={() => {
+                        setKind(entry.kind);
+                        if (!entry.media) setAttachment(null);
+                      }}
+                      data-testid={`composer-${entry.kind}`}
+                    >
+                      <Icon className="h-3.5 w-3.5" />
+                      {entry.label}
+                    </Button>
+                  );
+                })}
+              </div>
+
+              {(kind === "quiz" || kind === "question") && (
+                <p className="mb-2 text-[11px] text-muted-foreground">
+                  Sent through the channel's poll endpoint — WhatsApp decides how the vote is
+                  rendered.
+                </p>
+              )}
+
+              {isPoll ? (
+                <div className="space-y-2">
+                  <Input
+                    value={pollQuestion}
+                    onChange={(event) => setPollQuestion(event.target.value)}
+                    placeholder="Poll question"
+                    maxLength={255}
+                    data-testid="input-poll-question"
+                  />
+                  <div className="space-y-1.5">
+                    {pollOptions.map((option, index) => (
+                      <div key={index} className="flex items-center gap-2">
+                        <Input
+                          value={option}
+                          onChange={(event) => {
+                            const next = [...pollOptions];
+                            next[index] = event.target.value;
+                            setPollOptions(next);
+                          }}
+                          placeholder={`Option ${index + 1}`}
+                          maxLength={100}
+                          data-testid={`input-poll-option-${index}`}
+                        />
+                        {pollOptions.length > 2 && (
+                          <Button
+                            type="button"
+                            size="icon"
+                            variant="ghost"
+                            className="h-8 w-8"
+                            onClick={() =>
+                              setPollOptions(pollOptions.filter((_, i) => i !== index))
+                            }
+                          >
+                            <X className="h-4 w-4" />
+                          </Button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs"
+                      disabled={pollOptions.length >= MAX_POLL_OPTIONS}
+                      onClick={() => setPollOptions([...pollOptions, ""])}
+                      data-testid="button-add-poll-option"
+                    >
+                      Add option
+                    </Button>
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        id="poll-multi"
+                        checked={pollMulti}
+                        onCheckedChange={setPollMulti}
+                        data-testid="switch-poll-multi"
+                      />
+                      <Label htmlFor="poll-multi" className="text-xs">
+                        Allow multiple answers
+                      </Label>
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <Textarea
+                    value={text}
+                    onChange={(event) => setText(event.target.value)}
+                    placeholder={
+                      needsMedia
+                        ? "Caption (optional)"
+                        : kind === "link"
+                          ? "Paste the link and any text"
+                          : "Write your update…"
+                    }
+                    rows={needsMedia ? 2 : 3}
+                    maxLength={4000}
+                    data-testid="input-post-text"
+                  />
+                  {needsMedia && (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        accept={composerAccept(kind)}
+                        className="hidden"
+                        onChange={handleFileSelect}
+                      />
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        onClick={() => fileInputRef.current?.click()}
+                        data-testid="button-attach-media"
+                      >
+                        <ImageIcon className="mr-1 h-3.5 w-3.5" />
+                        Choose {kind}
+                      </Button>
+                      <Input
+                        value={mediaLink}
+                        onChange={(event) => {
+                          setMediaLink(event.target.value);
+                          if (event.target.value) setAttachment(null);
+                        }}
+                        placeholder="…or paste a public media URL"
+                        className="h-8 flex-1 text-xs"
+                        data-testid="input-media-url"
+                      />
+                      {attachment && (
+                        <span className="max-w-[220px] truncate text-xs text-muted-foreground">
+                          {attachment.fileName}
+                        </span>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Switch
+                    id="paid-partnership"
+                    checked={paidPartnership}
+                    onCheckedChange={setPaidPartnership}
+                    data-testid="switch-paid-partnership"
+                  />
+                  <Label htmlFor="paid-partnership" className="text-xs">
+                    Paid partnership
+                  </Label>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={handleSend}
+                  disabled={!canSend || postMutation.isPending}
+                  data-testid="button-send-post"
+                >
+                  {postMutation.isPending ? (
+                    <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+                  ) : (
+                    <Send className="mr-1 h-4 w-4" />
+                  )}
+                  Post update
+                </Button>
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -55,6 +55,7 @@ import {
   type InboxSearch,
   type WhapiInboxMessage,
 } from "./inbox-helpers";
+import { applyNewsletterPollUpdates, ingestNewsletterPayload } from "./newsletters";
 
 /**
  * WHAPI inbox: webhook ingestion + conversation APIs.
@@ -369,6 +370,22 @@ export async function processWhapiInboxPayload(
 
   let stored = 0;
   let reactions = 0;
+
+  // WhatsApp Channels (newsletters) are broadcast-only: `normalizeInboxPhone`
+  // rejects their `@newsletter` chat ids below, so they are ingested first.
+  // Failures are logged, never thrown — a malformed channel post must not drop
+  // the rest of the batch, and the endpoint must stay 200 for the gateway.
+  try {
+    const channelPosts = await ingestNewsletterPayload(channel, messages);
+    const pollPatches = await applyNewsletterPollUpdates(channel, messageUpdates);
+    if (channelPosts > 0 || pollPatches > 0) {
+      console.log(
+        `[Inbox] Channel posts stored=${channelPosts} pollUpdates=${pollPatches} (channel ${channel.id})`
+      );
+    }
+  } catch (error: any) {
+    console.error("[Inbox] Channel post ingestion failed:", error?.message || error);
+  }
 
   for (const message of messages) {
     // Reactions target an existing message; they never become rows of their own.

@@ -2013,6 +2013,7 @@ export default function Admin() {
     safetyMeterEnabled: false,
     labelManagementEnabled: false,
     contactExportEnabled: false,
+    newsletterAccess: false,
     freeTrialEnabled: false,
     freeTrialDays: "7",
     // Individual checkboxes for each limit
@@ -2550,6 +2551,7 @@ export default function Admin() {
       safetyMeterEnabled: false,
       labelManagementEnabled: false,
       contactExportEnabled: false,
+      newsletterAccess: false,
       freeTrialEnabled: false,
       freeTrialDays: "7",
       enableDailyMessages: true,
@@ -2664,6 +2666,7 @@ export default function Admin() {
       safetyMeterEnabled: (plan as any).safetyMeterEnabled || false,
       labelManagementEnabled: (plan as any).labelManagementEnabled || false,
       contactExportEnabled: (plan as any).contactExportEnabled || false,
+      newsletterAccess: (plan as any).newsletterAccess === true,
       freeTrialEnabled: (plan as any).freeTrialEnabled || false,
       freeTrialDays: String((plan as any).freeTrialDays ?? 7),
       enableDailyMessages,
@@ -2867,6 +2870,7 @@ export default function Admin() {
       safetyMeterEnabled: planForm.safetyMeterEnabled,
       labelManagementEnabled: planForm.labelManagementEnabled,
       contactExportEnabled: planForm.contactExportEnabled,
+      newsletterAccess: planForm.newsletterAccess,
       freeTrialEnabled: planForm.freeTrialEnabled,
       freeTrialDays: parseInt(planForm.freeTrialDays) || 7,
       dailyMessagesLimit,
@@ -4556,6 +4560,20 @@ export default function Admin() {
               </div>
               <p className="text-xs text-muted-foreground -mt-2 ml-11">
                 When enabled, users can export up to 500 WhatsApp contacts as a CSV file from the Phonebooks page.
+              </p>
+
+              {/* WhatsApp Channels (newsletters) Toggle */}
+              <div className="space-y-2 flex items-center gap-3">
+                <Switch
+                  id="plan-newsletter-access"
+                  checked={planForm.newsletterAccess}
+                  onCheckedChange={(checked) => setPlanForm({ ...planForm, newsletterAccess: checked })}
+                  data-testid="switch-plan-newsletter-access"
+                />
+                <Label htmlFor="plan-newsletter-access">Enable WhatsApp Channels (Newsletters)</Label>
+              </div>
+              <p className="text-xs text-muted-foreground -mt-2 ml-11">
+                Shows the Broadcast Channels tab: list followed channels, publish posts (text, media, polls) and read poll votes.
               </p>
             </div>
 

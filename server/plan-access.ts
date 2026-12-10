@@ -14,3 +14,17 @@ export async function resolveInboxAccess(ownerId: number): Promise<boolean> {
   const plan = await storage.getPlan(subscription.planId);
   return !!plan?.inboxAccess;
 }
+
+/**
+ * Resolve the tenant's WhatsApp Channels (newsletters) plan flag.
+ *
+ * Same rules as the inbox gate: agents use their owner's plan, and no active
+ * subscription means no access. Every `/api/newsletters/*` route calls this
+ * before touching the gateway.
+ */
+export async function resolveNewsletterAccess(ownerId: number): Promise<boolean> {
+  const subscription = await storage.getActiveSubscriptionForUser(ownerId);
+  if (!subscription) return false;
+  const plan = await storage.getPlan(subscription.planId);
+  return !!plan?.newsletterAccess;
+}

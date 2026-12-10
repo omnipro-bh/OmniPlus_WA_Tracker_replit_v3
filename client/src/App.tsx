@@ -26,6 +26,7 @@ import Dashboard from "@/pages/dashboard";
 import Channels from "@/pages/channels";
 import Inbox from "@/pages/inbox";
 import Contacts from "@/pages/contacts";
+import Newsletters from "@/pages/newsletters";
 import Send from "@/pages/send";
 import Templates from "@/pages/templates";
 import MetaTemplates from "@/pages/meta-templates";
@@ -91,6 +92,13 @@ function Router() {
         <DashboardLayout>
           <ProtectedRoute requiredKey="inbox">
             <Contacts />
+          </ProtectedRoute>
+        </DashboardLayout>
+      </Route>
+      <Route path="/newsletters">
+        <DashboardLayout fullWidth>
+          <ProtectedRoute requiredKey="newsletters" blockAgents>
+            <Newsletters />
           </ProtectedRoute>
         </DashboardLayout>
       </Route>

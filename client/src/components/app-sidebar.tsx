@@ -20,6 +20,7 @@ import {
   ChevronDown,
   Tag,
   Sparkles,
+  Megaphone,
 } from "lucide-react";
 import { Link, useLocation } from "wouter";
 import {
@@ -106,6 +107,13 @@ export function AppSidebar() {
       url: "/contacts",
       icon: Users,
       pageKey: "inbox",
+    },
+    {
+      // WhatsApp Channels (broadcast-only); gated by plans.newsletterAccess.
+      title: "Broadcast Channels",
+      url: "/newsletters",
+      icon: Megaphone,
+      pageKey: "newsletters",
     },
     {
       title: "Safety Meter",

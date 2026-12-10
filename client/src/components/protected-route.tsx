@@ -64,6 +64,7 @@ export function ProtectedRoute({
         dashboard: "/dashboard",
         channels: "/channels",
         inbox: "/inbox",
+        newsletters: "/newsletters",
         safetyMeter: "/safety-meter",
         send: "/send",
         templates: "/templates",

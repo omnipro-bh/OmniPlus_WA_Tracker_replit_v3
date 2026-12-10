@@ -16,6 +16,7 @@ import { registerChatContactRoutes } from "./chat-contacts";
 import { registerAgentRoutes } from "./agents";
 import { registerDepartmentRoutes } from "./departments";
 import { registerGroupRoutes } from "./groups";
+import { registerNewsletterRoutes } from "./newsletters";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
@@ -845,6 +846,8 @@ export function registerRoutes(app: Express) {
       // route guard can use the same access map.
       if (effectivePageAccess) {
         (effectivePageAccess as any).inbox = !!currentPlan?.inboxAccess;
+        // Plan-gated WhatsApp Channels (newsletters) — same synthetic-key trick.
+        (effectivePageAccess as any).newsletters = !!currentPlan?.newsletterAccess;
       }
 
       // Get channels count for the effective user
@@ -896,6 +899,7 @@ export function registerRoutes(app: Express) {
         isAgent: identityUser.role === "agent" || identityUser.parentUserId != null,
         parentUserId: identityUser.parentUserId ?? null,
         inboxAccess: !!currentPlan?.inboxAccess,
+        newsletterAccess: !!currentPlan?.newsletterAccess,
         agentLimit: currentPlan?.agentLimit ?? 0,
         daysBalance: totalDaysRemaining,
         currentSubscription: subscription,
@@ -15553,4 +15557,7 @@ export function registerRoutes(app: Express) {
 
   // WhatsApp group management: list/create/rename/participants/leave.
   registerGroupRoutes(app);
+
+  // Plan-gated WhatsApp Channels (newsletters): list/publish/track polls.
+  registerNewsletterRoutes(app);
 }
