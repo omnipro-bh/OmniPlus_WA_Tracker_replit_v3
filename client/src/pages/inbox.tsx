@@ -2632,7 +2632,12 @@ export default function Inbox() {
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 placeholder="Search chats or type / for commands..."
-                className="pl-8 pr-7"
+                className={cn(
+                  "pl-8 placeholder:text-[11px]",
+                  // The clear button only exists while there is text, so the empty
+                  // state reclaims its padding and the full placeholder fits.
+                  search ? "pr-7" : "pr-2"
+                )}
                 data-testid="input-inbox-search"
               />
               {search && (
