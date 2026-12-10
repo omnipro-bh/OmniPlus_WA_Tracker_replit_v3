@@ -14,6 +14,7 @@ import {
   Code,
   FileText,
   Forward,
+  HelpCircle,
   History,
   Image as ImageIcon,
   Info,
@@ -366,13 +367,17 @@ function displayName(conversation: { contactName: string | null; contactPhone: s
   return conversation.contactName?.trim() || `+${conversation.contactPhone}`;
 }
 
-const FILTER_TABS: Array<{ key: ChatFilter; label: string }> = [
-  { key: "all", label: "All" },
-  { key: "unread", label: "Unread" },
-  { key: "mine", label: "Mine" },
-  { key: "unassigned", label: "Unassigned" },
-  { key: "resolved", label: "Resolved" },
-  { key: "groups", label: "Groups" },
+/** Tabs that stay visible; the rest live behind the "More" menu. */
+const FILTER_TABS: Array<{ key: ChatFilter; label: string; testId: string }> = [
+  { key: "all", label: "All", testId: "tab-inbox-all" },
+  { key: "unread", label: "Unread", testId: "tab-inbox-unread" },
+  { key: "mine", label: "Mine", testId: "tab-inbox-mine" },
+];
+
+const MORE_FILTER_TABS: Array<{ key: ChatFilter; label: string; testId: string }> = [
+  { key: "unassigned", label: "Unassigned", testId: "tab-inbox-unassigned" },
+  { key: "resolved", label: "Resolved", testId: "tab-inbox-resolved" },
+  { key: "groups", label: "Groups", testId: "tab-inbox-groups" },
 ];
 
 /** WhatsApp avatar with an initials fallback (and for expired image URLs). */
@@ -571,6 +576,9 @@ export default function Inbox() {
   const [noteMode, setNoteMode] = useState(false);
   const [draft, setDraft] = useState("");
   const [search, setSearch] = useState("");
+  // The list is filtered by the server (it understands label:/agent:/message:),
+  // so the typed value is debounced before it reaches the query key.
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [filter, setFilter] = useState<ChatFilter>("all");
   const [departmentFilter, setDepartmentFilter] = useState<number | null>(null);
   const [messageLimit, setMessageLimit] = useState(100);
@@ -684,16 +692,23 @@ export default function Inbox() {
     return () => setActiveChat(null);
   }, [selectedPhone, selectedChannelId, setActiveChat]);
 
+  // Debounce the typed query before it enters the query key: every keystroke
+  // would otherwise trigger a fresh server search (label:/message: hit the DB).
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(search.trim()), 250);
+    return () => clearTimeout(timer);
+  }, [search]);
+
   const { data: chatsData, isLoading: chatsLoading } = useQuery<ChatsResponse>({
-    // One cached list per channel + department filter (no tab filter in the key):
-    // tabs are derived on the client so switching All/Mine/Unassigned/Resolved/
-    // Groups is instant.
-    queryKey: ["/api/chats", selectedChannelId, "full", departmentFilter],
+    // One cached list per channel + department filter + search (no tab filter in
+    // the key): the server evaluates the search syntax, tabs are derived on the
+    // client so switching All/Mine/Unassigned/Resolved/Groups is instant.
+    queryKey: ["/api/chats", selectedChannelId, "full", departmentFilter, debouncedSearch],
     queryFn: () =>
       getJson(
         `/api/chats?channelId=${selectedChannelId}&scope=full${
           departmentFilter != null ? `&departmentId=${departmentFilter}` : ""
-        }`
+        }${debouncedSearch ? `&search=${encodeURIComponent(debouncedSearch)}` : ""}`
       ),
     enabled: selectedChannelId !== null,
     placeholderData: keepPreviousData,
@@ -822,14 +837,9 @@ export default function Inbox() {
     enabled: templatesOpen,
   });
 
-  const filteredConversations = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    if (!term) return conversations;
-    return conversations.filter((conversation) => {
-      const name = displayName(conversation).toLowerCase();
-      return name.includes(term) || conversation.contactPhone.includes(term);
-    });
-  }, [conversations, search]);
+  // The list is already narrowed by the server (name / label / agent / message),
+  // so no client-side text filtering happens here any more.
+  const filteredConversations = conversations;
 
   // Pinned chats render above the scroll area so they never scroll out of view.
   const pinnedConversations = useMemo(
@@ -2557,36 +2567,127 @@ export default function Inbox() {
             </Select>
           )}
 
-          <div className="grid grid-cols-3 gap-1 rounded-md bg-muted p-1">
-            {FILTER_TABS.map((tab) => (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setFilter(tab.key)}
-                className={cn(
-                  "flex flex-col items-center rounded px-1 py-1 text-[10px] font-medium transition-colors",
-                  filter === tab.key
-                    ? "bg-background text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-                aria-pressed={filter === tab.key}
-                data-testid={`tab-inbox-${tab.key}`}
-              >
-                <span className="truncate">{tab.label}</span>
-                <span className="text-[9px] tabular-nums opacity-70">{counts[tab.key]}</span>
-              </button>
-            ))}
+          <div className="flex items-stretch gap-1">
+            <div className="grid flex-1 grid-cols-3 gap-1 rounded-md bg-muted p-1">
+              {FILTER_TABS.map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setFilter(tab.key)}
+                  className={cn(
+                    "flex flex-col items-center rounded px-1 py-1 text-[10px] font-medium transition-colors",
+                    filter === tab.key
+                      ? "bg-background text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                  aria-pressed={filter === tab.key}
+                  data-testid={tab.testId}
+                >
+                  <span className="truncate">{tab.label}</span>
+                  <span className="text-[9px] tabular-nums opacity-70">{counts[tab.key]}</span>
+                </button>
+              ))}
+            </div>
+
+            {/* Secondary tabs stay one click away without crowding the row. */}
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  type="button"
+                  variant={MORE_FILTER_TABS.some((tab) => tab.key === filter) ? "secondary" : "ghost"}
+                  size="sm"
+                  className="h-auto shrink-0 flex-col gap-0.5 px-2 py-1 text-[10px] font-medium"
+                  data-testid="tab-inbox-more"
+                  aria-label="More filters"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  <span className="flex items-center gap-0.5">
+                    {MORE_FILTER_TABS.find((tab) => tab.key === filter)?.label ?? "More"}
+                    <ChevronDown className="h-2.5 w-2.5" />
+                  </span>
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-44">
+                {MORE_FILTER_TABS.map((tab) => (
+                  <DropdownMenuItem
+                    key={tab.key}
+                    onSelect={() => setFilter(tab.key)}
+                    className={cn(filter === tab.key && "bg-accent")}
+                    data-testid={tab.testId}
+                  >
+                    <span className="flex-1">{tab.label}</span>
+                    <span className="text-xs tabular-nums text-muted-foreground">
+                      {counts[tab.key]}
+                    </span>
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
           </div>
 
-          <div className="relative">
-            <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-            <Input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search conversations"
-              className="pl-8"
-              data-testid="input-inbox-search"
-            />
+          <div className="flex items-center gap-1">
+            <div className="relative flex-1">
+              <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(event) => setSearch(event.target.value)}
+                placeholder="Search chats or type / for commands..."
+                className="pl-8 pr-7"
+                data-testid="input-inbox-search"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch("")}
+                  className="absolute right-1.5 top-1.5 rounded p-1 text-muted-foreground transition-colors hover:text-foreground"
+                  aria-label="Clear search"
+                  data-testid="button-inbox-search-clear"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+            <Popover>
+              <PopoverTrigger asChild>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="h-9 w-9 shrink-0 text-muted-foreground"
+                  aria-label="Search syntax help"
+                  data-testid="button-inbox-search-help"
+                >
+                  <HelpCircle className="h-4 w-4" />
+                </Button>
+              </PopoverTrigger>
+              <PopoverContent align="end" className="w-72 space-y-2 p-3">
+                <p className="text-xs font-semibold">Search syntax</p>
+                <dl className="space-y-1.5 text-[11px] leading-snug">
+                  {[
+                    { code: "label:VIP", hint: "Filter by label" },
+                    { code: "agent:John", hint: "Filter by agent (or agent:me)" },
+                    { code: "message:invoice", hint: "Search inside messages" },
+                    { code: "name:Ahmed", hint: "Filter by contact name" },
+                  ].map((entry) => (
+                    <div key={entry.code} className="flex items-baseline gap-2">
+                      <dt className="shrink-0">
+                        <code className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">
+                          {entry.code}
+                        </code>
+                      </dt>
+                      <dd className="text-muted-foreground">{entry.hint}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <p className="border-t pt-2 text-[11px] text-muted-foreground">
+                  Combine filters, e.g.{" "}
+                  <code className="rounded bg-muted px-1 py-0.5 font-mono text-[10px]">
+                    label:VIP agent:me
+                  </code>
+                  . Plain text matches the contact name or phone.
+                </p>
+              </PopoverContent>
+            </Popover>
           </div>
         </div>
 
@@ -2615,17 +2716,19 @@ export default function Inbox() {
             <p className="p-4 text-sm text-muted-foreground">Loading conversations…</p>
           ) : filteredConversations.length === 0 ? (
             <p className="p-4 text-sm text-muted-foreground">
-              {filter === "all"
-                ? "No open conversations. New incoming messages will appear here."
-                : filter === "unread"
-                  ? "No unread conversations."
-                  : filter === "resolved"
-                    ? "No resolved conversations yet."
-                    : filter === "groups"
-                      ? "No group conversations yet."
-                      : filter === "mine"
-                        ? "No conversations assigned to you."
-                        : "No unassigned conversations."}
+              {search.trim()
+                ? `No conversations match "${search.trim()}".`
+                : filter === "all"
+                  ? "No open conversations. New incoming messages will appear here."
+                  : filter === "unread"
+                    ? "No unread conversations."
+                    : filter === "resolved"
+                      ? "No resolved conversations yet."
+                      : filter === "groups"
+                        ? "No group conversations yet."
+                        : filter === "mine"
+                          ? "No conversations assigned to you."
+                          : "No unassigned conversations."}
             </p>
           ) : (
             otherConversations.map(renderConversationRow)

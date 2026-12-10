@@ -9,6 +9,7 @@ import {
   extractInboxPayload,
   extractInboxReaction,
   groupChatPhone,
+  hasInboxSearch,
   inboxMessageChatIds,
   inboxTimestampDate,
   normalizeDeviceType,
@@ -18,9 +19,11 @@ import {
   normalizeInboxPhone,
   parseChatFilter,
   parseChatStatus,
+  parseInboxSearch,
   parseVcard,
   secondsToIso,
   toIsoTimestamp,
+  EMPTY_INBOX_SEARCH,
 } from "./inbox-helpers";
 
 test("normalizeDeviceType maps WHAPI source values to a canonical device", () => {
@@ -432,6 +435,64 @@ test("parseChatFilter accepts the sidebar tabs and defaults to all", () => {
   assert.equal(parseChatFilter("bogus"), "all");
   assert.equal(parseChatFilter(["mine"]), "all");
   assert.equal(parseChatFilter(42), "all");
+});
+
+test("parseInboxSearch splits command prefixes out of free text", () => {
+  assert.deepEqual(parseInboxSearch(""), EMPTY_INBOX_SEARCH);
+  assert.deepEqual(parseInboxSearch("   "), EMPTY_INBOX_SEARCH);
+  assert.deepEqual(parseInboxSearch(undefined), EMPTY_INBOX_SEARCH);
+  assert.deepEqual(parseInboxSearch(42), EMPTY_INBOX_SEARCH);
+
+  // Bare text is the contact name/phone bucket.
+  assert.deepEqual(parseInboxSearch("Ahmed"), {
+    ...EMPTY_INBOX_SEARCH,
+    text: "Ahmed",
+  });
+  assert.deepEqual(parseInboxSearch("  Ahmed   Ali  "), {
+    ...EMPTY_INBOX_SEARCH,
+    text: "Ahmed Ali",
+  });
+
+  // One prefix per field, case-insensitive prefix, value keeps its case.
+  assert.equal(parseInboxSearch("label:VIP").label, "VIP");
+  assert.equal(parseInboxSearch("LABEL:vip").label, "vip");
+  assert.equal(parseInboxSearch("agent:John").agent, "John");
+  assert.equal(parseInboxSearch("message:invoice").message, "invoice");
+  assert.equal(parseInboxSearch("name:Ahmed").name, "Ahmed");
+
+  // Mixed tokens, in any order, leaving free text behind.
+  const mixed = parseInboxSearch("Ahmed label:VIP agent:me");
+  assert.equal(mixed.text, "Ahmed");
+  assert.equal(mixed.label, "VIP");
+  assert.equal(mixed.agent, "me");
+  assert.equal(mixed.message, null);
+
+  // Repeated prefixes join with a space rather than overwriting.
+  assert.equal(parseInboxSearch("label:VIP label:Payday").label, "VIP Payday");
+  assert.equal(parseInboxSearch("message:in message:voice").message, "in voice");
+
+  // Quotes keep a phrase together.
+  assert.equal(parseInboxSearch('label:"VIP customers"').label, "VIP customers");
+  assert.deepEqual(parseInboxSearch('name:"Ahmed Ali"'), {
+    ...EMPTY_INBOX_SEARCH,
+    name: "Ahmed Ali",
+  });
+
+  // Unknown prefixes, an empty value, and URLs stay free text.
+  assert.equal(parseInboxSearch("status:open").text, "status:open");
+  assert.equal(parseInboxSearch("label:").text, "label:");
+  assert.equal(parseInboxSearch("10:30").text, "10:30");
+  assert.equal(parseInboxSearch("https://x.test/a").text, "https://x.test/a");
+});
+
+test("hasInboxSearch is true only when a field carries a term", () => {
+  assert.equal(hasInboxSearch(EMPTY_INBOX_SEARCH), false);
+  assert.equal(hasInboxSearch(parseInboxSearch("   ")), false);
+  assert.equal(hasInboxSearch(parseInboxSearch("Ahmed")), true);
+  assert.equal(hasInboxSearch(parseInboxSearch("label:VIP")), true);
+  assert.equal(hasInboxSearch(parseInboxSearch("agent:me")), true);
+  assert.equal(hasInboxSearch(parseInboxSearch("message:invoice")), true);
+  assert.equal(hasInboxSearch(parseInboxSearch("name:Ahmed")), true);
 });
 
 test("parseChatStatus treats only resolved as resolved", () => {

@@ -1363,6 +1363,93 @@ export function parseChatStatus(value: unknown): ChatStatus {
 }
 
 /**
+ * Command-style inbox search (`label:VIP agent:me message:invoice Ahmed`).
+ *
+ * Each whitespace-separated token may carry a `prefix:value` for a specific
+ * field; anything else is free text matched against the contact name and phone.
+ * Double quotes keep a value together, so `label:"VIP customers"` works.
+ * Unknown prefixes (`https://…`, `10:30`) stay free text rather than being
+ * silently swallowed.
+ */
+export type InboxSearch = {
+  /** Everything without a recognised prefix. */
+  text: string | null;
+  /** `name:` — contact name only. */
+  name: string | null;
+  /** `label:` — label name (case-insensitive contains). */
+  label: string | null;
+  /** `agent:` — agent name, or `me` for the signed-in user. */
+  agent: string | null;
+  /** `message:` — substring inside the message body. */
+  message: string | null;
+};
+
+export const EMPTY_INBOX_SEARCH: InboxSearch = {
+  text: null,
+  name: null,
+  label: null,
+  agent: null,
+  message: null,
+};
+
+const INBOX_SEARCH_PREFIXES = ["name", "label", "agent", "message"] as const;
+
+/** Split on whitespace, keeping "quoted phrases" together. */
+function tokenizeInboxSearch(raw: string): string[] {
+  const tokens: string[] = [];
+  let current = "";
+  let quoted = false;
+  for (const char of raw) {
+    if (char === '"') {
+      quoted = !quoted;
+      continue;
+    }
+    if (!quoted && /\s/.test(char)) {
+      if (current) tokens.push(current);
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+export function parseInboxSearch(value: unknown): InboxSearch {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return { ...EMPTY_INBOX_SEARCH };
+
+  const buckets: InboxSearch = { ...EMPTY_INBOX_SEARCH };
+  const free: string[] = [];
+
+  for (const token of tokenizeInboxSearch(raw)) {
+    const match = /^([a-z]+):(.*)$/i.exec(token);
+    const prefix = match?.[1]?.toLowerCase();
+    const term = match?.[2]?.trim() ?? "";
+    if (
+      match &&
+      term &&
+      (INBOX_SEARCH_PREFIXES as readonly string[]).includes(prefix as string)
+    ) {
+      const key = prefix as (typeof INBOX_SEARCH_PREFIXES)[number];
+      buckets[key] = buckets[key] ? `${buckets[key]} ${term}` : term;
+      continue;
+    }
+    free.push(token);
+  }
+
+  if (free.length > 0) buckets.text = free.join(" ");
+  return buckets;
+}
+
+/** True when a search would actually narrow the list. */
+export function hasInboxSearch(search: InboxSearch): boolean {
+  return Boolean(
+    search.text || search.name || search.label || search.agent || search.message
+  );
+}
+
+/**
  * Normalise one group participant: keep a JID verbatim (digits + domain) or
  * accept a bare phone number of 7–20 digits. Anything else returns null.
  */

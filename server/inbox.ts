@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { and, desc, eq, isNull, or, sql } from "drizzle-orm";
+import { and, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "./db";
 import { chatContacts, chatMessages, channels, departments, users } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
@@ -39,6 +39,7 @@ import {
 } from "./inbox-sync";
 import { UPLOADS_ROOT, UPLOADS_URL_PREFIX, resolveUploadPath } from "./uploads";
 import {
+  EMPTY_INBOX_SEARCH,
   extractInboxEventEdit,
   extractInboxEventResponse,
   extractInboxEventUpdate,
@@ -47,9 +48,11 @@ import {
   normalizeInboxPhone,
   parseChatFilter,
   parseChatStatus,
+  parseInboxSearch,
   toIsoTimestamp,
   type ChatFilter,
   type InboxConversation,
+  type InboxSearch,
   type WhapiInboxMessage,
 } from "./inbox-helpers";
 
@@ -780,7 +783,8 @@ async function loadDbConversations(
   channelId: number | null,
   filter: ChatFilter | null,
   identityId: number,
-  departmentId: number | null = null
+  departmentId: number | null = null,
+  search: InboxSearch = EMPTY_INBOX_SEARCH
 ): Promise<InboxConversation[]> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
@@ -801,6 +805,56 @@ async function loadDbConversations(
             : filter === "mine"
               ? sql`${statusExpr} = 'open' AND ct.assigned_to = ${identityId} AND ${notGroup}`
               : sql`${statusExpr} = 'open' AND ${notGroup}`;
+
+  // Command-palette search. Each clause is AND-ed with the tab filter, so
+  // `label:VIP` inside the "Mine" tab narrows that tab instead of escaping it.
+  // Values are always bound parameters; only the wildcards are escaped.
+  const likePattern = (value: string) =>
+    `%${value.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+  const searchClauses: SQL[] = [];
+  if (search.text) {
+    const term = likePattern(search.text);
+    const digits = search.text.replace(/\D/g, "");
+    searchClauses.push(sql`(
+      COALESCE(ct.contact_name, l.contact_name) ILIKE ${term}
+      ${digits ? sql`OR COALESCE(ct.contact_phone, l.contact_phone) LIKE ${likePattern(digits)}` : sql``}
+    )`);
+  }
+  if (search.name) {
+    searchClauses.push(
+      sql`COALESCE(ct.contact_name, l.contact_name) ILIKE ${likePattern(search.name)}`
+    );
+  }
+  if (search.label) {
+    // Message-only conversations have no `chat_contacts` row, so they cannot
+    // carry a label — the EXISTS naturally excludes them.
+    searchClauses.push(sql`EXISTS (
+      SELECT 1 FROM chat_labels cl
+      JOIN labels lb ON lb.id = cl.label_id
+      WHERE cl.chat_contact_id = ct.id
+        AND lb.name ILIKE ${likePattern(search.label)}
+    )`);
+  }
+  if (search.agent) {
+    searchClauses.push(
+      search.agent.trim().toLowerCase() === "me"
+        ? sql`ct.assigned_to = ${identityId}`
+        : sql`a.name ILIKE ${likePattern(search.agent)}`
+    );
+  }
+  if (search.message) {
+    searchClauses.push(sql`EXISTS (
+      SELECT 1 FROM chat_messages sm
+      WHERE sm.user_id = ${userId}
+        AND sm.channel_id = COALESCE(ct.channel_id, l.channel_id)
+        AND sm.contact_phone = COALESCE(ct.contact_phone, l.contact_phone)
+        AND sm.content ILIKE ${likePattern(search.message)}
+    )`);
+  }
+  const searchClause =
+    searchClauses.length > 0
+      ? sql`AND ${sql.join(searchClauses, sql` AND `)}`
+      : sql``;
 
   const result = await db.execute(sql`
     WITH last AS (
@@ -872,7 +926,7 @@ async function loadDbConversations(
     LEFT JOIN users a ON a.id = ct.assigned_to
     LEFT JOIN users la ON la.id = ct.last_assigned_to
     LEFT JOIN departments d ON d.id = ct.department_id
-    WHERE ${filterClause} ${departmentFilter}
+    WHERE ${filterClause} ${departmentFilter} ${searchClause}
     ORDER BY COALESCE(l.created_at, ct.last_message_at) DESC NULLS LAST
     LIMIT 200
   `);
@@ -1057,12 +1111,21 @@ export function registerInboxRoutes(app: Express) {
       const filter = parseChatFilter(req.query.filter);
       const departmentId = parseOptionalId(req.query.departmentId);
       const identityId = identityUserId(req);
+      // Command-palette search: `label:VIP agent:me message:invoice Ahmed`.
+      const search = parseInboxSearch(req.query.search);
       // `scope=full` returns every conversation (open + resolved + groups) in a
       // single query so the client can switch tabs instantly from cache instead
       // of re-fetching per filter.
       const fullScope = String(req.query.scope ?? "").trim().toLowerCase() === "full";
       const [conversations, counts, unreadTotal] = await Promise.all([
-        loadDbConversations(userId, channelId, fullScope ? null : filter, identityId, departmentId),
+        loadDbConversations(
+          userId,
+          channelId,
+          fullScope ? null : filter,
+          identityId,
+          departmentId,
+          search
+        ),
         loadChatCounts(userId, channelId, identityId),
         // Global across every connected channel: the sidebar badge is not
         // channel-scoped. It counts distinct unread chats, not messages.
