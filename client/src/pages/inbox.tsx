@@ -26,7 +26,6 @@ import {
   MessageSquare,
   MessageSquareText,
   Mic,
-  MoreVertical,
   Phone,
   Pencil,
   Pin,
@@ -3040,8 +3039,8 @@ export default function Inbox() {
                         )}
                         <div
                           className={cn(
-                            "relative max-w-[78%] rounded-2xl text-sm transition-shadow",
-                            isSticker ? "p-0 shadow-none" : "px-3 py-2 shadow-sm",
+                            "relative max-w-[65%] rounded-2xl text-sm transition-shadow",
+                            isSticker ? "p-0 shadow-none" : "px-4 py-3 shadow-sm",
                             isPrivate
                               ? "rounded-bl-md border border-amber-300 bg-amber-100 text-amber-950 shadow-none dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-100"
                               : isSticker
@@ -3060,26 +3059,29 @@ export default function Inbox() {
                             </div>
                           )}
                           {message.id > 0 && (
-                            <div
-                              className={cn(
-                                "absolute -top-4 z-10 opacity-0 transition-opacity group-hover:opacity-100",
-                                isPrivate || !outbound ? "left-1" : "right-1"
-                              )}
-                            >
+                            <div className="absolute right-1 top-1 z-10">
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
                                   <Button
                                     variant="ghost"
                                     size="icon"
-                                    className="h-6 w-6 rounded-full border bg-background shadow-sm"
+                                    className={cn(
+                                      "flex h-6 w-6 items-center justify-center rounded-full bg-transparent p-0 opacity-60 shadow-none transition-opacity hover:opacity-100 focus-visible:opacity-100",
+                                      isPrivate
+                                        ? "text-amber-700 hover:bg-amber-900/10 dark:text-amber-300"
+                                        : outbound
+                                          ? "text-primary-foreground hover:bg-primary-foreground/20"
+                                          : "text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
+                                    )}
                                     title="Message actions"
                                     aria-label="Message actions"
+                                    data-testid={`message-actions-${message.id}`}
                                   >
-                                    <MoreVertical className="h-3.5 w-3.5" />
+                                    <ChevronDown className="h-3.5 w-3.5" />
                                   </Button>
                                 </DropdownMenuTrigger>
                                 <DropdownMenuContent
-                                  align={outbound ? "end" : "start"}
+                                  align="end"
                                   className="w-44"
                                 >
                                   {outbound && isEditable(message) && (
@@ -3222,7 +3224,14 @@ export default function Inbox() {
                           {message.content &&
                             !MEDIA_PLACEHOLDER.test(message.content) &&
                             !hasCard && (
-                              <p className="whitespace-pre-wrap break-words">{message.content}</p>
+                              <p
+                                className={cn(
+                                  "whitespace-pre-wrap break-words",
+                                  message.id > 0 && "pr-5"
+                                )}
+                              >
+                                {message.content}
+                              </p>
                             )}
                           {message.reaction && (
                             <span
@@ -3303,7 +3312,7 @@ export default function Inbox() {
                           )}
                           <div
                             className={cn(
-                              "mt-1 flex items-center justify-end gap-1 text-[10px]",
+                              "mt-1.5 flex items-center justify-end gap-1 text-[10px] leading-none",
                               isSticker
                                 ? "text-muted-foreground"
                                 : outbound
