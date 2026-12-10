@@ -334,7 +334,10 @@ type ChatsResponse = {
   identityId: number;
 };
 
-const CHATS_POLL_MS = 4000;
+// Conversation list: 5s is plenty for a sidebar preview and cuts the heaviest
+// aggregate query by 20%. The open thread stays at 3s so replies still feel
+// instant (and inbound messages arrive via the activity feed anyway).
+const CHATS_POLL_MS = 5000;
 const MESSAGES_POLL_MS = 3000;
 
 /** Quick reactions offered in the message hover menu. */
