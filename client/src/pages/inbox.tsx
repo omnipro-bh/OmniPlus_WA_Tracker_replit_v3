@@ -3227,7 +3227,7 @@ export default function Inbox() {
                               <p
                                 className={cn(
                                   "whitespace-pre-wrap break-words",
-                                  message.id > 0 && "pr-5"
+                                  message.id > 0 && "pr-8"
                                 )}
                               >
                                 {message.content}
