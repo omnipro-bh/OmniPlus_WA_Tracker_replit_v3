@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import {
   BarChart3,
+  ChevronLeft,
   CircleHelp,
   Image as ImageIcon,
   Link2,
@@ -184,6 +185,9 @@ export default function Newsletters() {
   const queryClient = useQueryClient();
 
   const [selectedId, setSelectedId] = useState<number | null>(null);
+  // Below `lg` the two panes cannot both fit, so the list and the channel view
+  // take turns (opening a channel hides the list; "All channels" goes back).
+  const [showList, setShowList] = useState(true);
   const [kind, setKind] = useState<ComposerKind>("text");
   const [text, setText] = useState("");
   const [attachment, setAttachment] = useState<{
@@ -396,9 +400,14 @@ export default function Newsletters() {
   }
 
   return (
-    <div className="grid h-[calc(100vh-7rem)] min-h-[520px] grid-cols-[320px_minmax(0,1fr)] gap-4">
+    <div className="grid h-[calc(100vh-7rem)] min-h-[520px] grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
       {/* Channel list */}
-      <div className="flex min-h-0 flex-col rounded-lg border bg-card">
+      <div
+        className={cn(
+          "min-h-0 flex-col rounded-lg border bg-card",
+          showList ? "flex" : "hidden lg:flex"
+        )}
+      >
         <div className="flex items-center justify-between gap-2 border-b px-3 py-2">
           <div>
             <h2 className="text-sm font-semibold">Broadcast Channels</h2>
@@ -448,7 +457,10 @@ export default function Newsletters() {
             <button
               key={entry.id}
               type="button"
-              onClick={() => setSelectedId(entry.id)}
+              onClick={() => {
+                setSelectedId(entry.id);
+                setShowList(false);
+              }}
               className={cn(
                 "flex w-full items-start gap-2 rounded-md px-2 py-2 text-left transition-colors hover:bg-accent",
                 entry.id === selectedId && "bg-accent"
@@ -486,7 +498,12 @@ export default function Newsletters() {
       </div>
 
       {/* Channel view */}
-      <div className="flex min-h-0 flex-col rounded-lg border bg-card">
+      <div
+        className={cn(
+          "min-h-0 flex-col rounded-lg border bg-card",
+          showList ? "hidden lg:flex" : "flex"
+        )}
+      >
         {!selected ? (
           <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">
             Select a channel to see its posts.
@@ -494,19 +511,32 @@ export default function Newsletters() {
         ) : (
           <>
             <div className="flex flex-wrap items-start justify-between gap-2 border-b px-4 py-3">
-              <div className="min-w-0">
-                <h2 className="truncate text-base font-semibold" data-testid="channel-title">
-                  {selected.name}
-                </h2>
-                <p className="text-xs text-muted-foreground">
-                  {selected.subscriberCount.toLocaleString()} subscribers ·{" "}
-                  {selected.channelLabel ?? "channel"}
-                </p>
-                {selected.description && (
-                  <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
-                    {selected.description}
+              <div className="flex min-w-0 items-start gap-2">
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="ghost"
+                  className="h-7 w-7 shrink-0 lg:hidden"
+                  title="All channels"
+                  onClick={() => setShowList(true)}
+                  data-testid="button-back-to-channels"
+                >
+                  <ChevronLeft className="h-4 w-4" />
+                </Button>
+                <div className="min-w-0">
+                  <h2 className="truncate text-base font-semibold" data-testid="channel-title">
+                    {selected.name}
+                  </h2>
+                  <p className="text-xs text-muted-foreground">
+                    {selected.subscriberCount.toLocaleString()} subscribers ·{" "}
+                    {selected.channelLabel ?? "channel"}
                   </p>
-                )}
+                  {selected.description && (
+                    <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
+                      {selected.description}
+                    </p>
+                  )}
+                </div>
               </div>
               <div className="flex items-center gap-2">
                 <Button
