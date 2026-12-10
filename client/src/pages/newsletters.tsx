@@ -400,7 +400,7 @@ export default function Newsletters() {
   }
 
   return (
-    <div className="grid h-[calc(100vh-7rem)] min-h-[520px] grid-cols-1 gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
+    <div className="grid grid-cols-1 gap-4 lg:h-[calc(100vh-7rem)] lg:min-h-[520px] lg:grid-cols-[320px_minmax(0,1fr)]">
       {/* Channel list */}
       <div
         className={cn(
@@ -433,7 +433,7 @@ export default function Newsletters() {
           </Button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+        <div className="min-h-0 max-h-[60vh] flex-1 overflow-y-auto p-1.5 lg:max-h-none">
           {listQuery.isLoading && (
             <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
               <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading channels…
@@ -572,7 +572,7 @@ export default function Newsletters() {
               </div>
             </div>
 
-            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto bg-muted/30 p-4">
+            <div className="min-h-0 max-h-[55vh] flex-1 space-y-3 overflow-y-auto bg-muted/30 p-4 lg:max-h-none">
               {postsQuery.isLoading && (
                 <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading posts…
