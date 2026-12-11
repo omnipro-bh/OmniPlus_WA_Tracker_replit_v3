@@ -77,6 +77,12 @@ export type NewsletterPollOption = {
   id: string | null;
   name: string;
   count: number;
+  /**
+   * Voter phone numbers, when the gateway exposes them. Kept so a re-delivered
+   * vote patch can be applied without double-counting (the same update reaches
+   * the app once per configured webhook).
+   */
+  voters: string[];
 };
 
 export type NewsletterPollResults = {
@@ -84,6 +90,19 @@ export type NewsletterPollResults = {
   options: NewsletterPollOption[];
   total: number;
 };
+
+/**
+ * Canonical voter identity.
+ *
+ * Poll snapshots list voters as `97313300383@s.whatsapp.net` while a vote patch
+ * names the voter `97313300383`. Both must collapse to the same key, otherwise
+ * a re-delivered vote would count twice.
+ */
+export function pollVoterId(value: unknown): string {
+  const raw = typeof value === "string" ? value.trim() : String(value ?? "").trim();
+  if (!raw) return "";
+  return raw.split("@")[0].replace(/\D/g, "");
+}
 
 /** Poll snapshot from a `poll`/`quiz` payload (message, patch or history row). */
 export function normalizeNewsletterPoll(poll: unknown): NewsletterPollResults | null {
@@ -109,11 +128,19 @@ export function normalizeNewsletterPoll(poll: unknown): NewsletterPollResults | 
     const positional =
       byIndex && (byIndex.name == null || String(byIndex.name) === name) ? byIndex : undefined;
     const entry = byName ?? positional;
-    const count = Number(entry?.count ?? entry?.voters?.length ?? 0);
+    const voters: string[] = Array.isArray(entry?.voters)
+      ? entry.voters
+          .map((voter: any) => pollVoterId(voter))
+          .filter((voter: string) => voter.length > 0)
+      : [];
+    // `count` is authoritative (the gateway keeps it even when it hides voters);
+    // fall back to the voter list only when it is absent.
+    const count = entry?.count == null ? voters.length : Number(entry.count);
     return {
       id: entry?.id == null ? null : String(entry.id),
       name,
-      count: Number.isFinite(count) ? count : 0,
+      count: Number.isFinite(count) && count >= 0 ? count : voters.length,
+      voters,
     };
   });
 
@@ -124,6 +151,32 @@ export function normalizeNewsletterPoll(poll: unknown): NewsletterPollResults | 
     options,
     total: Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : computed,
   };
+}
+
+/**
+ * True for gateway message types that can be a channel post.
+ *
+ * An allowlist on purpose: a `messages` entry is not necessarily a post. Poll
+ * votes, reactions and system events arrive as `type: "action"` and used to be
+ * stored as empty TEXT posts whenever an admin voted.
+ */
+export function isNewsletterPostType(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  const type = value.trim().toLowerCase();
+  return (
+    type === "text" ||
+    type === "image" ||
+    type === "video" ||
+    type === "short" ||
+    type === "gif" ||
+    type === "sticker" ||
+    type === "voice" ||
+    type === "audio" ||
+    type === "poll" ||
+    type === "quiz" ||
+    type === "link_preview" ||
+    type === "linkpreview"
+  );
 }
 
 /** Types that WhatsApp Channels support, mapped from the gateway payload. */
@@ -153,15 +206,18 @@ export type NewsletterPostValues = {
 /**
  * Map one `messages.post` entry for a channel into a `channel_posts` row.
  *
- * Returns null when the entry carries no provider id — without it the dedupe
- * index cannot work and a retried delivery would duplicate the post.
+ * Returns null when the entry is not a post (poll votes, reactions, system
+ * events), carries no provider id, or would produce an empty row. A vote used
+ * to land here as `type: "action"` and became an empty TEXT post, and without an
+ * id the dedupe index could not work either.
  */
 export function normalizeNewsletterPost(message: any): NewsletterPostValues | null {
   if (!message || typeof message !== "object") return null;
   const providerMessageId = String(message.id ?? "").trim();
   if (!providerMessageId) return null;
+  if (!isNewsletterPostType(message.type)) return null;
 
-  const rawType = String(message.type ?? "text");
+  const rawType = String(message.type);
   const messageType = normalizePostType(rawType);
   const extracted = extractInboxContent(message);
   const media = extracted?.media ?? null;
@@ -171,10 +227,17 @@ export function normalizeNewsletterPost(message: any): NewsletterPostValues | nu
       ? normalizeNewsletterPoll(message.poll ?? message.quiz)
       : null;
 
+  // `extractInboxContent` falls back to a preview placeholder; for a channel
+  // post that is not content at all.
+  const extractedText = (extracted?.content ?? "").trim();
   const content =
     poll?.title ||
-    extracted?.content?.trim() ||
+    (extractedText === "[Unsupported message]" ? "" : extractedText) ||
     (messageType === "text" ? "" : `[${messageType}]`);
+
+  // Never persist a post with nothing to show: that is the signature of a
+  // payload that is not a real post.
+  if (!content.trim() && !media?.url) return null;
 
   return {
     providerMessageId,
@@ -191,34 +254,81 @@ export function normalizeNewsletterPost(message: any): NewsletterPostValues | nu
   };
 }
 
+/** Poll snapshot carried by a message object, or null when it is not a poll. */
+function pollSnapshotOf(entry: any): NewsletterPollResults | null {
+  if (!entry || typeof entry !== "object") return null;
+  const type = String(entry.type ?? "").toLowerCase();
+  if (type !== "poll" && type !== "quiz") return null;
+  return normalizeNewsletterPoll(entry.poll ?? entry.quiz);
+}
+
+export type NewsletterPollPatch =
+  | { kind: "snapshot"; providerMessageId: string; pollResults: NewsletterPollResults }
+  | { kind: "vote"; providerMessageId: string; voter: string | null; optionIds: string[] };
+
 /**
- * Map a `messages.patch` entry into a poll snapshot.
+ * Read a `messages.patch` entry.
  *
- * WHAPI sends one patch per vote with the full option list under
- * `message.poll` (and `changes: ["poll"]`). Entries without a target id or a
- * poll payload are ignored.
+ * The gateway sends two different shapes, and the id that matters is never the
+ * update's own id:
+ *
+ * 1. A poll snapshot — `after_update` is the poll message itself and carries the
+ *    full results (`changes: ["poll"]`). Used verbatim.
+ * 2. A vote — `after_update` is the voter's `action` reply, which points at the
+ *    poll through `action.target`. It only carries the chosen option ids, so the
+ *    caller has to apply it to the stored results (or refresh them).
+ *
+ * Older/simpler deployments put the poll at the top level next to `message_id`.
  */
-export function normalizeNewsletterPollPatch(
-  update: any
-): { providerMessageId: string; pollResults: NewsletterPollResults } | null {
+export function normalizeNewsletterPollPatch(update: any): NewsletterPollPatch | null {
   if (!update || typeof update !== "object") return null;
 
-  const changes: string[] = Array.isArray(update.changes)
-    ? update.changes.map((change: any) => String(change).toLowerCase())
-    : [];
-  const hasPoll =
-    changes.includes("poll") || Boolean(update.poll) || Boolean(update.quiz);
-  if (!hasPoll) return null;
+  const after = update.after_update ?? update.after ?? null;
 
-  const providerMessageId = String(
-    update.id ?? update.message_id ?? update.target_id ?? update.target ?? ""
-  ).trim();
-  if (!providerMessageId) return null;
+  // 1. Authoritative poll snapshot.
+  const snapshot = pollSnapshotOf(after);
+  const snapshotId = String(after?.id ?? "").trim();
+  if (snapshot && snapshotId) {
+    return { kind: "snapshot", providerMessageId: snapshotId, pollResults: snapshot };
+  }
 
-  const pollResults = normalizeNewsletterPoll(update.poll ?? update.quiz);
-  if (!pollResults) return null;
+  // 2. A vote on the poll: `action.target` is the poll's message id.
+  const action = after?.action;
+  if (action && String(action.type ?? "").toLowerCase() === "vote") {
+    const providerMessageId = String(action.target ?? update.target_id ?? "").trim();
+    if (!providerMessageId) return null;
+    const optionIds = Array.isArray(action.votes)
+      ? action.votes.map((vote: any) => String(vote ?? "").trim()).filter(Boolean)
+      : [];
+    const voter = String(after?.from ?? "").trim() || null;
+    return { kind: "vote", providerMessageId, voter, optionIds };
+  }
 
-  return { providerMessageId, pollResults };
+  // 3. Top-level poll payload (legacy shape).
+  const topLevel = normalizeNewsletterPoll(update.poll ?? update.quiz);
+  if (topLevel) {
+    const providerMessageId = String(
+      update.message_id ?? update.target_id ?? update.target ?? update.id ?? ""
+    ).trim();
+    if (!providerMessageId) return null;
+    return { kind: "snapshot", providerMessageId, pollResults: topLevel };
+  }
+
+  return null;
+}
+
+/**
+ * True when two poll option ids refer to the same option. The gateway sends the
+ * id raw in `poll.results` but base64-encoded inside `action.votes`.
+ */
+export function isSamePollOption(storedId: string | null, incoming: string): boolean {
+  if (!storedId || !incoming) return false;
+  if (storedId === incoming) return true;
+  try {
+    return Buffer.from(incoming, "base64").toString("utf8") === storedId;
+  } catch {
+    return false;
+  }
 }
 
 /** Lenient parse for values the composer may send as strings. */

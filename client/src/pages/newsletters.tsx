@@ -663,9 +663,11 @@ export default function Newsletters() {
                     </Badge>
                   )}
                 </div>
-                <p className="truncate text-xs text-muted-foreground">
-                  {entry.subscriberCount.toLocaleString()} subscriber
-                  {entry.subscriberCount === 1 ? "" : "s"}
+                <p
+                  className="truncate text-xs text-muted-foreground"
+                  title="WhatsApp does not expose channel follower counts to the API"
+                >
+                  Followers: N/A
                 </p>
                 {entry.description && (
                   <p className="line-clamp-1 text-xs text-muted-foreground/80">
@@ -708,9 +710,11 @@ export default function Newsletters() {
                   <h2 className="truncate text-base font-semibold" data-testid="channel-title">
                     {selected.name}
                   </h2>
-                  <p className="text-xs text-muted-foreground">
-                    {selected.subscriberCount.toLocaleString()} subscribers ·{" "}
-                    {selected.channelLabel ?? "channel"}
+                  <p
+                    className="text-xs text-muted-foreground"
+                    title="WhatsApp does not expose channel follower counts to the API"
+                  >
+                    Followers unavailable · {selected.channelLabel ?? "channel"}
                   </p>
                   {selected.description && (
                     <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
@@ -798,9 +802,12 @@ export default function Newsletters() {
                 data-testid="channel-info"
               >
                 <div>
-                  <span className="text-muted-foreground">Subscribers: </span>
-                  <span className="font-medium tabular-nums">
-                    {selected.subscriberCount.toLocaleString()}
+                  <span className="text-muted-foreground">Followers: </span>
+                  <span
+                    className="font-medium"
+                    title="WhatsApp does not expose channel follower counts to the API"
+                  >
+                    N/A
                   </span>
                 </div>
                 <div>

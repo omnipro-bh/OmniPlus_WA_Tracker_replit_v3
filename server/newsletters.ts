@@ -9,11 +9,14 @@ import { neutralSyncError } from "./inbox-sync";
 import { resolveNewsletterAccess } from "./plan-access";
 import { UPLOADS_URL_PREFIX, resolveUploadPath } from "./uploads";
 import {
+  isSamePollOption,
   isTrackingPremiumError,
   newsletterAddress,
   normalizeNewsletterPollPatch,
   normalizeNewsletterPost,
   parseNewsletterPostRequest,
+  pollVoterId,
+  type NewsletterPollResults,
 } from "./newsletter-helpers";
 import {
   createWhapiNewsletter,
@@ -227,25 +230,192 @@ export async function ingestNewsletterPayload(
   return stored;
 }
 
+/** Channel shape the webhook delivers (the token is needed for history reads). */
+type IngestChannel = {
+  id: number;
+  userId: number;
+  whapiChannelToken?: string | null;
+};
+
+/** Minimum gap between two gateway history reads for the same channel. */
+const HISTORY_REFRESH_INTERVAL_MS = 15_000;
+const historyRefreshedAt = new Map<number, number>();
+
 /**
- * Apply `messages.patch` poll snapshots — only for channels with tracking on,
- * because that is the only time WHAPI delivers vote callbacks.
+ * Rate limiter for history reads: a vote burst arrives once per configured
+ * webhook, so the first callback refreshes and the rest ride along.
+ */
+function historyRefreshDue(newsletterId: number, force = false): boolean {
+  const last = historyRefreshedAt.get(newsletterId) ?? 0;
+  if (!force && Date.now() - last < HISTORY_REFRESH_INTERVAL_MS) return false;
+  historyRefreshedAt.set(newsletterId, Date.now());
+  return true;
+}
+
+/**
+ * Pull a channel's post history from the gateway and persist it.
+ *
+ * This is the authoritative source for poll counts: `GET /newsletters/{id}/
+ * messages` returns the live `poll.total`/`results` for every poll, including
+ * votes that were cast before the channel was tracked. Missing posts are
+ * inserted, existing ones get their poll results and partnership label updated.
+ */
+async function syncPostsFromHistory(
+  newsletter: NewsletterRow,
+  channel: typeof channels.$inferSelect,
+  limit = DEFAULT_POST_PAGE
+): Promise<number> {
+  if (!channel.whapiChannelToken) return 0;
+
+  const remote = await getWhapiNewsletterMessages(
+    channel.whapiChannelToken,
+    newsletter.whapiNewsletterId,
+    limit
+  );
+
+  let touched = 0;
+  for (const message of remote) {
+    const row = normalizeNewsletterPost(message);
+    if (!row) continue;
+    await db
+      .insert(channelPosts)
+      .values({
+        userId: newsletter.userId,
+        newsletterId: newsletter.id,
+        providerMessageId: row.providerMessageId,
+        content: row.content,
+        messageType: row.messageType,
+        mediaType: row.mediaType,
+        mediaUrl: row.mediaUrl,
+        pollResults: row.pollResults,
+        isPaidPartnership: row.isPaidPartnership,
+        fromMe: row.fromMe,
+        createdAt: row.createdAt,
+      })
+      .onConflictDoUpdate({
+        target: [channelPosts.newsletterId, channelPosts.providerMessageId],
+        // A refresh may bring newer poll counts or the partnership label.
+        set: {
+          pollResults: row.pollResults,
+          isPaidPartnership: row.isPaidPartnership,
+        },
+      });
+    touched += 1;
+  }
+  return touched;
+}
+
+/** Channel + newsletter row by newsletter id, or null. */
+async function newsletterWithChannel(
+  newsletterId: number
+): Promise<{ newsletter: NewsletterRow; channel: typeof channels.$inferSelect } | null> {
+  const rows = await db
+    .select({ newsletter: newsletters, channel: channels })
+    .from(newsletters)
+    .innerJoin(channels, eq(channels.id, newsletters.channelId))
+    .where(eq(newsletters.id, newsletterId))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+/**
+ * Apply a single vote to stored poll results.
+ *
+ * Counts move with the voter: the vote is removed from every option and added
+ * to the chosen one(s), so the same patch delivered once per webhook cannot
+ * inflate the total. Options whose voter list the gateway hides keep their
+ * count and are adjusted by one instead of being reset to the visible list.
+ */
+function applyPollVote(
+  current: NewsletterPollResults | null,
+  voter: string | null,
+  optionIds: string[]
+): NewsletterPollResults | null {
+  if (!current || !voter) return null;
+  const voterId = pollVoterId(voter);
+  if (!voterId) return null;
+
+  const options = current.options.map((option) => {
+    const hadVoter = option.voters.includes(voterId);
+    const voters = option.voters.filter((entry) => entry !== voterId);
+    const selected = optionIds.some((id) => isSamePollOption(option.id, id));
+    if (selected) voters.push(voterId);
+
+    const delta = (selected ? 1 : 0) - (hadVoter ? 1 : 0);
+    return {
+      ...option,
+      voters,
+      count: Math.max(0, option.count + delta),
+    };
+  });
+
+  return {
+    ...current,
+    options,
+    total: options.reduce((sum, option) => sum + option.count, 0),
+  };
+}
+
+/**
+ * Keep the ids and voter lists we learned earlier when a snapshot omits them,
+ * and never let an out-of-order snapshot roll the counts back.
+ */
+function mergePollSnapshot(
+  current: NewsletterPollResults | null,
+  incoming: NewsletterPollResults
+): NewsletterPollResults | null {
+  if (!current) return incoming;
+  const currentTotal = Number(current.total) || 0;
+  if (incoming.total < currentTotal) return null;
+
+  const options = incoming.options.map((option) => {
+    const previous = current.options.find((entry) => entry.name === option.name);
+    if (!previous) return option;
+    return {
+      ...option,
+      id: option.id ?? previous.id,
+      voters: option.voters.length > 0 ? option.voters : previous.voters,
+    };
+  });
+
+  return { ...incoming, options };
+}
+
+/** True when two poll snapshots differ in a way worth writing. */
+function pollResultsChanged(
+  current: NewsletterPollResults | null,
+  next: NewsletterPollResults
+): boolean {
+  if (!current) return true;
+  return JSON.stringify(current) !== JSON.stringify(next);
+}
+
+/**
+ * Apply `messages.patch` poll updates.
+ *
+ * A patch is either a poll snapshot (first vote, poll edit) or a single vote.
+ * Snapshots are written straight to the matching post; votes are applied to the
+ * stored results and also trigger a throttled history read, which is the only
+ * way to learn who voted when the gateway hides voter lists.
  */
 export async function applyNewsletterPollUpdates(
-  channel: { id: number; userId: number },
+  channel: IngestChannel,
   updates: any[]
 ): Promise<number> {
   let applied = 0;
+  const refresh = new Set<number>();
 
   for (const update of updates) {
-    const poll = normalizeNewsletterPollPatch(update);
-    if (!poll) continue;
+    const patch = normalizeNewsletterPollPatch(update);
+    if (!patch) continue;
 
-    // The patch may or may not carry the chat id; when it does, use it to scope
-    // the update, otherwise match on the message id alone for this tenant.
-    // Scope by user (not device): the channel may be stored against the other
-    // QR channel when both follow it.
-    const address = newsletterAddress(update?.chat_id);
+    const address =
+      newsletterAddress(update?.chat_id) ??
+      newsletterAddress(update?.after_update?.chat_id) ??
+      newsletterAddress(update?.trigger?.chat_id);
+
+    // Scope by user (not device): a channel may be stored against either QR
+    // account when both follow it. Tracking must be on for votes to arrive.
     const conditions = [
       eq(newsletters.userId, channel.userId),
       eq(newsletters.trackingEnabled, true),
@@ -258,24 +428,82 @@ export async function applyNewsletterPollUpdates(
       .where(and(...conditions));
     if (targets.length === 0) continue;
 
-    const updated = await db
-      .update(channelPosts)
-      .set({ pollResults: poll.pollResults })
+    const [post] = await db
+      .select()
+      .from(channelPosts)
       .where(
         and(
           inArray(
             channelPosts.newsletterId,
             targets.map((target) => target.id)
           ),
-          eq(channelPosts.providerMessageId, poll.providerMessageId)
+          eq(channelPosts.providerMessageId, patch.providerMessageId)
         )
       )
-      .returning({ id: channelPosts.id });
+      .limit(1);
 
-    applied += updated.length;
+    // A vote patch may describe a poll we have not stored yet; the history read
+    // below inserts it with its current results.
+    if (!post) {
+      for (const target of targets) refresh.add(target.id);
+      continue;
+    }
+
+    const next =
+      patch.kind === "snapshot"
+        ? mergePollSnapshot(post.pollResults as NewsletterPollResults | null, patch.pollResults)
+        : applyPollVote(
+            post.pollResults as NewsletterPollResults | null,
+            patch.voter,
+            patch.optionIds
+          );
+
+    if (next && pollResultsChanged(post.pollResults as NewsletterPollResults | null, next)) {
+      await db
+        .update(channelPosts)
+        .set({ pollResults: next })
+        .where(eq(channelPosts.id, post.id));
+      applied += 1;
+    }
+
+    // Votes carry no counts of their own, and a vote we could not attribute
+    // (voter hidden, poll not stored yet) needs the gateway's view anyway.
+    if (patch.kind === "vote") {
+      for (const target of targets) refresh.add(target.id);
+    }
+  }
+
+  for (const newsletterId of Array.from(refresh)) {
+    if (!historyRefreshDue(newsletterId)) continue;
+    void (async () => {
+      try {
+        const loaded = await newsletterWithChannel(newsletterId);
+        if (!loaded) return;
+        await syncPostsFromHistory(loaded.newsletter, loaded.channel);
+      } catch (error: any) {
+        console.warn(
+          `[Newsletters] Poll refresh failed for ${newsletterId}:`,
+          error?.message || error
+        );
+      }
+    })();
   }
 
   return applied;
+}
+
+/**
+ * Never let a slow gateway hold the post list open: a refresh that outlives the
+ * window keeps running and lands in the database for the next load.
+ */
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
+  return Promise.race([
+    promise,
+    new Promise<null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), ms);
+      (timer as any).unref?.();
+    }),
+  ]);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -489,7 +717,9 @@ export function registerNewsletterRoutes(app: Express) {
         .from(newsletters)
         .leftJoin(channels, eq(channels.id, newsletters.channelId))
         .where(eq(newsletters.userId, userId))
-        .orderBy(desc(newsletters.subscriberCount), newsletters.name);
+        // The gateway never reports subscriber counts (always 0), so sorting by
+        // them would be arbitrary. Alphabetical is stable and predictable.
+        .orderBy(newsletters.name);
 
       res.json({
         newsletters: rows.map((row) =>
@@ -668,40 +898,21 @@ export function registerNewsletterRoutes(app: Express) {
         const limit = parseLimit(req.query.limit, DEFAULT_POST_PAGE, MAX_POST_PAGE);
         const beforeId = parseInt(String(req.query.before ?? ""), 10);
 
-        if (String(req.query.refresh ?? "") === "1" && loaded.channel.whapiChannelToken) {
+        // Poll counts live on the gateway and change as people vote; the post
+        // history is the only place they can be read. Refresh when the channel
+        // is tracked (that is when polls are shown with results), and always on
+        // an explicit refresh, at most once per interval per channel.
+        const forceRefresh = String(req.query.refresh ?? "") === "1";
+        if (
+          loaded.channel.whapiChannelToken &&
+          (forceRefresh || loaded.newsletter.trackingEnabled) &&
+          historyRefreshDue(loaded.newsletter.id, forceRefresh)
+        ) {
           try {
-            const remote = await getWhapiNewsletterMessages(
-              loaded.channel.whapiChannelToken,
-              loaded.newsletter.whapiNewsletterId,
-              limit
+            await withTimeout(
+              syncPostsFromHistory(loaded.newsletter, loaded.channel, limit),
+              8000
             );
-            for (const message of remote) {
-              const row = normalizeNewsletterPost(message);
-              if (!row) continue;
-              await db
-                .insert(channelPosts)
-                .values({
-                  userId,
-                  newsletterId: loaded.newsletter.id,
-                  providerMessageId: row.providerMessageId,
-                  content: row.content,
-                  messageType: row.messageType,
-                  mediaType: row.mediaType,
-                  mediaUrl: row.mediaUrl,
-                  pollResults: row.pollResults,
-                  isPaidPartnership: row.isPaidPartnership,
-                  fromMe: row.fromMe,
-                  createdAt: row.createdAt,
-                })
-                .onConflictDoUpdate({
-                  target: [channelPosts.newsletterId, channelPosts.providerMessageId],
-                  // A refresh may bring newer poll counts or the partnership label.
-                  set: {
-                    pollResults: row.pollResults,
-                    isPaidPartnership: row.isPaidPartnership,
-                  },
-                });
-            }
           } catch (error: any) {
             console.warn(
               `[Newsletters] History refresh failed for ${loaded.newsletter.whapiNewsletterId}:`,

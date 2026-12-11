@@ -3,12 +3,14 @@ import test from "node:test";
 
 import {
   isNewsletterChatId,
+  isSamePollOption,
   isTrackingPremiumError,
   newsletterAddress,
   normalizeNewsletterPoll,
   normalizeNewsletterPollPatch,
   normalizeNewsletterPost,
   parseNewsletterPostRequest,
+  pollVoterId,
 } from "./newsletter-helpers";
 
 test("isNewsletterChatId only accepts the @newsletter suffix", () => {
@@ -71,8 +73,8 @@ test("normalizeNewsletterPoll keeps option names and vote counts", () => {
   assert.deepEqual(poll, {
     title: "Pick one",
     options: [
-      { id: null, name: "Alpha", count: 7 },
-      { id: null, name: "Beta", count: 2 },
+      { id: null, name: "Alpha", count: 7, voters: [] },
+      { id: null, name: "Beta", count: 2, voters: [] },
     ],
     total: 9,
   });
@@ -84,11 +86,28 @@ test("normalizeNewsletterPoll keeps option names and vote counts", () => {
     results: [{ name: "Two", count: 4 }],
   });
   assert.deepEqual(objectOptions?.options, [
-    { id: null, name: "One", count: 0 },
-    { id: null, name: "Two", count: 4 },
+    { id: null, name: "One", count: 0, voters: [] },
+    { id: null, name: "Two", count: 4, voters: [] },
   ]);
   // Total is recomputed when the payload omits it.
   assert.equal(objectOptions?.total, 4);
+
+  // Voter identities survive a round trip (tracking on).
+  const withVoters = normalizeNewsletterPoll({
+    title: "Who?",
+    options: ["A", "B"],
+    results: [
+      { name: "A", count: 1, voters: ["97313300383@s.whatsapp.net"], id: "id-a" },
+    ],
+  });
+  assert.deepEqual(withVoters?.options[0], {
+    id: "id-a",
+    name: "A",
+    count: 1,
+    voters: ["97313300383"],
+  });
+  // A hidden voter list still keeps the gateway's count.
+  assert.equal(withVoters?.options[1].count, 0);
 
   assert.equal(normalizeNewsletterPoll({ options: [] }), null);
   assert.equal(normalizeNewsletterPoll(null), null);
@@ -166,31 +185,93 @@ test("normalizeNewsletterPost maps media and poll posts", () => {
   assert.equal(normalizeNewsletterPost(null), null);
 });
 
-test("normalizeNewsletterPollPatch accepts poll snapshots only", () => {
-  const patch = normalizeNewsletterPollPatch({
-    id: "poll-1",
+test("normalizeNewsletterPost ignores votes, reactions and system events", () => {
+  // Exactly the payload that used to become an empty TEXT post on every vote.
+  assert.equal(
+    normalizeNewsletterPost({
+      id: "pYN.UA6vJkDiJycYYPvi2A-1_IBq52tz3sCzQ-aw",
+      type: "action",
+      chat_id: "120363184891298509@newsletter",
+      from_me: true,
+      action: {
+        target: "Pspg5HMWjZI5wRw-1yYBq52tz3sCzQ-aw",
+        type: "vote",
+        votes: ["huUBSWWGYTEqngs1VY2E9sbT2nl/VSqWV/4FWMpAze8="],
+      },
+    }),
+    null
+  );
+  assert.equal(
+    normalizeNewsletterPost({ id: "sys-1", type: "system", text: { body: "pinned" } }),
+    null
+  );
+  // A text post with no body has nothing to show either.
+  assert.equal(
+    normalizeNewsletterPost({ id: "empty-1", type: "text", text: { body: "   " } }),
+    null
+  );
+});
+
+test("normalizeNewsletterPollPatch reads the gateway's two patch shapes", () => {
+  // Shape 1: `after_update` is the poll itself (first vote). The update's own
+  // `id` is NOT the post id and must never be used as one.
+  const snapshot = normalizeNewsletterPollPatch({
+    id: "Pspg5HMWjZI5wRw-xyYBq52tz3sCzQ",
     changes: ["poll"],
-    poll: {
-      title: "Best day?",
-      options: ["Friday", "Monday"],
-      results: [
-        { name: "Friday", count: 5 },
-        { name: "Monday", count: 1 },
-      ],
+    after_update: {
+      id: "Pspg5HMWjZI5wRw-1yYBq52tz3sCzQ-aw",
+      type: "poll",
+      chat_id: "120363184891298509@newsletter",
+      poll: {
+        title: "Test 2",
+        options: ["34", "43", "242"],
+        total: 1,
+        results: [
+          {
+            name: "34",
+            count: 1,
+            voters: ["97313300383@s.whatsapp.net"],
+            id: "opt-34",
+          },
+        ],
+      },
     },
   });
+  assert.equal(snapshot?.kind, "snapshot");
+  assert.equal(snapshot?.providerMessageId, "Pspg5HMWjZI5wRw-1yYBq52tz3sCzQ-aw");
+  assert.equal(snapshot?.kind === "snapshot" ? snapshot.pollResults.total : null, 1);
+  assert.equal(snapshot?.kind === "snapshot" ? snapshot.pollResults.options[0].count : null, 1);
 
-  assert.ok(patch);
-  assert.equal(patch!.providerMessageId, "poll-1");
-  assert.equal(patch!.pollResults.total, 6);
-  assert.deepEqual(patch!.pollResults.options.map((option) => option.count), [5, 1]);
-
-  // A target id under another key still resolves.
-  const aliased = normalizeNewsletterPollPatch({
-    message_id: "poll-2",
-    quiz: { title: "Q", options: ["A", "B"] },
+  // Shape 2: a vote change — the poll id is `action.target`, the voter is the
+  // author of the action message, and the option id is base64-encoded.
+  const vote = normalizeNewsletterPollPatch({
+    id: "pYN.UA6vJkDiJycYYPvi2A-x_IBq52tz3sCzQ",
+    changes: ["poll"],
+    after_update: {
+      id: "pYN.UA6vJkDiJycYYPvi2A-1_IBq52tz3sCzQ-aw",
+      type: "action",
+      from: "97313300383",
+      action: {
+        target: "Pspg5HMWjZI5wRw-1yYBq52tz3sCzQ-aw",
+        type: "vote",
+        votes: ["Uk10ekRFSUVnS0JIZTFCYTVvcjFDUHVRK1d6dzdGVEdyUmFVbmRRbjhUbz0="],
+      },
+    },
   });
-  assert.equal(aliased?.providerMessageId, "poll-2");
+  assert.deepEqual(vote, {
+    kind: "vote",
+    providerMessageId: "Pspg5HMWjZI5wRw-1yYBq52tz3sCzQ-aw",
+    voter: "97313300383",
+    optionIds: ["Uk10ekRFSUVnS0JIZTFCYTVvcjFDUHVRK1d6dzdGVEdyUmFVbmRRbjhUbz0="],
+  });
+
+  // Legacy flat shape still resolves.
+  const flat = normalizeNewsletterPollPatch({
+    message_id: "poll-2",
+    poll: { title: "Q", options: ["A", "B"] },
+  });
+  assert.equal(flat?.kind, "snapshot");
+  assert.equal(flat?.providerMessageId, "poll-2");
 
   // Non-poll updates, updates without a target and updates without options are ignored.
   assert.equal(
@@ -199,6 +280,25 @@ test("normalizeNewsletterPollPatch accepts poll snapshots only", () => {
   );
   assert.equal(normalizeNewsletterPollPatch({ changes: ["poll"], poll: { options: ["A"] } }), null);
   assert.equal(normalizeNewsletterPollPatch({ id: "m1", changes: ["poll"] }), null);
+  assert.equal(normalizeNewsletterPollPatch(null), null);
+});
+
+test("isSamePollOption matches raw and base64-encoded option ids", () => {
+  const raw = "huUBSWWGYTEqngs1VY2E9sbT2nl/VSqWV/4FWMpAze8=";
+  const encoded = "aHVVQlNXV0dZVEVxbmdzMVZZMkU5c2JUMm5sL1ZTcVdWLzRGV01wQXplOD0=";
+  assert.equal(isSamePollOption(raw, raw), true);
+  assert.equal(isSamePollOption(raw, encoded), true);
+  assert.equal(isSamePollOption(raw, "opt-42"), false);
+  assert.equal(isSamePollOption(null, encoded), false);
+});
+
+test("pollVoterId collapses snapshot and vote voters to one key", () => {
+  // Snapshot form vs vote form must match, or a re-delivered vote counts twice.
+  assert.equal(pollVoterId("97313300383@s.whatsapp.net"), "97313300383");
+  assert.equal(pollVoterId("97313300383"), "97313300383");
+  assert.equal(pollVoterId("+973 1330 0383"), "97313300383");
+  assert.equal(pollVoterId(""), "");
+  assert.equal(pollVoterId(null), "");
 });
 
 test("parseNewsletterPostRequest accepts text, media, link and poll posts", () => {
