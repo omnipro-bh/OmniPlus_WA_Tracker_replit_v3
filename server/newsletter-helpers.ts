@@ -32,18 +32,45 @@ export function isNewsletterChatId(value: unknown): boolean {
 }
 
 /**
- * Canonical `<digits>@newsletter` address, or null when the chat is not a
- * channel. Anything but digits in front of the suffix is rejected so a crafted
- * id can never be used to address a different kind of chat.
+ * WhatsApp channel ids are `<10-18 digits>@newsletter` (see the gateway's
+ * `NewsletterID` pattern). A stray suffix on anything else — `abc@newsletter`,
+ * `12@newsletter` — is a malformed or crafted chat id, not a channel.
+ */
+const NEWSLETTER_ID_BODY = /^\d{10,24}$/;
+
+/**
+ * Canonical `<digits>@newsletter` address, or null when the chat is not a real
+ * channel id.
+ *
+ * Strict on purpose: a webhook is allowed to create a newsletter row, so a
+ * random string carrying the suffix must never become one (that is how
+ * `abc123@newsletter` used to produce a junk channel named after its address).
  */
 export function newsletterAddress(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!trimmed.toLowerCase().endsWith(NEWSLETTER_CHAT_SUFFIX)) return null;
   const body = trimmed.slice(0, trimmed.length - NEWSLETTER_CHAT_SUFFIX.length);
-  const digits = body.replace(/\D/g, "");
-  if (!digits) return null;
-  return `${digits}${NEWSLETTER_CHAT_SUFFIX}`;
+  if (!NEWSLETTER_ID_BODY.test(body)) return null;
+  return `${body}${NEWSLETTER_CHAT_SUFFIX}`;
+}
+
+/**
+ * True when a gateway error means poll tracking needs a paid gateway plan
+ * ("trial version limit exceeded", "premium feature", …).
+ *
+ * Deliberately narrow: an authorization or network failure must stay retryable,
+ * only a plan limitation should flip the channel's capability flag.
+ */
+export function isTrackingPremiumError(message: unknown): boolean {
+  const text = typeof message === "string" ? message.toLowerCase() : "";
+  if (!text) return false;
+  // Trial and premium wording is unambiguous on its own.
+  if (/\btrial\b/.test(text) || /\bpremium\b/.test(text)) return true;
+  return (
+    /(paid plan|upgrade|subscription)/.test(text) &&
+    /(plan|limit|exceed|require|only|not)/.test(text)
+  );
 }
 
 export type NewsletterPollOption = {

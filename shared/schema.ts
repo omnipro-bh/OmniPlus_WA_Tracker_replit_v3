@@ -456,6 +456,12 @@ export const channels = pgTable("channels", {
   waiaDisplayPhone: text("waia_display_phone"), // Display phone from GET /v1/connections/{id}
   waiaStatus: text("waia_status"), // CONNECTING | CONNECTED | DISCONNECTED
   waiaConnectedAt: timestamp("waia_connected_at"), // When connection.created arrived
+  // Poll tracking is a paid gateway feature on the linked WhatsApp account.
+  // Starts optimistic, flips to false when the gateway rejects a tracking call
+  // for plan reasons so the UI stops offering it.
+  newsletterTrackingAvailable: boolean("newsletter_tracking_available")
+    .notNull()
+    .default(true),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -834,8 +840,11 @@ export const newsletters = pgTable("newsletters", {
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => ({
-  newsletterIdx: uniqueIndex("newsletters_channel_newsletter_idx").on(
-    table.channelId,
+  // One row per WhatsApp channel per tenant, whichever device follows it: the
+  // same channel followed by two QR channels used to create two rows (and a
+  // duplicate "named after its id" row when a webhook arrived first).
+  newsletterIdx: uniqueIndex("newsletters_user_newsletter_idx").on(
+    table.userId,
     table.whapiNewsletterId
   ),
   userIdx: index("newsletters_user_idx").on(table.userId),

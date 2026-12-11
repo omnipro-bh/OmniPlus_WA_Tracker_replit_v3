@@ -5,15 +5,19 @@ import { and, desc, eq, inArray, lt } from "drizzle-orm";
 import { db } from "./db";
 import { channelPosts, channels, newsletters } from "@shared/schema";
 import { effectiveUserId, requireAuth, type AuthRequest } from "./auth";
+import { neutralSyncError } from "./inbox-sync";
 import { resolveNewsletterAccess } from "./plan-access";
 import { UPLOADS_URL_PREFIX, resolveUploadPath } from "./uploads";
 import {
+  isTrackingPremiumError,
   newsletterAddress,
   normalizeNewsletterPollPatch,
   normalizeNewsletterPost,
   parseNewsletterPostRequest,
 } from "./newsletter-helpers";
 import {
+  createWhapiNewsletter,
+  deleteWhapiMessage,
   getWhapiNewsletterMessages,
   listWhapiNewsletters,
   markWhapiPostPaidPartnership,
@@ -22,6 +26,7 @@ import {
   sendPollMessage,
   sendTextMessage,
   trackWhapiNewsletter,
+  updateWhapiNewsletter,
 } from "./whapi";
 
 /**
@@ -41,6 +46,14 @@ const DEFAULT_POST_PAGE = 50;
 const MAX_POST_PAGE = 100;
 /** Generous ceiling for a channel post attachment (WhatsApp allows 16MB video). */
 const MAX_POST_MEDIA_BYTES = 20 * 1024 * 1024;
+const MAX_CHANNEL_NAME = 100;
+const MAX_CHANNEL_DESCRIPTION = 512;
+/**
+ * Shown instead of forwarding the gateway's plan error. Poll tracking is a paid
+ * gateway feature; the wording names no provider.
+ */
+const TRACKING_PREMIUM_MESSAGE =
+  "Poll tracking requires a premium WhatsApp API plan. Upgrade to see who voted.";
 
 const MIME_EXTENSION: Record<string, string> = {
   "image/jpeg": "jpg",
@@ -110,7 +123,16 @@ function storePostMedia(media: string): { stored: string | null; error?: string 
 /* Webhook ingestion (called from server/inbox.ts)                             */
 /* -------------------------------------------------------------------------- */
 
-/** Find or create the local newsletter row for an inbound channel address. */
+/**
+ * Find or create the local newsletter row for an inbound channel address.
+ *
+ * Deduplication is per tenant, not per device: the same WhatsApp channel
+ * followed by two QR channels is still one channel. Scoping the lookup to
+ * `channelId` used to insert a second row — named after its id, because the
+ * webhook payload carried no `chat_name` — whenever the post arrived on another
+ * device than the one that synced the channel. An existing row is reused as-is:
+ * its `channelId` is the account we send through, so it is never overwritten.
+ */
 async function ensureNewsletterForPost(
   channel: { id: number; userId: number },
   address: string,
@@ -121,7 +143,7 @@ async function ensureNewsletterForPost(
     .from(newsletters)
     .where(
       and(
-        eq(newsletters.channelId, channel.id),
+        eq(newsletters.userId, channel.userId),
         eq(newsletters.whapiNewsletterId, address)
       )
     )
@@ -134,10 +156,12 @@ async function ensureNewsletterForPost(
       userId: channel.userId,
       channelId: channel.id,
       whapiNewsletterId: address,
+      // The address is only a placeholder; the next sync replaces it with the
+      // channel's real name.
       name: String(chatName ?? "").trim() || address,
     })
     .onConflictDoNothing({
-      target: [newsletters.channelId, newsletters.whapiNewsletterId],
+      target: [newsletters.userId, newsletters.whapiNewsletterId],
     })
     .returning();
   if (created) return created;
@@ -148,7 +172,7 @@ async function ensureNewsletterForPost(
     .from(newsletters)
     .where(
       and(
-        eq(newsletters.channelId, channel.id),
+        eq(newsletters.userId, channel.userId),
         eq(newsletters.whapiNewsletterId, address)
       )
     )
@@ -218,10 +242,12 @@ export async function applyNewsletterPollUpdates(
     if (!poll) continue;
 
     // The patch may or may not carry the chat id; when it does, use it to scope
-    // the update, otherwise match on the message id alone for this channel.
+    // the update, otherwise match on the message id alone for this tenant.
+    // Scope by user (not device): the channel may be stored against the other
+    // QR channel when both follow it.
     const address = newsletterAddress(update?.chat_id);
     const conditions = [
-      eq(newsletters.channelId, channel.id),
+      eq(newsletters.userId, channel.userId),
       eq(newsletters.trackingEnabled, true),
     ];
     if (address) conditions.push(eq(newsletters.whapiNewsletterId, address));
@@ -295,6 +321,22 @@ function channelSendError(channel: typeof channels.$inferSelect): string | null 
   return null;
 }
 
+/**
+ * The QR channel a new WhatsApp Channel would be created from: the oldest
+ * usable one, or the first channel so its specific error can be reported.
+ */
+async function resolveOwnedChannel(
+  userId: number
+): Promise<typeof channels.$inferSelect | null> {
+  const rows = await db
+    .select()
+    .from(channels)
+    .where(and(eq(channels.userId, userId), eq(channels.provider, "whapi")))
+    .orderBy(channels.id);
+  if (rows.length === 0) return null;
+  return rows.find((row) => channelSendError(row) === null) ?? rows[0];
+}
+
 /** Message id from a WHAPI send response (shape varies by endpoint). */
 function sentMessageId(result: any): string | null {
   const id =
@@ -328,7 +370,11 @@ function serializePost(row: typeof channelPosts.$inferSelect) {
   };
 }
 
-function serializeNewsletter(row: NewsletterRow, channelLabel?: string | null) {
+function serializeNewsletter(
+  row: NewsletterRow,
+  channelLabel?: string | null,
+  trackingAvailable = true
+) {
   return {
     id: row.id,
     channelId: row.channelId,
@@ -338,6 +384,8 @@ function serializeNewsletter(row: NewsletterRow, channelLabel?: string | null) {
     description: row.description,
     subscriberCount: row.subscriberCount,
     trackingEnabled: row.trackingEnabled,
+    // False when the gateway account's plan has no poll tracking (trial).
+    trackingAvailable,
     createdAt: row.createdAt?.toISOString?.() ?? null,
   };
 }
@@ -368,19 +416,31 @@ async function syncNewsletters(userId: number): Promise<number> {
     }
 
     for (const entry of remote) {
+      const address = newsletterAddress(entry.id);
+      if (!address) {
+        // Never materialise a channel from a malformed id.
+        console.warn(`[Newsletters] Ignoring channel with an invalid id: ${entry.id}`);
+        continue;
+      }
+
       await db
         .insert(newsletters)
         .values({
           userId,
           channelId: channel.id,
-          whapiNewsletterId: entry.id,
+          whapiNewsletterId: address,
           name: entry.name,
           description: entry.description,
           subscriberCount: entry.subscribers,
         })
         .onConflictDoUpdate({
-          target: [newsletters.channelId, newsletters.whapiNewsletterId],
+          // One row per tenant: a second device following the same channel
+          // updates the existing row instead of inserting a duplicate.
+          target: [newsletters.userId, newsletters.whapiNewsletterId],
           set: {
+            // Sync only walks usable devices, so this is the account posts can
+            // be sent through from now on.
+            channelId: channel.id,
             name: entry.name,
             description: entry.description,
             subscriberCount: entry.subscribers,
@@ -424,6 +484,7 @@ export function registerNewsletterRoutes(app: Express) {
         .select({
           newsletter: newsletters,
           channelLabel: channels.label,
+          trackingAvailable: channels.newsletterTrackingAvailable,
         })
         .from(newsletters)
         .leftJoin(channels, eq(channels.id, newsletters.channelId))
@@ -431,7 +492,9 @@ export function registerNewsletterRoutes(app: Express) {
         .orderBy(desc(newsletters.subscriberCount), newsletters.name);
 
       res.json({
-        newsletters: rows.map((row) => serializeNewsletter(row.newsletter, row.channelLabel)),
+        newsletters: rows.map((row) =>
+          serializeNewsletter(row.newsletter, row.channelLabel, row.trackingAvailable ?? true)
+        ),
       });
     } catch (error: any) {
       console.error("[Newsletters] List failed:", error?.message || error);
@@ -447,6 +510,145 @@ export function registerNewsletterRoutes(app: Express) {
     } catch (error: any) {
       console.error("[Newsletters] Sync failed:", error?.message || error);
       res.status(500).json({ error: "Failed to refresh channels" });
+    }
+  });
+
+  /** Create a channel from a connected WhatsApp account. */
+  app.post("/api/newsletters", requireAuth, requireNewsletterAccess, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = effectiveUserId(req);
+      const name = String(req.body?.name ?? "").trim();
+      const description = String(req.body?.description ?? "").trim();
+
+      if (!name) return res.status(400).json({ error: "Channel name is required" });
+      if (name.length > MAX_CHANNEL_NAME) {
+        return res
+          .status(400)
+          .json({ error: `Channel name is too long (max ${MAX_CHANNEL_NAME} characters)` });
+      }
+      if (description.length > MAX_CHANNEL_DESCRIPTION) {
+        return res.status(400).json({
+          error: `Description is too long (max ${MAX_CHANNEL_DESCRIPTION} characters)`,
+        });
+      }
+
+      const channel = await resolveOwnedChannel(userId);
+      if (!channel) {
+        return res.status(400).json({ error: "Connect a WhatsApp QR channel first." });
+      }
+      const blocked = channelSendError(channel);
+      if (blocked) return res.status(400).json({ error: blocked });
+
+      const created = await createWhapiNewsletter(channel.whapiChannelToken!, {
+        name,
+        ...(description ? { description } : {}),
+      });
+      const address = newsletterAddress(created.id);
+      if (!address) {
+        return res.status(502).json({ error: "The gateway returned an invalid channel id" });
+      }
+
+      const values = {
+        userId,
+        channelId: channel.id,
+        whapiNewsletterId: address,
+        name: created.name || name,
+        description: created.description ?? (description || null),
+        subscriberCount: created.subscribers,
+      };
+      const [row] = await db
+        .insert(newsletters)
+        .values(values)
+        .onConflictDoUpdate({
+          target: [newsletters.userId, newsletters.whapiNewsletterId],
+          set: {
+            channelId: channel.id,
+            name: values.name,
+            description: values.description,
+            subscriberCount: values.subscriberCount,
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+
+      res.status(201).json({
+        newsletter: serializeNewsletter(
+          row,
+          channel.label,
+          channel.newsletterTrackingAvailable
+        ),
+      });
+    } catch (error: any) {
+      const message = error?.message || "Failed to create the channel";
+      console.error("[Newsletters] Create failed:", message);
+      res.status(502).json({ error: neutralSyncError(message) });
+    }
+  });
+
+  /** Rename a channel or change its description (gateway first, then local). */
+  app.patch("/api/newsletters/:id", requireAuth, requireNewsletterAccess, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = effectiveUserId(req);
+      const id = parseInt(req.params.id, 10);
+      if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid channel id" });
+
+      const hasName = req.body?.name !== undefined;
+      const hasDescription = req.body?.description !== undefined;
+      if (!hasName && !hasDescription) {
+        return res.status(400).json({ error: "Nothing to update" });
+      }
+      const name = hasName ? String(req.body?.name ?? "").trim() : undefined;
+      const description = hasDescription ? String(req.body?.description ?? "").trim() : undefined;
+      if (hasName && !name) return res.status(400).json({ error: "Channel name is required" });
+      if (name && name.length > MAX_CHANNEL_NAME) {
+        return res
+          .status(400)
+          .json({ error: `Channel name is too long (max ${MAX_CHANNEL_NAME} characters)` });
+      }
+      if (description && description.length > MAX_CHANNEL_DESCRIPTION) {
+        return res.status(400).json({
+          error: `Description is too long (max ${MAX_CHANNEL_DESCRIPTION} characters)`,
+        });
+      }
+
+      const loaded = await loadNewsletter(userId, id);
+      if (!loaded) return res.status(404).json({ error: "Channel not found" });
+      if (!loaded.channel.whapiChannelToken) {
+        return res.status(400).json({ error: "This channel has no gateway token yet." });
+      }
+
+      const remote = await updateWhapiNewsletter(
+        loaded.channel.whapiChannelToken,
+        loaded.newsletter.whapiNewsletterId,
+        {
+          ...(name !== undefined ? { name } : {}),
+          ...(description !== undefined ? { description } : {}),
+        }
+      );
+
+      const [row] = await db
+        .update(newsletters)
+        .set({
+          name: remote?.name || name || loaded.newsletter.name,
+          description:
+            remote?.description ?? (description === undefined ? loaded.newsletter.description : description || null),
+          subscriberCount: remote?.subscribers ?? loaded.newsletter.subscriberCount,
+          updatedAt: new Date(),
+        })
+        .where(eq(newsletters.id, loaded.newsletter.id))
+        .returning();
+
+      res.json({
+        newsletter: serializeNewsletter(
+          row,
+          loaded.channel.label,
+          loaded.channel.newsletterTrackingAvailable
+        ),
+      });
+    } catch (error: any) {
+      const message = error?.message || "Failed to update the channel";
+      console.error("[Newsletters] Update failed:", message);
+      res.status(502).json({ error: neutralSyncError(message) });
     }
   });
 
@@ -519,7 +721,11 @@ export function registerNewsletterRoutes(app: Express) {
           .limit(limit);
 
         res.json({
-          newsletter: serializeNewsletter(loaded.newsletter, loaded.channel.label),
+          newsletter: serializeNewsletter(
+            loaded.newsletter,
+            loaded.channel.label,
+            loaded.channel.newsletterTrackingAvailable
+          ),
           posts: posts.map(serializePost),
         });
       } catch (error: any) {
@@ -678,6 +884,56 @@ export function registerNewsletterRoutes(app: Express) {
     }
   );
 
+  /** Delete a post for everyone, then drop the local row. */
+  app.delete(
+    "/api/newsletters/:id/messages/:messageId",
+    requireAuth,
+    requireNewsletterAccess,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const id = parseInt(req.params.id, 10);
+        const messageId = String(req.params.messageId ?? "").trim();
+        if (!Number.isFinite(id) || !messageId) {
+          return res.status(400).json({ error: "Invalid channel or message id" });
+        }
+
+        const loaded = await loadNewsletter(userId, id);
+        if (!loaded) return res.status(404).json({ error: "Channel not found" });
+        if (!loaded.channel.whapiChannelToken) {
+          return res.status(400).json({ error: "This channel has no gateway token yet." });
+        }
+
+        const [existing] = await db
+          .select()
+          .from(channelPosts)
+          .where(
+            and(
+              eq(channelPosts.newsletterId, loaded.newsletter.id),
+              eq(channelPosts.providerMessageId, messageId)
+            )
+          )
+          .limit(1);
+        if (!existing) return res.status(404).json({ error: "Post not found" });
+
+        try {
+          await deleteWhapiMessage(loaded.channel.whapiChannelToken, messageId);
+        } catch (error: any) {
+          // Already gone on WhatsApp: still remove the local copy. Anything else
+          // (not the author, unauthorized) is reported and the row is kept.
+          if (error?.status !== 404) throw error;
+        }
+
+        await db.delete(channelPosts).where(eq(channelPosts.id, existing.id));
+        res.json({ success: true, messageId });
+      } catch (error: any) {
+        const message = error?.message || "Failed to delete the post";
+        console.error("[Newsletters] Delete failed:", message);
+        res.status(502).json({ error: neutralSyncError(message) });
+      }
+    }
+  );
+
   app.post(
     "/api/newsletters/:id/track",
     requireAuth,
@@ -694,10 +950,37 @@ export function registerNewsletterRoutes(app: Express) {
           return res.status(400).json({ error: "This channel has no gateway token yet." });
         }
 
-        await trackWhapiNewsletter(
-          loaded.channel.whapiChannelToken,
-          loaded.newsletter.whapiNewsletterId
-        );
+        // The plan is known not to include tracking: never call the gateway.
+        if (!loaded.channel.newsletterTrackingAvailable) {
+          return res.status(409).json({
+            error: TRACKING_PREMIUM_MESSAGE,
+            code: "tracking_requires_premium",
+          });
+        }
+
+        try {
+          await trackWhapiNewsletter(
+            loaded.channel.whapiChannelToken,
+            loaded.newsletter.whapiNewsletterId
+          );
+        } catch (error: any) {
+          if (isTrackingPremiumError(error?.message)) {
+            // Remember the limitation so the UI stops offering tracking and we
+            // stop retrying the endpoint on every click.
+            await db
+              .update(channels)
+              .set({ newsletterTrackingAvailable: false, updatedAt: new Date() })
+              .where(eq(channels.id, loaded.channel.id));
+            console.warn(
+              `[Newsletters] Poll tracking needs a paid plan (channel ${loaded.channel.id})`
+            );
+            return res.status(409).json({
+              error: TRACKING_PREMIUM_MESSAGE,
+              code: "tracking_requires_premium",
+            });
+          }
+          throw error;
+        }
 
         // WHAPI tracks one channel per account: the previous one stops reporting.
         const stopped = await db

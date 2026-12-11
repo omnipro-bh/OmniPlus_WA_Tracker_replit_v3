@@ -6,14 +6,19 @@ import {
   ChevronLeft,
   CircleHelp,
   Image as ImageIcon,
+  Info,
   Link2,
   Loader2,
+  Lock,
   Megaphone,
   MessageCircleQuestion,
   Mic,
+  Plus,
   RefreshCw,
   Send,
+  Settings,
   Sticker,
+  Trash2,
   Type,
   Video,
   X,
@@ -21,6 +26,14 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -50,6 +63,7 @@ type Newsletter = {
   description: string | null;
   subscriberCount: number;
   trackingEnabled: boolean;
+  trackingAvailable: boolean;
   createdAt: string | null;
 };
 
@@ -97,6 +111,28 @@ const COMPOSER_KINDS: {
 
 const POLL_KINDS = new Set<ComposerKind>(["poll", "quiz", "question"]);
 const MAX_POLL_OPTIONS = 12;
+const MAX_CHANNEL_NAME = 100;
+const MAX_CHANNEL_DESCRIPTION = 512;
+
+/** Shown when the linked account's plan has no poll tracking. */
+const TRACKING_PREMIUM_MESSAGE =
+  "Poll tracking requires a premium WhatsApp API plan. Upgrade to see who voted.";
+
+/** What each choice post is for — surfaced next to the composer. */
+const CHOICE_KIND_HELP: Record<"poll" | "quiz" | "question", { title: string; text: string }> = {
+  poll: {
+    title: "Poll",
+    text: "Multiple choice survey — voters pick one option, or several when you allow it.",
+  },
+  quiz: {
+    title: "Quiz",
+    text: "Multiple choice with a correct answer — for tests and trivia.",
+  },
+  question: {
+    title: "Question",
+    text: "Open-ended — voters type their own answer, for feedback.",
+  },
+};
 
 function composerAccept(kind: ComposerKind): string {
   if (kind === "image" || kind === "sticker") return "image/*";
@@ -105,10 +141,19 @@ function composerAccept(kind: ComposerKind): string {
   return "";
 }
 
+class ApiError extends Error {
+  code: string | null;
+
+  constructor(message: string, code: string | null = null) {
+    super(message);
+    this.code = code;
+  }
+}
+
 async function readJson(res: Response) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data?.error || `Request failed (${res.status})`);
+    throw new ApiError(data?.error || `Request failed (${res.status})`, data?.code ?? null);
   }
   return data;
 }
@@ -121,11 +166,13 @@ function mediaUrl(post: ChannelPost): string | null {
 function PollBars({
   results,
   trackingEnabled,
+  trackingAvailable,
   onEnableTracking,
   trackingBusy,
 }: {
   results: PollResults;
   trackingEnabled: boolean;
+  trackingAvailable: boolean;
   onEnableTracking: () => void;
   trackingBusy: boolean;
 }) {
@@ -160,20 +207,32 @@ function PollBars({
         );
       })}
       {!trackingEnabled && (
-        <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px] opacity-80">
-          <span>Votes are hidden — enable tracking to receive them.</span>
-          <Button
-            type="button"
-            size="sm"
-            variant="outline"
-            className="h-6 px-2 text-[11px]"
-            onClick={onEnableTracking}
-            disabled={trackingBusy}
-            data-testid="button-enable-tracking"
-          >
-            {trackingBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
-            Enable tracking
-          </Button>
+        <div
+          className="flex flex-wrap items-center gap-2 pt-1 text-[11px] opacity-80"
+          data-testid="poll-tracking-hint"
+        >
+          {trackingAvailable ? (
+            <>
+              <span>Votes are hidden — enable tracking to receive them.</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="h-6 px-2 text-[11px]"
+                onClick={onEnableTracking}
+                disabled={trackingBusy}
+                data-testid="button-enable-tracking"
+              >
+                {trackingBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+                Enable tracking
+              </Button>
+            </>
+          ) : (
+            <span className="inline-flex items-start gap-1 text-amber-700 dark:text-amber-300">
+              <Lock className="mt-0.5 h-3 w-3 shrink-0" />
+              {TRACKING_PREMIUM_MESSAGE}
+            </span>
+          )}
         </div>
       )}
     </div>
@@ -200,6 +259,15 @@ export default function Newsletters() {
   const [pollOptions, setPollOptions] = useState<string[]>(["", ""]);
   const [pollMulti, setPollMulti] = useState(false);
   const [paidPartnership, setPaidPartnership] = useState(false);
+  const [showCreate, setShowCreate] = useState(false);
+  const [createName, setCreateName] = useState("");
+  const [createDescription, setCreateDescription] = useState("");
+  const [showSettings, setShowSettings] = useState(false);
+  const [settingsName, setSettingsName] = useState("");
+  const [settingsDescription, setSettingsDescription] = useState("");
+  const [showChannelInfo, setShowChannelInfo] = useState(false);
+  const [showKindsHelp, setShowKindsHelp] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const listQuery = useQuery<{ newsletters: Newsletter[] }>({
@@ -269,8 +337,17 @@ export default function Newsletters() {
             : "Votes for this channel's polls will now arrive.",
       });
     },
-    onError: (error: Error) =>
-      toast({ title: "Tracking failed", description: error.message, variant: "destructive" }),
+    onError: (error: Error) => {
+      const premium = error instanceof ApiError && error.code === "tracking_requires_premium";
+      // The plan limitation was just recorded on the channel: reload so the UI
+      // stops offering tracking.
+      if (premium) queryClient.invalidateQueries({ queryKey: ["/api/newsletters"] });
+      toast({
+        title: premium ? "Premium plan required" : "Tracking failed",
+        description: premium ? TRACKING_PREMIUM_MESSAGE : error.message,
+        variant: "destructive",
+      });
+    },
   });
 
   const postMutation = useMutation({
@@ -327,6 +404,96 @@ export default function Newsletters() {
     },
     onError: (error: Error) =>
       toast({ title: "Could not label the post", description: error.message, variant: "destructive" }),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: async (payload: { name: string; description: string }) =>
+      readJson(
+        await fetch("/api/newsletters", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        })
+      ),
+    onSuccess: (data: any) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/newsletters"] });
+      setShowCreate(false);
+      setCreateName("");
+      setCreateDescription("");
+      const created = data?.newsletter;
+      if (created?.id) {
+        setSelectedId(created.id);
+        setShowList(false);
+      }
+      toast({
+        title: "Channel created",
+        description: created?.name ? `${created.name} is ready for posts.` : undefined,
+      });
+    },
+    onError: (error: Error) =>
+      toast({
+        title: "Could not create the channel",
+        description: error.message,
+        variant: "destructive",
+      }),
+  });
+
+  const updateChannelMutation = useMutation({
+    mutationFn: async ({
+      id,
+      name,
+      description,
+    }: {
+      id: number;
+      name: string;
+      description: string;
+    }) =>
+      readJson(
+        await fetch(`/api/newsletters/${id}`, {
+          method: "PATCH",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name, description }),
+        })
+      ),
+    onSuccess: () => {
+      setShowSettings(false);
+      queryClient.invalidateQueries({ queryKey: ["/api/newsletters"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/newsletters/messages", selectedId] });
+      toast({ title: "Channel updated" });
+    },
+    onError: (error: Error) =>
+      toast({
+        title: "Could not update the channel",
+        description: error.message,
+        variant: "destructive",
+      }),
+  });
+
+  const deletePostMutation = useMutation({
+    mutationFn: async (post: ChannelPost) =>
+      readJson(
+        await fetch(
+          `/api/newsletters/${post.newsletterId}/messages/${encodeURIComponent(
+            post.providerMessageId
+          )}`,
+          { method: "DELETE", credentials: "include" }
+        )
+      ),
+    onSuccess: () => {
+      setConfirmDeleteId(null);
+      queryClient.invalidateQueries({ queryKey: ["/api/newsletters/messages", selectedId] });
+      toast({ title: "Post deleted" });
+    },
+    onError: (error: Error) => {
+      setConfirmDeleteId(null);
+      toast({
+        title: "Could not delete the post",
+        description: error.message,
+        variant: "destructive",
+      });
+    },
   });
 
   const handleFileSelect = (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -433,6 +600,20 @@ export default function Newsletters() {
           </Button>
         </div>
 
+        <div className="border-b px-2 py-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            className="h-8 w-full gap-1 text-xs"
+            onClick={() => setShowCreate(true)}
+            data-testid="button-create-channel"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Create channel
+          </Button>
+        </div>
+
         <div className="min-h-0 max-h-[60vh] flex-1 overflow-y-auto p-1.5 lg:max-h-none">
           {listQuery.isLoading && (
             <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
@@ -449,7 +630,7 @@ export default function Newsletters() {
               <Megaphone className="mx-auto h-8 w-8 opacity-60" />
               <p>No channels found.</p>
               <p className="text-xs">
-                Follow a channel in WhatsApp, then refresh to import it here.
+                Follow a channel in WhatsApp and refresh, or create one above.
               </p>
             </div>
           )}
@@ -538,21 +719,50 @@ export default function Newsletters() {
                   )}
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {selected.trackingAvailable && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={selected.trackingEnabled ? "secondary" : "outline"}
+                    onClick={() => trackMutation.mutate(selected.id)}
+                    disabled={trackMutation.isPending || selected.trackingEnabled}
+                    data-testid="button-track-channel"
+                  >
+                    {trackMutation.isPending ? (
+                      <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <BarChart3 className="mr-1 h-3.5 w-3.5" />
+                    )}
+                    {selected.trackingEnabled ? "Tracking polls" : "Track polls"}
+                  </Button>
+                )}
                 <Button
                   type="button"
                   size="sm"
-                  variant={selected.trackingEnabled ? "secondary" : "outline"}
-                  onClick={() => trackMutation.mutate(selected.id)}
-                  disabled={trackMutation.isPending || selected.trackingEnabled}
-                  data-testid="button-track-channel"
+                  variant="ghost"
+                  className="h-8 gap-1 px-2 text-xs"
+                  title="Channel settings"
+                  onClick={() => {
+                    setSettingsName(selected.name);
+                    setSettingsDescription(selected.description ?? "");
+                    setShowSettings(true);
+                  }}
+                  data-testid="button-channel-settings"
                 >
-                  {trackMutation.isPending ? (
-                    <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
-                  ) : (
-                    <BarChart3 className="mr-1 h-3.5 w-3.5" />
-                  )}
-                  {selected.trackingEnabled ? "Tracking polls" : "Track polls"}
+                  <Settings className="h-3.5 w-3.5" />
+                  Settings
+                </Button>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant={showChannelInfo ? "secondary" : "ghost"}
+                  className="h-8 w-8"
+                  title="Channel info"
+                  onClick={() => setShowChannelInfo((value) => !value)}
+                  data-testid="button-channel-info"
+                >
+                  <Info className="h-4 w-4" />
                 </Button>
                 <Button
                   type="button"
@@ -572,6 +782,50 @@ export default function Newsletters() {
               </div>
             </div>
 
+            {!selected.trackingAvailable && (
+              <div
+                className="flex items-start gap-1.5 border-b bg-amber-500/10 px-4 py-2 text-[11px] text-amber-800 dark:text-amber-200"
+                data-testid="tracking-premium-notice"
+              >
+                <Lock className="mt-0.5 h-3 w-3 shrink-0" />
+                <span>{TRACKING_PREMIUM_MESSAGE}</span>
+              </div>
+            )}
+
+            {showChannelInfo && (
+              <div
+                className="grid gap-1.5 border-b bg-muted/40 px-4 py-3 text-xs sm:grid-cols-2"
+                data-testid="channel-info"
+              >
+                <div>
+                  <span className="text-muted-foreground">Subscribers: </span>
+                  <span className="font-medium tabular-nums">
+                    {selected.subscriberCount.toLocaleString()}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Created: </span>
+                  <span className="font-medium">
+                    {selected.createdAt ? format(new Date(selected.createdAt), "PP") : "Unknown"}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-muted-foreground">Connected account: </span>
+                  <span className="font-medium">{selected.channelLabel ?? "channel"}</span>
+                </div>
+                <div className="min-w-0">
+                  <span className="text-muted-foreground">Channel id: </span>
+                  <span className="truncate font-mono text-[11px]">
+                    {selected.whapiNewsletterId}
+                  </span>
+                </div>
+                <div className="sm:col-span-2">
+                  <span className="text-muted-foreground">Description: </span>
+                  {selected.description || "No description"}
+                </div>
+              </div>
+            )}
+
             <div className="min-h-0 max-h-[55vh] flex-1 space-y-3 overflow-y-auto bg-muted/30 p-4 lg:max-h-none">
               {postsQuery.isLoading && (
                 <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
@@ -589,7 +843,7 @@ export default function Newsletters() {
                 .map((post) => (
                   <div
                     key={post.id}
-                    className="ml-auto w-full max-w-[560px] rounded-lg border border-border/60 bg-background p-3 shadow-sm"
+                    className="group ml-auto w-full max-w-[560px] rounded-lg border border-border/60 bg-background p-3 shadow-sm"
                     data-testid={`post-${post.id}`}
                   >
                     <div className="mb-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
@@ -638,6 +892,7 @@ export default function Newsletters() {
                       <PollBars
                         results={post.pollResults}
                         trackingEnabled={selected.trackingEnabled}
+                        trackingAvailable={selected.trackingAvailable}
                         trackingBusy={trackMutation.isPending}
                         onEnableTracking={() => trackMutation.mutate(selected.id)}
                       />
@@ -661,19 +916,49 @@ export default function Newsletters() {
                           </a>
                         )}
                       </div>
-                      {!post.isPaidPartnership && post.providerMessageId && (
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="sm"
-                          className="h-6 px-2 text-[11px] text-muted-foreground"
-                          onClick={() => partnershipMutation.mutate(post)}
-                          disabled={partnershipMutation.isPending}
-                          data-testid={`button-paid-partnership-${post.id}`}
-                        >
-                          Mark paid partnership
-                        </Button>
-                      )}
+                      <div className="flex items-center gap-1 opacity-100 transition-opacity lg:opacity-0 lg:group-focus-within:opacity-100 lg:group-hover:opacity-100">
+                        {!post.isPaidPartnership && post.providerMessageId && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-6 px-2 text-[11px] text-muted-foreground"
+                            onClick={() => partnershipMutation.mutate(post)}
+                            disabled={partnershipMutation.isPending}
+                            data-testid={`button-paid-partnership-${post.id}`}
+                          >
+                            Mark paid partnership
+                          </Button>
+                        )}
+                        {post.providerMessageId && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className={cn(
+                              "h-6 px-2 text-[11px] text-muted-foreground hover:text-destructive",
+                              confirmDeleteId === post.id &&
+                                "bg-destructive/10 text-destructive hover:bg-destructive/10"
+                            )}
+                            title="Delete this post for everyone"
+                            onClick={() => {
+                              if (confirmDeleteId === post.id) deletePostMutation.mutate(post);
+                              else setConfirmDeleteId(post.id);
+                            }}
+                            disabled={
+                              deletePostMutation.isPending && confirmDeleteId === post.id
+                            }
+                            data-testid={`button-delete-post-${post.id}`}
+                          >
+                            {deletePostMutation.isPending && confirmDeleteId === post.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="h-3 w-3" />
+                            )}
+                            {confirmDeleteId === post.id ? "Confirm" : "Delete"}
+                          </Button>
+                        )}
+                      </div>
                     </div>
                   </div>
                 ))}
@@ -705,11 +990,48 @@ export default function Newsletters() {
                 })}
               </div>
 
-              {(kind === "quiz" || kind === "question") && (
-                <p className="mb-2 text-[11px] text-muted-foreground">
-                  Sent through the channel's poll endpoint — WhatsApp decides how the vote is
-                  rendered.
-                </p>
+              {isPoll && (
+                <div
+                  className="mb-2 rounded-md border border-dashed bg-muted/40 px-2.5 py-2 text-[11px] text-muted-foreground"
+                  data-testid="choice-kind-help"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <p>
+                      <span className="font-medium text-foreground">
+                        {CHOICE_KIND_HELP[kind as "poll" | "quiz" | "question"].title}:
+                      </span>{" "}
+                      {CHOICE_KIND_HELP[kind as "poll" | "quiz" | "question"].text}
+                    </p>
+                    <button
+                      type="button"
+                      className="shrink-0 underline underline-offset-2 hover:text-foreground"
+                      onClick={() => setShowKindsHelp((value) => !value)}
+                      data-testid="button-choice-help"
+                    >
+                      {showKindsHelp ? "Hide" : "Compare"}
+                    </button>
+                  </div>
+                  {showKindsHelp && (
+                    <ul className="mt-1.5 space-y-1 border-t pt-1.5">
+                      {(["poll", "quiz", "question"] as const).map((entry) => (
+                        <li key={entry}>
+                          <span className="font-medium text-foreground">
+                            {CHOICE_KIND_HELP[entry].title}:
+                          </span>{" "}
+                          {CHOICE_KIND_HELP[entry].text}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {kind === "quiz" && (
+                    <p className="mt-1.5">Sent as a choice post — no answer is graded.</p>
+                  )}
+                  {kind === "question" && (
+                    <p className="mt-1.5">
+                      Sent as a choice post — free-text answers are not collected.
+                    </p>
+                  )}
+                </div>
               )}
 
               {isPoll ? (
@@ -863,6 +1185,138 @@ export default function Newsletters() {
           </>
         )}
       </div>
+
+      <Dialog
+        open={showCreate}
+        onOpenChange={(open) => {
+          setShowCreate(open);
+          if (!open) {
+            setCreateName("");
+            setCreateDescription("");
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Create channel</DialogTitle>
+            <DialogDescription>
+              Creates a broadcast channel on your connected WhatsApp account. People follow it
+              from WhatsApp, and every post reaches all subscribers.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="new-channel-name">Name</Label>
+              <Input
+                id="new-channel-name"
+                value={createName}
+                onChange={(event) => setCreateName(event.target.value)}
+                maxLength={MAX_CHANNEL_NAME}
+                placeholder="OmniPlus announcements"
+                data-testid="input-create-channel-name"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="new-channel-description">Description (optional)</Label>
+              <Textarea
+                id="new-channel-description"
+                value={createDescription}
+                onChange={(event) => setCreateDescription(event.target.value)}
+                rows={3}
+                maxLength={MAX_CHANNEL_DESCRIPTION}
+                placeholder="What will you broadcast?"
+                data-testid="input-create-channel-description"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setShowCreate(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() =>
+                createMutation.mutate({
+                  name: createName.trim(),
+                  description: createDescription.trim(),
+                })
+              }
+              disabled={!createName.trim() || createMutation.isPending}
+              data-testid="button-submit-create-channel"
+            >
+              {createMutation.isPending ? (
+                <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+              ) : (
+                <Plus className="mr-1 h-4 w-4" />
+              )}
+              Create channel
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={showSettings && selected !== null}
+        onOpenChange={(open) => setShowSettings(open)}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Channel settings</DialogTitle>
+            <DialogDescription>
+              Changes are applied to the channel in WhatsApp and seen by subscribers.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="channel-settings-name">Name</Label>
+              <Input
+                id="channel-settings-name"
+                value={settingsName}
+                onChange={(event) => setSettingsName(event.target.value)}
+                maxLength={MAX_CHANNEL_NAME}
+                data-testid="input-channel-settings-name"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="channel-settings-description">Description</Label>
+              <Textarea
+                id="channel-settings-description"
+                value={settingsDescription}
+                onChange={(event) => setSettingsDescription(event.target.value)}
+                rows={4}
+                maxLength={MAX_CHANNEL_DESCRIPTION}
+                placeholder="No description"
+                data-testid="input-channel-settings-description"
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setShowSettings(false)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                if (!selected) return;
+                updateChannelMutation.mutate({
+                  id: selected.id,
+                  name: settingsName.trim(),
+                  description: settingsDescription.trim(),
+                });
+              }}
+              disabled={!settingsName.trim() || updateChannelMutation.isPending}
+              data-testid="button-submit-channel-settings"
+            >
+              {updateChannelMutation.isPending ? (
+                <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+              ) : (
+                <Settings className="mr-1 h-4 w-4" />
+              )}
+              Save changes
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

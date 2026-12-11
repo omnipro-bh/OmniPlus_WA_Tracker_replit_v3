@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   isNewsletterChatId,
+  isTrackingPremiumError,
   newsletterAddress,
   normalizeNewsletterPoll,
   normalizeNewsletterPollPatch,
@@ -24,19 +25,36 @@ test("newsletterAddress canonicalizes channel ids and rejects other chats", () =
     newsletterAddress("120363000000000000@newsletter"),
     "120363000000000000@newsletter"
   );
-  // Suffix case is normalised away and non-digits in the body are stripped.
+  // Suffix case is normalised away.
   assert.equal(
-    newsletterAddress("120363000000000000@Newsletter"),
+    newsletterAddress(" 120363000000000000@Newsletter "),
     "120363000000000000@newsletter"
   );
-  assert.equal(newsletterAddress("120363-000000000000@newsletter"), "120363000000000000@newsletter");
   // A 1:1 chat, a group and a broadcast list must never look like a channel.
   assert.equal(newsletterAddress("4915112345678@s.whatsapp.net"), null);
   assert.equal(newsletterAddress("120363000000000000@g.us"), null);
   assert.equal(newsletterAddress("status@broadcast"), null);
-  // No digits at all is not a usable address.
+  // Garbage in front of the suffix is not a channel id, and digits must not be
+  // salvaged out of it (`abc123@newsletter` used to become channel 123).
   assert.equal(newsletterAddress("@newsletter"), null);
+  assert.equal(newsletterAddress("abc123@newsletter"), null);
+  assert.equal(newsletterAddress("120363-000000000000@newsletter"), null);
+  assert.equal(newsletterAddress("12@newsletter"), null);
+  assert.equal(newsletterAddress("1203630000000000000x@newsletter"), null);
   assert.equal(newsletterAddress(42), null);
+});
+
+test("isTrackingPremiumError only flags plan limitations", () => {
+  // The real trial-plan rejection.
+  assert.equal(isTrackingPremiumError("trial version limit exceeded"), true);
+  assert.equal(isTrackingPremiumError("Premium feature: upgrade your plan"), true);
+  assert.equal(isTrackingPremiumError("subscription limit reached"), true);
+  // Authorization / network failures stay retryable.
+  assert.equal(isTrackingPremiumError("Channel not authorized"), false);
+  assert.equal(isTrackingPremiumError("fetch failed"), false);
+  assert.equal(isTrackingPremiumError("rate limit exceeded"), false);
+  assert.equal(isTrackingPremiumError(""), false);
+  assert.equal(isTrackingPremiumError(null), false);
 });
 
 test("normalizeNewsletterPoll keeps option names and vote counts", () => {

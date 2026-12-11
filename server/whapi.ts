@@ -2212,6 +2212,23 @@ export type WhapiNewsletter = {
   subscribers: number;
 };
 
+/** Normalise a newsletter payload (`newsletters` list, create and edit replies). */
+function normalizeWhapiNewsletter(entry: any): WhapiNewsletter | null {
+  if (!entry || typeof entry !== "object") return null;
+  const rawId = String(entry.id ?? "").trim();
+  if (!rawId) return null;
+  const subscribers = Number(
+    entry.subscribers ?? entry.subscribers_count ?? entry.subscriber_count ?? 0
+  );
+  return {
+    // Some payloads omit the suffix; WhatsApp channel ids always carry it.
+    id: rawId.includes("@") ? rawId : `${rawId}@newsletter`,
+    name: String(entry.name ?? entry.subject ?? "").trim() || rawId,
+    description: String(entry.description ?? "").trim() || null,
+    subscribers: Number.isFinite(subscribers) ? subscribers : 0,
+  };
+}
+
 /** `GET /newsletters` — channels this WhatsApp account follows or owns. */
 export async function listWhapiNewsletters(
   channelToken: string,
@@ -2227,20 +2244,43 @@ export async function listWhapiNewsletters(
         : [];
 
   return list
-    .filter((entry) => entry && typeof entry === "object" && entry.id)
-    .map((entry) => {
-      const id = String(entry.id);
-      const subscribers = Number(
-        entry.subscribers ?? entry.subscriber_count ?? entry.subscribers_count ?? 0
-      );
-      return {
-        // Some payloads omit the suffix; WhatsApp channel ids always carry it.
-        id: id.includes("@") ? id : `${id}@newsletter`,
-        name: String(entry.name ?? entry.subject ?? "").trim() || id,
-        description: String(entry.description ?? "").trim() || null,
-        subscribers: Number.isFinite(subscribers) ? subscribers : 0,
-      };
-    });
+    .map((entry) => normalizeWhapiNewsletter(entry))
+    .filter((entry): entry is WhapiNewsletter => entry !== null);
+}
+
+/**
+ * `POST /newsletters` — create a channel owned by this WhatsApp account.
+ *
+ * The account must be authorized; the gateway answers 401 otherwise and 400 for
+ * an invalid name, both surfaced to the caller as thrown errors.
+ */
+export async function createWhapiNewsletter(
+  channelToken: string,
+  payload: { name: string; description?: string }
+): Promise<WhapiNewsletter> {
+  const data = await writeWhapiJson("/newsletters", channelToken, {
+    method: "POST",
+    body: payload,
+  });
+  const newsletter = normalizeWhapiNewsletter(data?.newsletter ?? data);
+  if (!newsletter) {
+    throw new Error("The gateway did not return a channel id");
+  }
+  return newsletter;
+}
+
+/** `PATCH /newsletters/{id}` — rename a channel or change its description. */
+export async function updateWhapiNewsletter(
+  channelToken: string,
+  newsletterId: string,
+  payload: { name?: string; description?: string }
+): Promise<WhapiNewsletter | null> {
+  const data = await writeWhapiJson(
+    `/newsletters/${encodeURIComponent(newsletterId)}`,
+    channelToken,
+    { method: "PATCH", body: payload }
+  );
+  return normalizeWhapiNewsletter(data?.newsletter ?? data);
 }
 
 /** `GET /newsletters/{id}/messages` — post history (newest first). */
