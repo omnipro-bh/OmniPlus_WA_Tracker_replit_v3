@@ -239,17 +239,29 @@ type IngestChannel = {
 
 /** Minimum gap between two gateway history reads for the same channel. */
 const HISTORY_REFRESH_INTERVAL_MS = 15_000;
+/** Do not retry a failing gateway read on every page load. */
+const HISTORY_FAILURE_COOLDOWN_MS = 60_000;
 const historyRefreshedAt = new Map<number, number>();
+const historyFailedAt = new Map<number, number>();
 
 /**
  * Rate limiter for history reads: a vote burst arrives once per configured
- * webhook, so the first callback refreshes and the rest ride along.
+ * webhook, so the first callback refreshes and the rest ride along. A read that
+ * just failed (expired subscription, gateway error) is not retried immediately.
  */
 function historyRefreshDue(newsletterId: number, force = false): boolean {
+  const failedAt = historyFailedAt.get(newsletterId) ?? 0;
+  if (Date.now() - failedAt < HISTORY_FAILURE_COOLDOWN_MS) return false;
+
   const last = historyRefreshedAt.get(newsletterId) ?? 0;
   if (!force && Date.now() - last < HISTORY_REFRESH_INTERVAL_MS) return false;
   historyRefreshedAt.set(newsletterId, Date.now());
   return true;
+}
+
+/** Remember a failed read so the next page load does not wait on it again. */
+function historyRefreshFailed(newsletterId: number) {
+  historyFailedAt.set(newsletterId, Date.now());
 }
 
 /**
@@ -479,8 +491,13 @@ export async function applyNewsletterPollUpdates(
       try {
         const loaded = await newsletterWithChannel(newsletterId);
         if (!loaded) return;
+        // An expired subscription makes the gateway answer 404 for every call.
+        if (loaded.channel.expiresAt && new Date(loaded.channel.expiresAt) <= new Date()) {
+          return;
+        }
         await syncPostsFromHistory(loaded.newsletter, loaded.channel);
       } catch (error: any) {
+        historyRefreshFailed(newsletterId);
         console.warn(
           `[Newsletters] Poll refresh failed for ${newsletterId}:`,
           error?.message || error
@@ -497,13 +514,21 @@ export async function applyNewsletterPollUpdates(
  * window keeps running and lands in the database for the next load.
  */
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
-  return Promise.race([
-    promise,
-    new Promise<null>((resolve) => {
-      const timer = setTimeout(() => resolve(null), ms);
-      (timer as any).unref?.();
-    }),
-  ]);
+  return new Promise<T | null>((resolve, reject) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    (timer as any).unref?.();
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        // Handled here so a late rejection never becomes unhandled.
+        clearTimeout(timer);
+        reject(error);
+      }
+    );
+  });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -903,17 +928,22 @@ export function registerNewsletterRoutes(app: Express) {
         // is tracked (that is when polls are shown with results), and always on
         // an explicit refresh, at most once per interval per channel.
         const forceRefresh = String(req.query.refresh ?? "") === "1";
+        const channelExpired = loaded.channel.expiresAt
+          ? new Date(loaded.channel.expiresAt) <= new Date()
+          : false;
         if (
           loaded.channel.whapiChannelToken &&
+          !channelExpired &&
           (forceRefresh || loaded.newsletter.trackingEnabled) &&
           historyRefreshDue(loaded.newsletter.id, forceRefresh)
         ) {
           try {
             await withTimeout(
               syncPostsFromHistory(loaded.newsletter, loaded.channel, limit),
-              8000
+              6000
             );
           } catch (error: any) {
+            historyRefreshFailed(loaded.newsletter.id);
             console.warn(
               `[Newsletters] History refresh failed for ${loaded.newsletter.whapiNewsletterId}:`,
               error?.message || error
