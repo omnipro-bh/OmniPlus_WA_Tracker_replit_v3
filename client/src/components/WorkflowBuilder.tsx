@@ -41,6 +41,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { NodeConfigPanel } from '@/components/WorkflowNodeConfig';
+import { NodeConfigErrorBoundary } from '@/components/NodeConfigErrorBoundary';
 import { CustomWorkflowNode } from '@/components/CustomWorkflowNode';
 import WorkflowTestPanel from '@/components/WorkflowTestPanel';
 import {
@@ -1199,18 +1200,20 @@ export default function WorkflowBuilder({
                     </div>
                     <div className="border-t pt-4">
                       <Label className="mb-3 block">Message Settings</Label>
-                      <NodeConfigPanel
-                        node={selectedNode}
-                        onUpdate={(nodeId, config) => {
-                          setNodes((nds) =>
-                            nds.map((node) =>
-                              node.id === nodeId
-                                ? { ...node, data: { ...node.data, config } }
-                                : node
-                            )
-                          );
-                        }}
-                      />
+                      <NodeConfigErrorBoundary>
+                        <NodeConfigPanel
+                          node={selectedNode}
+                          onUpdate={(nodeId, config) => {
+                            setNodes((nds) =>
+                              nds.map((node) =>
+                                node.id === nodeId
+                                  ? { ...node, data: { ...node.data, config } }
+                                  : node
+                              )
+                            );
+                          }}
+                        />
+                      </NodeConfigErrorBoundary>
                         </div>
                       </div>
                     </ScrollArea>
@@ -1304,18 +1307,20 @@ export default function WorkflowBuilder({
                   </div>
                   <div className="border-t pt-4">
                     <Label className="mb-3 block">Message Settings</Label>
-                    <NodeConfigPanel
-                      node={selectedNode}
-                      onUpdate={(nodeId, config) => {
-                        setNodes((nds) =>
-                          nds.map((node) =>
-                            node.id === nodeId
-                              ? { ...node, data: { ...node.data, config } }
-                              : node
-                          )
-                        );
-                      }}
-                    />
+                    <NodeConfigErrorBoundary>
+                      <NodeConfigPanel
+                        node={selectedNode}
+                        onUpdate={(nodeId, config) => {
+                          setNodes((nds) =>
+                            nds.map((node) =>
+                              node.id === nodeId
+                                ? { ...node, data: { ...node.data, config } }
+                                : node
+                            )
+                          );
+                        }}
+                      />
+                    </NodeConfigErrorBoundary>
                   </div>
                 </div>
               </ScrollArea>

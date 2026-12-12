@@ -72,12 +72,14 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
     enabled: nodeType === 'booking.book_appointment' || nodeType === 'booking.check_bookings',
   });
 
-  // Handover node targets: labels, assignees, departments.
-  const { data: handoverLabels = [] } = useQuery<Array<{ id: number; name: string; color: string }>>({
+  // Handover node targets: labels, assignees, departments. Each endpoint
+  // returns an object wrapper ({ labels } / { assignees } / { departments }),
+  // so the data is unwrapped defensively in the config block below.
+  const { data: handoverLabelsData } = useQuery<{ labels: Array<{ id: number; name: string; color: string }> }>({
     queryKey: ['/api/labels'],
     enabled: nodeType === 'action.handover',
   });
-  const { data: handoverAssignees = [] } = useQuery<{ assignees: Array<{ id: number; name: string; isOwner: boolean }> }>({
+  const { data: handoverAssigneesData } = useQuery<{ assignees: Array<{ id: number; name: string; isOwner: boolean }> }>({
     queryKey: ['/api/chats/assignees'],
     enabled: nodeType === 'action.handover',
   });
@@ -1904,9 +1906,13 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
 
   // Handover Node Configuration
   if (nodeType === 'action.handover') {
-    const assignees = (handoverAssignees as any)?.assignees ?? [];
-    const departments = (handoverDepartmentsData as any)?.departments ?? [];
-    const labels = handoverLabels ?? [];
+    const labels = Array.isArray(handoverLabelsData?.labels) ? handoverLabelsData.labels : [];
+    const assignees = Array.isArray(handoverAssigneesData?.assignees)
+      ? handoverAssigneesData.assignees
+      : [];
+    const departments = Array.isArray(handoverDepartmentsData?.departments)
+      ? handoverDepartmentsData.departments
+      : [];
     return (
       <div className="space-y-4">
         <p className="text-sm text-muted-foreground">
@@ -1922,9 +1928,13 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
             <SelectTrigger><SelectValue placeholder="No label" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="none">No label</SelectItem>
-              {labels.map((label) => (
-                <SelectItem key={label.id} value={String(label.id)}>{label.name}</SelectItem>
-              ))}
+              {labels.length === 0 ? (
+                <div className="px-2 py-1.5 text-xs text-muted-foreground">No labels available</div>
+              ) : (
+                labels.map((label) => (
+                  <SelectItem key={label.id} value={String(label.id)}>{label.name}</SelectItem>
+                ))
+              )}
             </SelectContent>
           </Select>
         </div>
@@ -1937,11 +1947,15 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
             <SelectTrigger><SelectValue placeholder="No agent" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="none">No agent</SelectItem>
-              {assignees.map((assignee: any) => (
-                <SelectItem key={assignee.id} value={String(assignee.id)}>
-                  {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
-                </SelectItem>
-              ))}
+              {assignees.length === 0 ? (
+                <div className="px-2 py-1.5 text-xs text-muted-foreground">No agents available</div>
+              ) : (
+                assignees.map((assignee) => (
+                  <SelectItem key={assignee.id} value={String(assignee.id)}>
+                    {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
+                  </SelectItem>
+                ))
+              )}
             </SelectContent>
           </Select>
         </div>
@@ -1954,9 +1968,13 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
             <SelectTrigger><SelectValue placeholder="No department" /></SelectTrigger>
             <SelectContent>
               <SelectItem value="none">No department</SelectItem>
-              {departments.map((department: any) => (
-                <SelectItem key={department.id} value={String(department.id)}>{department.name}</SelectItem>
-              ))}
+              {departments.length === 0 ? (
+                <div className="px-2 py-1.5 text-xs text-muted-foreground">No departments available</div>
+              ) : (
+                departments.map((department) => (
+                  <SelectItem key={department.id} value={String(department.id)}>{department.name}</SelectItem>
+                ))
+              )}
             </SelectContent>
           </Select>
         </div>
