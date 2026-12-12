@@ -338,11 +338,42 @@ export default function Newsletters() {
 
   const posts = postsQuery.data?.posts ?? [];
 
-  // Metadata belongs to one channel; drop it when the selection changes.
+  // Metadata belongs to one channel; drop it when the selection changes and
+  // warm the cache so the header can show the live follower count.
   useEffect(() => {
     setMeta(null);
     setShowQr(false);
     setCopied(false);
+    if (selectedId == null) return;
+
+    const cached = metaCache.current.get(selectedId);
+    if (cached) {
+      setMeta(cached);
+      return;
+    }
+
+    let cancelled = false;
+    setMetaLoading(true);
+    fetch(`/api/newsletters/${selectedId}/meta`, { credentials: "include" })
+      .then((res) => readJson(res) as Promise<ChannelMeta>)
+      .then((data) => {
+        if (cancelled) return;
+        metaCache.current.set(selectedId, data);
+        setMeta(data);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        const fallback = { ...EMPTY_CHANNEL_META };
+        metaCache.current.set(selectedId, fallback);
+        setMeta(fallback);
+      })
+      .finally(() => {
+        if (!cancelled) setMetaLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [selectedId]);
 
   /**
@@ -837,9 +868,17 @@ export default function Newsletters() {
                   </h2>
                   <p
                     className="text-xs text-muted-foreground"
-                    title="WhatsApp does not expose channel follower counts to the API"
+                    title="WhatsApp only reveals follower names for contacts and admins"
+                    data-testid="channel-header-followers"
                   >
-                    Followers unavailable · {selected.channelLabel ?? "channel"}
+                    {meta?.subscriberCount != null
+                      ? `${meta.subscriberCount.toLocaleString()} follower${
+                          meta.subscriberCount === 1 ? "" : "s"
+                        }`
+                      : metaLoading
+                        ? "Loading followers…"
+                        : "Follower list unavailable"}{" "}
+                    · {selected.channelLabel ?? "channel"}
                   </p>
                   {selected.description && (
                     <p className="mt-1 max-w-2xl text-xs text-muted-foreground">
