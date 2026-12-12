@@ -13112,16 +13112,22 @@ export function registerRoutes(app: Express) {
 
                 runHandover: async (node, nodeId, ctx) => {
                   const config = node?.data?.config || {};
-                  const userChannels = await storage.getChannelsForUser(activeWorkflow.userId);
-                  const channel = userChannels.find(
-                    (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED"
-                  );
-                  if (!channel) {
+                  const channelId = Number(config.channelId);
+                  if (!Number.isInteger(channelId) || channelId <= 0) {
                     return {
                       ok: false,
                       nextHandle: 'error',
                       context: ctx,
-                      detail: { reason: 'no_active_channel' },
+                      detail: { reason: 'no_channel_selected' },
+                    };
+                  }
+                  const channel = await storage.getChannel(channelId);
+                  if (!channel || channel.userId !== activeWorkflow.userId) {
+                    return {
+                      ok: false,
+                      nextHandle: 'error',
+                      context: ctx,
+                      detail: { reason: 'invalid_channel' },
                     };
                   }
 
@@ -14524,12 +14530,13 @@ export function registerRoutes(app: Express) {
 
       runHandover: async (node, nodeId, ctx) => {
         const config = node?.data?.config || {};
-        const userChannels = await storage.getChannelsForUser(activeWorkflow.userId);
-        const channel = userChannels.find(
-          (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED"
-        );
-        if (!channel) {
-          return { ok: false, nextHandle: 'error', context: ctx, detail: { reason: 'no_active_channel' } };
+        const channelId = Number(config.channelId);
+        if (!Number.isInteger(channelId) || channelId <= 0) {
+          return { ok: false, nextHandle: 'error', context: ctx, detail: { reason: 'no_channel_selected' } };
+        }
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== activeWorkflow.userId) {
+          return { ok: false, nextHandle: 'error', context: ctx, detail: { reason: 'invalid_channel' } };
         }
         try {
           const result = await applyHandover(activeWorkflow.userId, channel.id, phone, {

@@ -167,6 +167,14 @@ export function validateWorkflowNodeConfigs(
       continue;
     }
 
+    if (type === 'action.handover') {
+      const channelId = Number(config.channelId);
+      if (!Number.isInteger(channelId) || channelId <= 0) {
+        addError(nodeId, `"${label}" (Handover): choose a channel.`);
+      }
+      continue;
+    }
+
     if (type === 'action.ai_agent') {
       const provider = typeof config.provider === 'string' && config.provider ? config.provider : 'deepseek';
 

@@ -87,6 +87,10 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
     queryKey: ['/api/departments'],
     enabled: nodeType === 'action.handover',
   });
+  const { data: handoverChannelsData } = useQuery<any[]>({
+    queryKey: ['/api/channels'],
+    enabled: nodeType === 'action.handover',
+  });
 
   // Filter for ACTIVE and AUTHORIZED channels only
   const activeChannels = channels.filter(
@@ -1913,12 +1917,42 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
     const departments = Array.isArray(handoverDepartmentsData?.departments)
       ? handoverDepartmentsData.departments
       : [];
+    const channels = (Array.isArray(handoverChannelsData) ? handoverChannelsData : []).filter(
+      (ch: any) => ch.status === 'ACTIVE' && ch.authStatus === 'AUTHORIZED'
+    );
     return (
       <div className="space-y-4">
         <p className="text-sm text-muted-foreground">
           Hand the conversation to a human agent. The selected actions are applied
           to the chat when this node is reached, and the chatbot flag is cleared.
         </p>
+        <div>
+          <Label htmlFor="handover-channel">Channel *</Label>
+          <Select
+            value={config.channelId ? String(config.channelId) : 'none'}
+            onValueChange={(value) => updateConfig('channelId', value === 'none' ? null : Number(value))}
+          >
+            <SelectTrigger id="handover-channel" data-testid="handover-channel-select">
+              <SelectValue placeholder="Select a channel" />
+            </SelectTrigger>
+            <SelectContent>
+              {channels.length === 0 ? (
+                <div className="px-2 py-1.5 text-xs text-muted-foreground">No active channels</div>
+              ) : (
+                channels.map((ch: any) => (
+                  <SelectItem key={ch.id} value={String(ch.id)}>
+                    {ch.label || ch.phone || `Channel ${ch.id}`}
+                  </SelectItem>
+                ))
+              )}
+            </SelectContent>
+          </Select>
+          {!config.channelId && (
+            <p className="mt-1 text-xs text-destructive" data-testid="handover-channel-error">
+              A channel is required.
+            </p>
+          )}
+        </div>
         <div>
           <Label>Add label</Label>
           <Select
