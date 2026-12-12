@@ -3,8 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format } from "date-fns";
 import {
   BarChart3,
+  Check,
   ChevronLeft,
   CircleHelp,
+  Copy,
   Image as ImageIcon,
   Info,
   Link2,
@@ -14,9 +16,11 @@ import {
   MessageCircleQuestion,
   Mic,
   Plus,
+  QrCode,
   RefreshCw,
   Send,
   Settings,
+  Share2,
   Sticker,
   Trash2,
   Type,
@@ -36,9 +40,17 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import ContactAvatar from "@/components/contact-avatar";
+import { QrCodeSvg } from "@/components/qr-code";
 import { useToast } from "@/hooks/use-toast";
 import { cn } from "@/lib/utils";
 
@@ -79,6 +91,25 @@ type ChannelPost = {
   isPaidPartnership: boolean;
   fromMe: boolean;
   createdAt: string | null;
+};
+
+/** `GET /api/newsletters/:id/meta` — share link, follower count, reactions. */
+type ChannelMeta = {
+  available: boolean;
+  inviteCode: string | null;
+  inviteLink: string | null;
+  subscriberCount: number | null;
+  role: string | null;
+  reactions: string | null;
+};
+
+const EMPTY_CHANNEL_META: ChannelMeta = {
+  available: false,
+  inviteCode: null,
+  inviteLink: null,
+  subscriberCount: null,
+  role: null,
+  reactions: null,
 };
 
 type ComposerKind =
@@ -268,6 +299,13 @@ export default function Newsletters() {
   const [showChannelInfo, setShowChannelInfo] = useState(false);
   const [showKindsHelp, setShowKindsHelp] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [settingsReactions, setSettingsReactions] = useState("all");
+  const [showShare, setShowShare] = useState(false);
+  const [meta, setMeta] = useState<ChannelMeta | null>(null);
+  const [metaLoading, setMetaLoading] = useState(false);
+  const [showQr, setShowQr] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const metaCache = useRef(new Map<number, ChannelMeta>());
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const listQuery = useQuery<{ newsletters: Newsletter[] }>({
@@ -299,6 +337,88 @@ export default function Newsletters() {
   });
 
   const posts = postsQuery.data?.posts ?? [];
+
+  // Metadata belongs to one channel; drop it when the selection changes.
+  useEffect(() => {
+    setMeta(null);
+    setShowQr(false);
+    setCopied(false);
+  }, [selectedId]);
+
+  /**
+   * Channel metadata is stable, so it is fetched once per channel and cached.
+   * A failed read must not block the UI: the panels fall back to placeholders.
+   */
+  const loadMeta = async (id: number): Promise<ChannelMeta> => {
+    const cached = metaCache.current.get(id);
+    if (cached) {
+      setMeta(cached);
+      return cached;
+    }
+    setMetaLoading(true);
+    try {
+      const data = (await readJson(
+        await fetch(`/api/newsletters/${id}/meta`, { credentials: "include" })
+      )) as ChannelMeta;
+      metaCache.current.set(id, data);
+      setMeta(data);
+      return data;
+    } catch {
+      const fallback = { ...EMPTY_CHANNEL_META };
+      metaCache.current.set(id, fallback);
+      setMeta(fallback);
+      return fallback;
+    } finally {
+      setMetaLoading(false);
+    }
+  };
+
+  const openChannelSettings = async (id: number) => {
+    setSettingsReactions("all");
+    setShowSettings(true);
+    const data = await loadMeta(id);
+    if (data.reactions) setSettingsReactions(data.reactions);
+  };
+
+  const copyShareLink = async (link: string) => {
+    try {
+      await navigator.clipboard.writeText(link);
+    } catch {
+      // Older/insecure contexts: fall back to a hidden textarea.
+      const area = document.createElement("textarea");
+      area.value = link;
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      try {
+        document.execCommand("copy");
+      } finally {
+        document.body.removeChild(area);
+      }
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 2000);
+  };
+
+  const sendLinkViaWhatsApp = async (link: string) => {
+    const name = selected?.name ?? "this channel";
+    const message = `Follow ${name} on WhatsApp: ${link}`;
+    if (typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title: name, text: message, url: link });
+        return;
+      } catch (error: any) {
+        // A dismissed share sheet must not open a second dialog.
+        if (error?.name === "AbortError") return;
+      }
+    }
+    window.open(
+      `https://wa.me/?text=${encodeURIComponent(message)}`,
+      "_blank",
+      "noopener,noreferrer"
+    );
+  };
 
   const syncMutation = useMutation({
     mutationFn: async () =>
@@ -444,21 +564,26 @@ export default function Newsletters() {
       id,
       name,
       description,
+      reactions,
     }: {
       id: number;
       name: string;
       description: string;
+      reactions: string;
     }) =>
       readJson(
         await fetch(`/api/newsletters/${id}`, {
           method: "PATCH",
           credentials: "include",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, description }),
+          body: JSON.stringify({ name, description, reactions }),
         })
       ),
-    onSuccess: () => {
+    onSuccess: (data: any, variables) => {
       setShowSettings(false);
+      // The saved reactions setting is now authoritative for this channel.
+      metaCache.current.delete(variables.id);
+      if (data?.reactions) setSettingsReactions(data.reactions);
       queryClient.invalidateQueries({ queryKey: ["/api/newsletters"] });
       queryClient.invalidateQueries({ queryKey: ["/api/newsletters/messages", selectedId] });
       toast({ title: "Channel updated" });
@@ -746,11 +871,28 @@ export default function Newsletters() {
                   size="sm"
                   variant="ghost"
                   className="h-8 gap-1 px-2 text-xs"
+                  title="Share channel link"
+                  onClick={() => {
+                    setShowQr(false);
+                    setCopied(false);
+                    setShowShare(true);
+                    void loadMeta(selected.id);
+                  }}
+                  data-testid="button-share-channel"
+                >
+                  <Share2 className="h-3.5 w-3.5" />
+                  Share
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="h-8 gap-1 px-2 text-xs"
                   title="Channel settings"
                   onClick={() => {
                     setSettingsName(selected.name);
                     setSettingsDescription(selected.description ?? "");
-                    setShowSettings(true);
+                    void openChannelSettings(selected.id);
                   }}
                   data-testid="button-channel-settings"
                 >
@@ -763,7 +905,11 @@ export default function Newsletters() {
                   variant={showChannelInfo ? "secondary" : "ghost"}
                   className="h-8 w-8"
                   title="Channel info"
-                  onClick={() => setShowChannelInfo((value) => !value)}
+                  onClick={() => {
+                    const next = !showChannelInfo;
+                    setShowChannelInfo(next);
+                    if (next) void loadMeta(selected.id);
+                  }}
                   data-testid="button-channel-info"
                 >
                   <Info className="h-4 w-4" />
@@ -801,14 +947,27 @@ export default function Newsletters() {
                 className="grid gap-1.5 border-b bg-muted/40 px-4 py-3 text-xs sm:grid-cols-2"
                 data-testid="channel-info"
               >
-                <div>
-                  <span className="text-muted-foreground">Followers: </span>
-                  <span
-                    className="font-medium"
-                    title="WhatsApp does not expose channel follower counts to the API"
+                <div className="space-y-1 sm:col-span-2">
+                  <div>
+                    <span className="text-muted-foreground">Followers: </span>
+                    <span
+                      className="font-medium tabular-nums"
+                      data-testid="channel-followers-count"
+                    >
+                      {meta?.subscriberCount != null
+                        ? meta.subscriberCount.toLocaleString()
+                        : "N/A"}
+                    </span>
+                    {metaLoading && (
+                      <Loader2 className="ml-1 inline h-3 w-3 animate-spin align-middle" />
+                    )}
+                  </div>
+                  <p
+                    className="text-[11px] text-muted-foreground"
+                    data-testid="channel-followers-note"
                   >
-                    N/A
-                  </span>
+                    You can only view followers who are contacts or admins.
+                  </p>
                 </div>
                 <div>
                   <span className="text-muted-foreground">Created: </span>
@@ -1296,6 +1455,30 @@ export default function Newsletters() {
                 data-testid="input-channel-settings-description"
               />
             </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="channel-settings-reactions">
+                Which reactions can followers send
+              </Label>
+              <Select value={settingsReactions} onValueChange={setSettingsReactions}>
+                <SelectTrigger
+                  id="channel-settings-reactions"
+                  data-testid="select-channel-reactions"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">Any emoji</SelectItem>
+                  <SelectItem value="basic">Default only</SelectItem>
+                  <SelectItem value="none">None</SelectItem>
+                  {settingsReactions === "blocklist" && (
+                    <SelectItem value="blocklist">Custom (blocklist)</SelectItem>
+                  )}
+                </SelectContent>
+              </Select>
+              <p className="text-[11px] text-muted-foreground">
+                Controls which emoji followers can react with on channel posts.
+              </p>
+            </div>
           </div>
           <DialogFooter>
             <Button type="button" variant="outline" onClick={() => setShowSettings(false)}>
@@ -1309,6 +1492,7 @@ export default function Newsletters() {
                   id: selected.id,
                   name: settingsName.trim(),
                   description: settingsDescription.trim(),
+                  reactions: settingsReactions,
                 });
               }}
               disabled={!settingsName.trim() || updateChannelMutation.isPending}
@@ -1320,6 +1504,94 @@ export default function Newsletters() {
                 <Settings className="mr-1 h-4 w-4" />
               )}
               Save changes
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={showShare && selected !== null}
+        onOpenChange={(open) => {
+          setShowShare(open);
+          if (!open) {
+            setShowQr(false);
+            setCopied(false);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Share channel link</DialogTitle>
+            <DialogDescription>
+              Anyone with this link can open and follow {selected?.name ?? "the channel"}.
+            </DialogDescription>
+          </DialogHeader>
+          {metaLoading ? (
+            <div className="flex items-center justify-center py-6 text-sm text-muted-foreground">
+              <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading link…
+            </div>
+          ) : meta?.inviteLink ? (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <Input
+                  readOnly
+                  value={meta.inviteLink}
+                  onFocus={(event) => event.currentTarget.select()}
+                  className="font-mono text-xs"
+                  data-testid="input-channel-share-link"
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  className="shrink-0"
+                  title="Copy link"
+                  onClick={() => void copyShareLink(meta.inviteLink!)}
+                  data-testid="button-copy-channel-link"
+                >
+                  {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                </Button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setShowQr((value) => !value)}
+                  data-testid="button-toggle-qr"
+                >
+                  <QrCode className="mr-1 h-4 w-4" />
+                  {showQr ? "Hide QR code" : "QR code"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void sendLinkViaWhatsApp(meta.inviteLink!)}
+                  data-testid="button-send-channel-link"
+                >
+                  <Send className="mr-1 h-4 w-4" />
+                  Send link via WhatsApp
+                </Button>
+              </div>
+              {showQr && (
+                <div className="flex justify-center rounded-md border bg-white p-3">
+                  <QrCodeSvg value={meta.inviteLink} size={208} />
+                </div>
+              )}
+            </div>
+          ) : (
+            <p
+              className="py-4 text-sm text-muted-foreground"
+              data-testid="channel-share-unavailable"
+            >
+              The channel link is not available right now. Try again when the connected
+              account is online.
+            </p>
+          )}
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => setShowShare(false)}>
+              Close
             </Button>
           </DialogFooter>
         </DialogContent>

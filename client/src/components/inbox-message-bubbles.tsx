@@ -581,13 +581,13 @@ export function EventCard({
               )}
               {unknown.length > 0 && (
                 <p className="text-[11px] opacity-80">
-                  {unknown.length} responded
+                  {unknown.length} maybe
                 </p>
               )}
             </>
           ) : (
             <p className="text-[11px]">
-              {rsvpCount} person{rsvpCount === 1 ? "" : "s"} responded
+              {rsvpCount} maybe
             </p>
           )}
         </div>

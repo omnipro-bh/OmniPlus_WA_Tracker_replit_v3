@@ -21,6 +21,7 @@ import {
 import {
   createWhapiNewsletter,
   deleteWhapiMessage,
+  getWhapiNewsletter,
   getWhapiNewsletterMessages,
   listWhapiNewsletters,
   markWhapiPostPaidPartnership,
@@ -30,6 +31,7 @@ import {
   sendTextMessage,
   trackWhapiNewsletter,
   updateWhapiNewsletter,
+  type WhapiNewsletter,
 } from "./whapi";
 
 /**
@@ -532,6 +534,50 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | null> {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Channel metadata (share link, follower count, reactions)                    */
+/* -------------------------------------------------------------------------- */
+
+/** Channels are asked for their metadata at most this often. */
+const NEWSLETTER_META_TTL_MS = 5 * 60_000;
+const newsletterMetaCache = new Map<number, { at: number; data: ChannelMeta }>();
+
+export type ChannelMeta = {
+  available: boolean;
+  inviteCode: string | null;
+  inviteLink: string | null;
+  subscriberCount: number | null;
+  role: string | null;
+  reactions: string | null;
+};
+
+const EMPTY_CHANNEL_META: ChannelMeta = {
+  available: false,
+  inviteCode: null,
+  inviteLink: null,
+  subscriberCount: null,
+  role: null,
+  reactions: null,
+};
+
+/** `0029Va…` -> `https://whatsapp.com/channel/0029Va…`. */
+function channelShareLink(inviteCode: string | null): string | null {
+  if (!inviteCode) return null;
+  return `https://whatsapp.com/channel/${inviteCode}`;
+}
+
+function channelMetaFrom(remote: WhapiNewsletter | null): ChannelMeta {
+  if (!remote) return { ...EMPTY_CHANNEL_META };
+  return {
+    available: true,
+    inviteCode: remote.inviteCode,
+    inviteLink: channelShareLink(remote.inviteCode),
+    subscriberCount: Number.isFinite(remote.subscribers) ? remote.subscribers : null,
+    role: remote.role,
+    reactions: remote.reactions,
+  };
+}
+
+/* -------------------------------------------------------------------------- */
 /* HTTP routes                                                                */
 /* -------------------------------------------------------------------------- */
 
@@ -849,7 +895,8 @@ export function registerNewsletterRoutes(app: Express) {
 
       const hasName = req.body?.name !== undefined;
       const hasDescription = req.body?.description !== undefined;
-      if (!hasName && !hasDescription) {
+      const hasReactions = req.body?.reactions !== undefined;
+      if (!hasName && !hasDescription && !hasReactions) {
         return res.status(400).json({ error: "Nothing to update" });
       }
       const name = hasName ? String(req.body?.name ?? "").trim() : undefined;
@@ -866,6 +913,18 @@ export function registerNewsletterRoutes(app: Express) {
         });
       }
 
+      // Which reactions followers may send. The gateway names the middle option
+      // `basic` ("Default only"); `blocklist` only survives a round trip.
+      const REACTION_SETTINGS = ["all", "basic", "blocklist", "none"] as const;
+      let reactions: (typeof REACTION_SETTINGS)[number] | undefined;
+      if (hasReactions) {
+        const value = String(req.body?.reactions ?? "").trim().toLowerCase();
+        if (!REACTION_SETTINGS.includes(value as (typeof REACTION_SETTINGS)[number])) {
+          return res.status(400).json({ error: "Invalid reactions setting" });
+        }
+        reactions = value as (typeof REACTION_SETTINGS)[number];
+      }
+
       const loaded = await loadNewsletter(userId, id);
       if (!loaded) return res.status(404).json({ error: "Channel not found" });
       if (!loaded.channel.whapiChannelToken) {
@@ -878,6 +937,7 @@ export function registerNewsletterRoutes(app: Express) {
         {
           ...(name !== undefined ? { name } : {}),
           ...(description !== undefined ? { description } : {}),
+          ...(reactions !== undefined ? { reactions } : {}),
         }
       );
 
@@ -893,12 +953,26 @@ export function registerNewsletterRoutes(app: Express) {
         .where(eq(newsletters.id, loaded.newsletter.id))
         .returning();
 
+      // The edit reply is the only place the gateway reports the reactions
+      // setting, so feed it back into the metadata cache (and keep the invite
+      // code we may have learned earlier).
+      const cachedMeta = newsletterMetaCache.get(loaded.newsletter.id)?.data;
+      const nextMeta: ChannelMeta = {
+        ...(remote ? channelMetaFrom(remote) : cachedMeta ?? EMPTY_CHANNEL_META),
+        reactions: remote?.reactions ?? reactions ?? cachedMeta?.reactions ?? null,
+        inviteCode: remote?.inviteCode ?? cachedMeta?.inviteCode ?? null,
+      };
+      nextMeta.inviteLink = channelShareLink(nextMeta.inviteCode);
+      nextMeta.available = nextMeta.available || Boolean(nextMeta.inviteCode);
+      newsletterMetaCache.set(loaded.newsletter.id, { at: Date.now(), data: nextMeta });
+
       res.json({
         newsletter: serializeNewsletter(
           row,
           loaded.channel.label,
           loaded.channel.newsletterTrackingAvailable
         ),
+        reactions: nextMeta.reactions,
       });
     } catch (error: any) {
       const message = error?.message || "Failed to update the channel";
@@ -906,6 +980,64 @@ export function registerNewsletterRoutes(app: Express) {
       res.status(502).json({ error: neutralSyncError(message) });
     }
   });
+
+  /**
+   * Channel metadata for the Share panel and Channel info: public link, follower
+   * count and the reactions setting. Cached briefly because it is stable and the
+   * gateway is external.
+   */
+  app.get(
+    "/api/newsletters/:id/meta",
+    requireAuth,
+    requireNewsletterAccess,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const id = parseInt(req.params.id, 10);
+        if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid channel id" });
+
+        const loaded = await loadNewsletter(userId, id);
+        if (!loaded) return res.status(404).json({ error: "Channel not found" });
+
+        const cached = newsletterMetaCache.get(id);
+        if (cached && Date.now() - cached.at < NEWSLETTER_META_TTL_MS) {
+          return res.json(cached.data);
+        }
+
+        const expired = loaded.channel.expiresAt
+          ? new Date(loaded.channel.expiresAt) <= new Date()
+          : false;
+        if (!loaded.channel.whapiChannelToken || expired) {
+          return res.json({ ...EMPTY_CHANNEL_META });
+        }
+
+        let remote: WhapiNewsletter | null = null;
+        try {
+          remote = await withTimeout(
+            getWhapiNewsletter(
+              loaded.channel.whapiChannelToken,
+              loaded.newsletter.whapiNewsletterId
+            ),
+            6000
+          );
+        } catch (error: any) {
+          console.warn(
+            `[Newsletters] Metadata read failed for ${loaded.newsletter.whapiNewsletterId}:`,
+            error?.message || error
+          );
+        }
+
+        const meta = channelMetaFrom(remote);
+        if (meta.available) {
+          newsletterMetaCache.set(id, { at: Date.now(), data: meta });
+        }
+        res.json(meta);
+      } catch (error: any) {
+        console.error("[Newsletters] Metadata route failed:", error?.message || error);
+        res.status(502).json({ error: neutralSyncError(error?.message) });
+      }
+    }
+  );
 
   app.get(
     "/api/newsletters/:id/messages",

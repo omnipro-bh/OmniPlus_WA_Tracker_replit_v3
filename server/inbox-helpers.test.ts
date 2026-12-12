@@ -992,6 +992,27 @@ test("extractInboxEventUpdate reads the full RSVP list from a messages.patch upd
     [{ participant: "1234567890", name: null, response: "NOT_GOING", timestamp: 5 }]
   );
 
+  // Any value that is neither GOING nor NOT_GOING (e.g. MAYBE) is preserved as
+  // UNKNOWN rather than dropped; the Event card renders that group as "Maybe".
+  const maybe = extractInboxEventUpdate({
+    id: "m2",
+    after_update: {
+      type: "event",
+      chat_id: "1234567890@s.whatsapp.net",
+      event: {
+        name: "Maybe event",
+        responses: [
+          { participant: "1234567890@s.whatsapp.net", response: "MAYBE", timestamp: 7 },
+          { participant: "0987654321@s.whatsapp.net", response: "SOMETHING_ELSE", timestamp: 8 },
+        ],
+      },
+    },
+  });
+  assert.deepEqual(
+    maybe?.responses.map((entry) => entry.response),
+    ["UNKNOWN", "UNKNOWN"]
+  );
+
   // Not an event update.
   assert.equal(extractInboxEventUpdate({ id: "x", after_update: { type: "poll" } }), null);
 });

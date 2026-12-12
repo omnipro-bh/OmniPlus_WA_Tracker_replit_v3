@@ -2210,6 +2210,15 @@ export type WhapiNewsletter = {
   name: string;
   description: string | null;
   subscribers: number;
+  /**
+   * Code behind the public share link (`https://whatsapp.com/channel/<code>`).
+   * Only the owner/admin view of a channel reports it.
+   */
+  inviteCode: string | null;
+  /** `owner` / `admin` / `subscriber` / `guest`, when the gateway reports it. */
+  role: string | null;
+  /** `all` | `basic` | `blocklist` | `none`; the edit reply is the source. */
+  reactions: string | null;
 };
 
 /** Normalise a newsletter payload (`newsletters` list, create and edit replies). */
@@ -2220,12 +2229,18 @@ function normalizeWhapiNewsletter(entry: any): WhapiNewsletter | null {
   const subscribers = Number(
     entry.subscribers ?? entry.subscribers_count ?? entry.subscriber_count ?? 0
   );
+  const inviteCode = String(entry.invite_code ?? entry.inviteCode ?? "").trim();
+  const role = String(entry.role ?? "").trim();
+  const reactions = String(entry.reactions ?? "").trim().toLowerCase();
   return {
     // Some payloads omit the suffix; WhatsApp channel ids always carry it.
     id: rawId.includes("@") ? rawId : `${rawId}@newsletter`,
     name: String(entry.name ?? entry.subject ?? "").trim() || rawId,
     description: String(entry.description ?? "").trim() || null,
     subscribers: Number.isFinite(subscribers) ? subscribers : 0,
+    inviteCode: inviteCode || null,
+    role: role || null,
+    reactions: reactions || null,
   };
 }
 
@@ -2249,6 +2264,23 @@ export async function listWhapiNewsletters(
 }
 
 /**
+ * `GET /newsletters/{id}` — metadata of one channel.
+ *
+ * Unlike the list endpoint, this one reports the channel's `invite_code` (the
+ * public share link) and role, which the Share panel needs.
+ */
+export async function getWhapiNewsletter(
+  channelToken: string,
+  newsletterId: string
+): Promise<WhapiNewsletter | null> {
+  const data = await readWhapiJson(
+    `/newsletters/${encodeURIComponent(newsletterId)}`,
+    channelToken
+  );
+  return normalizeWhapiNewsletter(data?.newsletter ?? data);
+}
+
+/**
  * `POST /newsletters` — create a channel owned by this WhatsApp account.
  *
  * The account must be authorized; the gateway answers 401 otherwise and 400 for
@@ -2269,11 +2301,16 @@ export async function createWhapiNewsletter(
   return newsletter;
 }
 
-/** `PATCH /newsletters/{id}` — rename a channel or change its description. */
+/** `PATCH /newsletters/{id}` — rename a channel or change its description/reactions. */
 export async function updateWhapiNewsletter(
   channelToken: string,
   newsletterId: string,
-  payload: { name?: string; description?: string }
+  payload: {
+    name?: string;
+    description?: string;
+    /** `all` = any emoji, `basic` = default set, `blocklist` = custom, `none` = disabled. */
+    reactions?: "all" | "basic" | "blocklist" | "none";
+  }
 ): Promise<WhapiNewsletter | null> {
   const data = await writeWhapiJson(
     `/newsletters/${encodeURIComponent(newsletterId)}`,

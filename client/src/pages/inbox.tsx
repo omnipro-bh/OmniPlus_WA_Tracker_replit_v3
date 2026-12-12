@@ -4376,7 +4376,7 @@ export default function Inbox() {
                     {responded.length > 0 && (
                       <div>
                         <p className="mb-1 text-xs font-semibold">
-                          {responded.length} responded
+                          {responded.length} maybe
                         </p>
                         <ul className="space-y-1">{responded.map((r, i) => row(r, i, "responded"))}</ul>
                       </div>
