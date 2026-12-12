@@ -807,7 +807,7 @@ async function loadChatCounts(
       ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
     ),
     contacts AS (
-      SELECT ct.channel_id, ct.contact_phone, ct.status, ct.assigned_to, ct.is_group
+      SELECT ct.channel_id, ct.contact_phone, ct.status, ct.assigned_to, ct.is_group, ct.is_bot_active
       FROM chat_contacts ct
       WHERE ct.user_id = ${userId} ${contactFilter}
     )
