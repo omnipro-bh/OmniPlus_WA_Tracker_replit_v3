@@ -1,7 +1,7 @@
 import type { Express, Response } from "express";
 import { and, eq, sql } from "drizzle-orm";
 import { db } from "./db";
-import { departments, users } from "@shared/schema";
+import { channels, departments, users } from "@shared/schema";
 import { storage } from "./storage";
 import {
   effectiveUserId,
@@ -25,12 +25,14 @@ const MAX_NAME_LENGTH = 50;
 function publicDepartment(row: {
   id: number;
   name: string;
+  channelId?: number | null;
   createdAt: Date;
   updatedAt: Date;
 }) {
   return {
     id: row.id,
     name: row.name,
+    channelId: row.channelId ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -49,6 +51,20 @@ async function resolveDepartmentLimit(ownerId: number): Promise<{
     inboxAccess: !!plan.inboxAccess,
     departmentLimit: Math.max(0, plan.departmentLimit ?? 0),
   };
+}
+
+/** Normalise + validate a department's channel scope (null = all channels). */
+async function normalizeDepartmentChannelId(ownerId: number, raw: unknown): Promise<number | null> {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const id = Number(raw);
+  if (!Number.isInteger(id) || id <= 0) throw new Error("Invalid channel");
+  const [channel] = await db
+    .select({ id: channels.id })
+    .from(channels)
+    .where(and(eq(channels.id, id), eq(channels.userId, ownerId)))
+    .limit(1);
+  if (!channel) throw new Error("Channel not found");
+  return id;
 }
 
 export function registerDepartmentRoutes(app: Express) {
@@ -131,9 +147,16 @@ export function registerDepartmentRoutes(app: Express) {
           return res.status(400).json({ error: "A department with this name already exists" });
         }
 
+        let channelId: number | null;
+        try {
+          channelId = await normalizeDepartmentChannelId(ownerId, req.body?.channelId);
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
+
         const [created] = await db
           .insert(departments)
-          .values({ userId: ownerId, name })
+          .values({ userId: ownerId, name, channelId })
           .returning();
         res.json({ success: true, department: publicDepartment(created) });
       } catch (error: any) {
@@ -143,7 +166,7 @@ export function registerDepartmentRoutes(app: Express) {
     }
   );
 
-  // Rename a department.
+  // Rename a department and/or change its channel scope.
   app.patch(
     "/api/departments/:id",
     requireAuth,
@@ -155,14 +178,12 @@ export function registerDepartmentRoutes(app: Express) {
         if (!Number.isFinite(id) || id <= 0) {
           return res.status(400).json({ error: "Invalid department id" });
         }
-        const name = String(req.body?.name ?? "").trim();
-        if (!name) {
-          return res.status(400).json({ error: "Department name is required" });
-        }
-        if (name.length > MAX_NAME_LENGTH) {
-          return res
-            .status(400)
-            .json({ error: `Department name is too long (max ${MAX_NAME_LENGTH} characters)` });
+
+        const body = req.body ?? {};
+        const hasName = Object.prototype.hasOwnProperty.call(body, "name");
+        const hasChannel = Object.prototype.hasOwnProperty.call(body, "channelId");
+        if (!hasName && !hasChannel) {
+          return res.status(400).json({ error: "Nothing to update" });
         }
 
         const [existing] = await db
@@ -174,30 +195,54 @@ export function registerDepartmentRoutes(app: Express) {
           return res.status(404).json({ error: "Department not found" });
         }
 
-        const [dupe] = await db
-          .select({ id: departments.id })
-          .from(departments)
-          .where(
-            and(
-              eq(departments.userId, ownerId),
-              eq(sql`lower(${departments.name})`, name.toLowerCase()),
-              sql`${departments.id} <> ${id}`
+        const patch: Record<string, unknown> = { updatedAt: new Date() };
+
+        if (hasName) {
+          const name = String(body.name ?? "").trim();
+          if (!name) {
+            return res.status(400).json({ error: "Department name is required" });
+          }
+          if (name.length > MAX_NAME_LENGTH) {
+            return res.status(400).json({
+              error: `Department name is too long (max ${MAX_NAME_LENGTH} characters)`,
+            });
+          }
+          const [dupe] = await db
+            .select({ id: departments.id })
+            .from(departments)
+            .where(
+              and(
+                eq(departments.userId, ownerId),
+                eq(sql`lower(${departments.name})`, name.toLowerCase()),
+                sql`${departments.id} <> ${id}`
+              )
             )
-          )
-          .limit(1);
-        if (dupe) {
-          return res.status(400).json({ error: "A department with this name already exists" });
+            .limit(1);
+          if (dupe) {
+            return res.status(400).json({ error: "A department with this name already exists" });
+          }
+          patch.name = name;
+        }
+
+        if (hasChannel) {
+          let channelId: number | null;
+          try {
+            channelId = await normalizeDepartmentChannelId(ownerId, body.channelId);
+          } catch (error: any) {
+            return res.status(400).json({ error: error.message });
+          }
+          patch.channelId = channelId;
         }
 
         const [updated] = await db
           .update(departments)
-          .set({ name, updatedAt: new Date() })
+          .set(patch)
           .where(eq(departments.id, id))
           .returning();
         res.json({ success: true, department: publicDepartment(updated) });
       } catch (error: any) {
-        console.error("[Departments] Rename error:", error);
-        res.status(500).json({ error: "Failed to rename department" });
+        console.error("[Departments] Update error:", error);
+        res.status(500).json({ error: "Failed to update department" });
       }
     }
   );

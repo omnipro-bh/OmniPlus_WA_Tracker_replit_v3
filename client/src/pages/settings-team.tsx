@@ -46,6 +46,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { cn } from "@/lib/utils";
 import { format } from "date-fns";
 
 type Agent = {
@@ -57,6 +58,7 @@ type Agent = {
   createdAt: string | null;
   departmentId?: number | null;
   departmentName?: string | null;
+  channelIds?: number[] | null;
 };
 
 type AgentsResponse = {
@@ -69,8 +71,17 @@ type AgentsResponse = {
 type Department = {
   id: number;
   name: string;
+  channelId?: number | null;
   createdAt: string;
   updatedAt: string;
+};
+
+type Channel = {
+  id: number;
+  label: string;
+  phone: string;
+  status: string;
+  authStatus: string;
 };
 
 type DepartmentsResponse = {
@@ -86,6 +97,7 @@ const DEPARTMENTS_KEY = ["/api/departments"] as const;
 function DepartmentsPanel() {
   const { toast } = useToast();
   const [newName, setNewName] = useState("");
+  const [newChannelId, setNewChannelId] = useState<string>("all");
   const [renameTarget, setRenameTarget] = useState<Department | null>(null);
   const [renameValue, setRenameValue] = useState("");
   const [deleteTarget, setDeleteTarget] = useState<Department | null>(null);
@@ -99,6 +111,11 @@ function DepartmentsPanel() {
   const available = inboxAccess && departmentLimit > 0;
   const atLimit = departments.length >= departmentLimit;
 
+  const { data: channels = [] } = useQuery<Channel[]>({ queryKey: ["/api/channels"] });
+  const activeChannels = channels.filter(
+    (channel) => channel.status === "ACTIVE" && channel.authStatus === "AUTHORIZED"
+  );
+
   const { data: agentsData } = useQuery<AgentsResponse>({ queryKey: AGENTS_KEY });
   const agents = (agentsData?.agents ?? []).filter((agent) => agent.status === "active");
 
@@ -110,11 +127,15 @@ function DepartmentsPanel() {
 
   const createMutation = useMutation({
     mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/departments", { name: newName });
+      const res = await apiRequest("POST", "/api/departments", {
+        name: newName,
+        channelId: newChannelId === "all" ? null : Number(newChannelId),
+      });
       return (await res.json()) as { success: boolean };
     },
     onSuccess: () => {
       setNewName("");
+      setNewChannelId("all");
       invalidate();
       toast({ title: "Department created" });
     },
@@ -251,6 +272,22 @@ function DepartmentsPanel() {
                 disabled={atLimit}
               />
             </div>
+            <div className="w-[200px] space-y-1.5">
+              <Label htmlFor="department-channel">Channel</Label>
+              <Select value={newChannelId} onValueChange={setNewChannelId} disabled={atLimit}>
+                <SelectTrigger id="department-channel" data-testid="department-channel-select">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All channels</SelectItem>
+                  {activeChannels.map((channel) => (
+                    <SelectItem key={channel.id} value={String(channel.id)}>
+                      {channel.label || channel.phone}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <Button
               type="submit"
               className="gap-1.5"
@@ -297,6 +334,12 @@ function DepartmentsPanel() {
                   <p className="truncate font-medium">
                     <Building2 className="mr-1.5 inline h-4 w-4 text-muted-foreground" />
                     {department.name}
+                    {department.channelId != null && (
+                      <span className="ml-2 text-xs text-muted-foreground">
+                        {activeChannels.find((c) => c.id === department.channelId)?.label ??
+                          `Channel ${department.channelId}`}
+                      </span>
+                    )}
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {members.length === 0
@@ -452,11 +495,19 @@ export default function SettingsTeam() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [channelIds, setChannelIds] = useState<number[]>([]);
   const [removeTarget, setRemoveTarget] = useState<Agent | null>(null);
+  const [accessTarget, setAccessTarget] = useState<Agent | null>(null);
+  const [accessIds, setAccessIds] = useState<number[]>([]);
 
   const { data, isLoading } = useQuery<AgentsResponse>({
     queryKey: AGENTS_KEY,
   });
+
+  const { data: channels = [] } = useQuery<Channel[]>({ queryKey: ["/api/channels"] });
+  const activeChannels = channels.filter(
+    (channel) => channel.status === "ACTIVE" && channel.authStatus === "AUTHORIZED"
+  );
 
   const agents = data?.agents ?? [];
   const activeAgents = agents.filter((agent) => agent.status === "active");
@@ -468,13 +519,19 @@ export default function SettingsTeam() {
 
   const createMutation = useMutation({
     mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/agents", { name, email, password });
+      const res = await apiRequest("POST", "/api/agents", {
+        name,
+        email,
+        password,
+        channelIds: channelIds.length > 0 ? channelIds : null,
+      });
       return (await res.json()) as { success: boolean };
     },
     onSuccess: () => {
       setName("");
       setEmail("");
       setPassword("");
+      setChannelIds([]);
       queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
       toast({ title: "Agent added", description: "They can now sign in with their email and password." });
     },
@@ -531,6 +588,33 @@ export default function SettingsTeam() {
     teamAvailable &&
     !atLimit &&
     !createMutation.isPending;
+
+  const toggleChannel = (id: number) =>
+    setChannelIds((prev) =>
+      prev.includes(id) ? prev.filter((c) => c !== id) : [...prev, id]
+    );
+
+  const updateAccessMutation = useMutation({
+    mutationFn: async ({ agentId, channelIds: ids }: { agentId: number; channelIds: number[] }) => {
+      const res = await apiRequest("PATCH", `/api/agents/${agentId}`, {
+        channelIds: ids.length > 0 ? ids : null,
+      });
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      setAccessTarget(null);
+      queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      toast({ title: "Channel access updated" });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not update channel access",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -633,6 +717,41 @@ export default function SettingsTeam() {
                     disabled={atLimit}
                   />
                 </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label>Channel access</Label>
+                  <div className="flex flex-wrap gap-2">
+                    {activeChannels.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">No active channels yet.</p>
+                    ) : (
+                      activeChannels.map((channel) => {
+                        const checked = channelIds.includes(channel.id);
+                        return (
+                          <button
+                            key={channel.id}
+                            type="button"
+                            onClick={() => toggleChannel(channel.id)}
+                            disabled={atLimit}
+                            className={cn(
+                              "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors",
+                              checked
+                                ? "border-primary bg-primary/10 text-primary"
+                                : "text-muted-foreground hover:bg-accent"
+                            )}
+                            data-testid={`agent-channel-${channel.id}`}
+                          >
+                            {checked && <Check className="h-3 w-3" />}
+                            {channel.label || channel.phone}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {channelIds.length === 0
+                      ? "All channels (leave empty for full access)."
+                      : `${channelIds.length} channel${channelIds.length === 1 ? "" : "s"} selected.`}
+                  </p>
+                </div>
                 <div className="sm:col-span-2">
                   <Button type="submit" disabled={!canSubmit} className="gap-1.5">
                     {createMutation.isPending ? (
@@ -682,8 +801,24 @@ export default function SettingsTeam() {
                       </Badge>
                     )}
                     <Badge variant="secondary" className="gap-1">
-                      <Check className="h-3 w-3" /> Active
+                      {agent.channelIds && agent.channelIds.length > 0
+                        ? `${agent.channelIds.length} channel${
+                            agent.channelIds.length === 1 ? "" : "s"
+                          }`
+                        : "All channels"}
                     </Badge>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      className="h-8 gap-1 px-2 text-xs"
+                      onClick={() => {
+                        setAccessTarget(agent);
+                        setAccessIds(agent.channelIds ?? []);
+                      }}
+                      aria-label={`Edit channel access for ${agent.name}`}
+                    >
+                      <Pencil className="h-3.5 w-3.5" /> Access
+                    </Button>
                     <Button
                       variant="ghost"
                       size="icon"
@@ -744,6 +879,75 @@ export default function SettingsTeam() {
           <DepartmentsPanel />
         </TabsContent>
       </Tabs>
+
+      <AlertDialog
+        open={accessTarget !== null}
+        onOpenChange={(open) => !open && setAccessTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Channel access for {accessTarget?.name}</AlertDialogTitle>
+            <AlertDialogDescription>
+              Select the channels this agent can see. Leave all unchecked for full access.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2 py-2">
+            <div className="flex flex-wrap gap-2">
+              {activeChannels.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No active channels yet.</p>
+              ) : (
+                activeChannels.map((channel) => {
+                  const checked = accessIds.includes(channel.id);
+                  return (
+                    <button
+                      key={channel.id}
+                      type="button"
+                      onClick={() =>
+                        setAccessIds((prev) =>
+                          prev.includes(channel.id)
+                            ? prev.filter((c) => c !== channel.id)
+                            : [...prev, channel.id]
+                        )
+                      }
+                      className={cn(
+                        "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors",
+                        checked
+                          ? "border-primary bg-primary/10 text-primary"
+                          : "text-muted-foreground hover:bg-accent"
+                      )}
+                      data-testid={`access-channel-${channel.id}`}
+                    >
+                      {checked && <Check className="h-3 w-3" />}
+                      {channel.label || channel.phone}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {accessIds.length === 0
+                ? "All channels."
+                : `${accessIds.length} channel${accessIds.length === 1 ? "" : "s"} selected.`}
+            </p>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() =>
+                accessTarget &&
+                updateAccessMutation.mutate({
+                  agentId: accessTarget.id,
+                  channelIds: accessIds,
+                })
+              }
+              disabled={updateAccessMutation.isPending}
+            >
+              {updateAccessMutation.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+              Save
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <AlertDialog
         open={removeTarget !== null}

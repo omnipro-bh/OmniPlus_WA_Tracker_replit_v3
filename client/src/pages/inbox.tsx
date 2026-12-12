@@ -157,6 +157,7 @@ type Assignee = {
 type Department = {
   id: number;
   name: string;
+  channelId?: number | null;
   createdAt: string;
   updatedAt: string;
 };
@@ -942,6 +943,18 @@ export default function Inbox() {
 
   const selectedConversation = conversations.find(
     (conversation) => conversation.contactPhone === selectedPhone
+  );
+
+  // Departments available for the currently selected chat's channel (a department
+  // scoped to another channel must not be offered here).
+  const departmentsForSelectedChannel = useMemo(
+    () =>
+      departments.filter(
+        (department) =>
+          department.channelId == null ||
+          department.channelId === selectedConversation?.channelId
+      ),
+    [departments, selectedConversation?.channelId]
   );
 
   const isChatMuted = Boolean(
@@ -3300,7 +3313,7 @@ export default function Inbox() {
                             {selectedConversation.departmentName ?? "Former department"}
                           </SelectItem>
                         )}
-                      {departments.map((department) => (
+                      {departmentsForSelectedChannel.map((department) => (
                         <SelectItem key={department.id} value={String(department.id)}>
                           {department.name}
                         </SelectItem>

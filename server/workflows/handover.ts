@@ -86,11 +86,14 @@ export async function applyHandover(
   }
   if (departmentId != null) {
     const [department] = await db
-      .select({ id: departments.id })
+      .select({ id: departments.id, channelId: departments.channelId })
       .from(departments)
       .where(and(eq(departments.id, departmentId), eq(departments.userId, userId)))
       .limit(1);
     if (!department) throw new HandoverError("Department not found");
+    if (department.channelId != null && department.channelId !== channelId) {
+      throw new HandoverError("This department is scoped to a different channel");
+    }
   }
   if (labelId != null) {
     const [label] = await db

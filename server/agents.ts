@@ -1,7 +1,7 @@
 import type { Express, Response } from "express";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./db";
-import { departments, users } from "@shared/schema";
+import { channels, departments, users } from "@shared/schema";
 import { storage } from "./storage";
 import {
   effectiveUserId,
@@ -31,9 +31,14 @@ function publicAgent(
     status: string;
     createdAt: Date | null;
     departmentId?: number | null;
+    channelIds?: unknown;
   },
   departmentName?: string | null
 ) {
+  const rawChannelIds = Array.isArray(user.channelIds) ? user.channelIds : null;
+  const channelIds = rawChannelIds
+    ? rawChannelIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
+    : null;
   return {
     id: user.id,
     name: user.name,
@@ -43,6 +48,7 @@ function publicAgent(
     createdAt: user.createdAt,
     departmentId: user.departmentId ?? null,
     departmentName: departmentName ?? null,
+    channelIds,
   };
 }
 
@@ -59,6 +65,24 @@ async function resolveAgentLimit(ownerId: number): Promise<{
     inboxAccess: !!plan.inboxAccess,
     agentLimit: Math.max(0, plan.agentLimit ?? 0),
   };
+}
+
+/**
+ * Normalise + validate the `channelIds` the owner wants to grant an agent.
+ * `null` / missing / empty → null (all channels). Each id must be a channel
+ * owned by this tenant.
+ */
+async function normalizeChannelIds(ownerId: number, raw: unknown): Promise<number[] | null> {
+  if (raw === null || raw === undefined) return null;
+  if (!Array.isArray(raw)) throw new Error("channelIds must be an array");
+  const ids = Array.from(new Set(raw.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0)));
+  if (ids.length === 0) return null; // empty = all channels
+  const rows = await db
+    .select({ id: channels.id })
+    .from(channels)
+    .where(and(eq(channels.userId, ownerId), inArray(channels.id, ids)));
+  if (rows.length !== ids.length) throw new Error("One or more channels are invalid");
+  return ids;
 }
 
 export function registerAgentRoutes(app: Express) {
@@ -154,6 +178,13 @@ export function registerAgentRoutes(app: Express) {
           return res.status(409).json({ error: "Email already registered" });
         }
 
+        let channelIds: number[] | null;
+        try {
+          channelIds = await normalizeChannelIds(ownerId, req.body?.channelIds);
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
+
         const passwordHash = await hashPassword(password);
         const [agent] = await db
           .insert(users)
@@ -164,6 +195,7 @@ export function registerAgentRoutes(app: Express) {
             role: "agent",
             parentUserId: ownerId,
             status: "active",
+            channelIds,
           })
           .returning();
 
@@ -268,7 +300,7 @@ export function registerAgentRoutes(app: Express) {
     }
   );
 
-  // Update an agent's department (Stage 2 CRM). `departmentId: null` unassigns.
+  // Update an agent's department and/or channel access (partial).
   app.patch(
     "/api/agents/:id",
     requireAuth,
@@ -290,33 +322,48 @@ export function registerAgentRoutes(app: Express) {
           return res.status(404).json({ error: "Agent not found" });
         }
 
-        if (!("departmentId" in (req.body ?? {}))) {
-          return res.status(400).json({ error: "departmentId is required" });
+        const body = req.body ?? {};
+        const hasDepartment = Object.prototype.hasOwnProperty.call(body, "departmentId");
+        const hasChannels = Object.prototype.hasOwnProperty.call(body, "channelIds");
+        if (!hasDepartment && !hasChannels) {
+          return res.status(400).json({ error: "Nothing to update" });
         }
 
-        const rawDepartment = req.body?.departmentId;
-        let departmentId: number | null = null;
-        if (rawDepartment !== null && rawDepartment !== undefined && rawDepartment !== "") {
-          departmentId = parseInt(String(rawDepartment), 10);
-          if (!Number.isFinite(departmentId) || departmentId <= 0) {
-            return res.status(400).json({ error: "Invalid department id" });
+        const patch: Record<string, unknown> = { updatedAt: new Date() };
+
+        if (hasDepartment) {
+          const rawDepartment = body.departmentId;
+          let departmentId: number | null = null;
+          if (rawDepartment !== null && rawDepartment !== undefined && rawDepartment !== "") {
+            departmentId = parseInt(String(rawDepartment), 10);
+            if (!Number.isFinite(departmentId) || departmentId <= 0) {
+              return res.status(400).json({ error: "Invalid department id" });
+            }
+            const [department] = await db
+              .select({ id: departments.id })
+              .from(departments)
+              .where(and(eq(departments.id, departmentId), eq(departments.userId, ownerId)))
+              .limit(1);
+            if (!department) {
+              return res.status(400).json({ error: "Department not found" });
+            }
           }
-          const [department] = await db
-            .select({ id: departments.id })
-            .from(departments)
-            .where(and(eq(departments.id, departmentId), eq(departments.userId, ownerId)))
-            .limit(1);
-          if (!department) {
-            return res.status(400).json({ error: "Department not found" });
-          }
+          patch.departmentId = departmentId;
         }
 
-        await db
-          .update(users)
-          .set({ departmentId, updatedAt: new Date() })
-          .where(eq(users.id, agentId));
+        if (hasChannels) {
+          let channelIds: number[] | null;
+          try {
+            channelIds = await normalizeChannelIds(ownerId, body.channelIds);
+          } catch (error: any) {
+            return res.status(400).json({ error: error.message });
+          }
+          patch.channelIds = channelIds;
+        }
 
-        res.json({ success: true, departmentId });
+        await db.update(users).set(patch).where(eq(users.id, agentId));
+
+        res.json({ success: true, ...patch });
       } catch (error: any) {
         console.error("[Agents] Update error:", error);
         res.status(500).json({ error: "Failed to update agent" });

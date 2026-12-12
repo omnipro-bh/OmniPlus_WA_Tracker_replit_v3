@@ -96,6 +96,7 @@ import { runBookingNode, runBookingStep, isBookingTextStep, type BookingEngine }
 import { checkIpSessionThrottled, recordIpSession, checkMessageThrottled, recordMessage, checkPollThrottled, recordPoll, checkRestartThrottled, recordRestart } from "./chat-rate-limit";
 import { bootstrapSession, handleChatMessage, getChatMessages, getRecentMessages, restartChatSession, endChatSession } from "./workflows/chat-tick";
 import { applyHandover, setChatBotActive, HandoverError } from "./workflows/handover";
+import { resolveAllowedChannelIds } from "./channel-access";
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -173,6 +174,11 @@ function buildWhatsAppBookingEngine(args: {
 // Handles impersonation and sub-users: an agent operates on their owner's data.
 function getEffectiveUserId(req: AuthRequest): number {
   return req.impersonatedUser?.id || req.user?.parentUserId || req.userId!;
+}
+
+// The signed-in identity (agent or owner), unaffected by tenant scoping.
+function getIdentityUserId(req: AuthRequest): number {
+  return req.impersonatedUser?.id || req.userId!;
 }
 
 // Helper: today's date in Asia/Bahrain as "YYYY-MM-DD"
@@ -1417,8 +1423,16 @@ export function registerRoutes(app: Express) {
         
         updatedChannels.push(updatedChannel);
       }
-      
-      res.json(updatedChannels);
+
+      // Channel-level access: an agent only sees the channels they were granted.
+      // Owners/admins (or agents with no channelIds) see every channel.
+      const allowedChannelIds = await resolveAllowedChannelIds(getIdentityUserId(req));
+      const visible =
+        allowedChannelIds === null
+          ? updatedChannels
+          : updatedChannels.filter((channel) => allowedChannelIds.includes(channel.id));
+
+      res.json(visible);
     } catch (error: any) {
       console.error("Get channels error:", error);
       res.status(500).json({ error: "Failed to fetch channels" });

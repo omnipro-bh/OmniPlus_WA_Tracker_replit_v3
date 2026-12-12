@@ -59,6 +59,7 @@ import {
   type WhapiInboxMessage,
 } from "./inbox-helpers";
 import { applyNewsletterPollUpdates, ingestNewsletterPayload } from "./newsletters";
+import { resolveAllowedChannelIds } from "./channel-access";
 
 /**
  * WHAPI inbox: webhook ingestion + conversation APIs.
@@ -770,7 +771,16 @@ export interface InboxChatCounts {
  * their chats cannot be opened to clear the unread, so counting them would
  * leave the badge permanently stuck.
  */
-async function loadUnreadTotal(userId: number): Promise<number> {
+/** Build `AND <column> IN (...)` for a channel access allow-list (null/empty = no filter). */
+function allowedChannelsSql(column: string, ids: number[] | null | undefined): SQL {
+  if (!ids || ids.length === 0) return sql``;
+  return sql`AND ${sql.raw(column)} IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`;
+}
+
+async function loadUnreadTotal(
+  userId: number,
+  allowedChannelIds?: number[] | null
+): Promise<number> {
   const result = await db.execute(sql`
     SELECT COUNT(DISTINCT (m.channel_id, m.contact_phone))::int AS count
     FROM chat_messages m
@@ -780,6 +790,7 @@ async function loadUnreadTotal(userId: number): Promise<number> {
       AND m.read_at IS NULL
       AND ch.auth_status = 'AUTHORIZED'
       AND ch.status = 'ACTIVE'
+      ${allowedChannelsSql("m.channel_id", allowedChannelIds)}
   `);
   const row = ((result as any).rows ?? [])[0];
   return Number(row?.count ?? 0);
@@ -792,10 +803,13 @@ async function loadUnreadTotal(userId: number): Promise<number> {
 async function loadChatCounts(
   userId: number,
   channelId: number | null,
-  identityId: number
+  identityId: number,
+  allowedChannelIds?: number[] | null
 ): Promise<InboxChatCounts> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
+  const allowedMsg = allowedChannelsSql("m.channel_id", allowedChannelIds);
+  const allowedCt = allowedChannelsSql("ct.channel_id", allowedChannelIds);
 
   const result = await db.execute(sql`
     WITH last AS (
@@ -803,13 +817,13 @@ async function loadChatCounts(
         m.channel_id,
         m.contact_phone
       FROM chat_messages m
-      WHERE m.user_id = ${userId} ${messageFilter}
+      WHERE m.user_id = ${userId} ${messageFilter} ${allowedMsg}
       ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
     ),
     contacts AS (
       SELECT ct.channel_id, ct.contact_phone, ct.status, ct.assigned_to, ct.is_group, ct.is_bot_active
       FROM chat_contacts ct
-      WHERE ct.user_id = ${userId} ${contactFilter}
+      WHERE ct.user_id = ${userId} ${contactFilter} ${allowedCt}
     )
     SELECT
       COUNT(*) FILTER (
@@ -863,11 +877,15 @@ async function loadDbConversations(
   filter: ChatFilter | null,
   identityId: number,
   departmentId: number | null = null,
-  search: InboxSearch = EMPTY_INBOX_SEARCH
+  search: InboxSearch = EMPTY_INBOX_SEARCH,
+  allowedChannelIds?: number[] | null
 ): Promise<InboxConversation[]> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
   const unreadFilter = channelId ? sql`AND u.channel_id = ${channelId}` : sql``;
+  const allowedMsg = allowedChannelsSql("m.channel_id", allowedChannelIds);
+  const allowedCt = allowedChannelsSql("ct.channel_id", allowedChannelIds);
+  const allowedUnread = allowedChannelsSql("u.channel_id", allowedChannelIds);
   const statusExpr = sql`COALESCE(ct.status, 'open')`;
   const notGroup = sql`COALESCE(ct.is_group, false) = false`;
   const departmentFilter =
@@ -948,7 +966,7 @@ async function loadDbConversations(
         m.is_private,
         m.created_at
       FROM chat_messages m
-      WHERE m.user_id = ${userId} ${messageFilter}
+      WHERE m.user_id = ${userId} ${messageFilter} ${allowedMsg}
       ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
     ),
     unread AS (
@@ -957,7 +975,7 @@ async function loadDbConversations(
         u.contact_phone,
         COUNT(*)::int AS unread_count
       FROM chat_messages u
-      WHERE u.user_id = ${userId} ${unreadFilter}
+      WHERE u.user_id = ${userId} ${unreadFilter} ${allowedUnread}
         AND u.direction = 'in'
         AND u.read_at IS NULL
       GROUP BY u.channel_id, u.contact_phone
@@ -965,7 +983,7 @@ async function loadDbConversations(
     contacts AS (
       SELECT ct.*
       FROM chat_contacts ct
-      WHERE ct.user_id = ${userId} ${contactFilter}
+      WHERE ct.user_id = ${userId} ${contactFilter} ${allowedCt}
     )
     SELECT
       COALESCE(l.channel_id, ct.channel_id) AS "channelId",
@@ -1139,7 +1157,8 @@ export function registerInboxRoutes(app: Express) {
         return res.status(400).json({ error: "Invalid cursor" });
       }
 
-      const unreadTotal = await loadUnreadTotal(userId);
+      const allowedChannelIds = await resolveAllowedChannelIds(identityUserId(req));
+      const unreadTotal = await loadUnreadTotal(userId, allowedChannelIds);
       if (!cursor) {
         // First poll seeds the cursor: no backlog toasts for messages that
         // arrived while the tab was closed.
@@ -1164,6 +1183,7 @@ export function registerInboxRoutes(app: Express) {
           AND m.direction = 'in'
           AND m.created_at >= ${cursor}
           AND m.created_at <= ${now}
+          ${allowedChannelsSql("m.channel_id", allowedChannelIds)}
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT 25
       `);
@@ -1205,6 +1225,8 @@ export function registerInboxRoutes(app: Express) {
       // single query so the client can switch tabs instantly from cache instead
       // of re-fetching per filter.
       const fullScope = String(req.query.scope ?? "").trim().toLowerCase() === "full";
+      // Channel-level access: an agent only sees their allowed channels' chats.
+      const allowedChannelIds = await resolveAllowedChannelIds(identityId);
       const [conversations, counts, unreadTotal] = await Promise.all([
         loadDbConversations(
           userId,
@@ -1212,12 +1234,13 @@ export function registerInboxRoutes(app: Express) {
           fullScope ? null : filter,
           identityId,
           departmentId,
-          search
+          search,
+          allowedChannelIds
         ),
-        loadChatCounts(userId, channelId, identityId),
+        loadChatCounts(userId, channelId, identityId, allowedChannelIds),
         // Global across every connected channel: the sidebar badge is not
         // channel-scoped. It counts distinct unread chats, not messages.
-        loadUnreadTotal(userId),
+        loadUnreadTotal(userId, allowedChannelIds),
       ]);
       res.json({ chats: conversations, filter, counts, unreadTotal, identityId });
     } catch (error: any) {
@@ -1298,6 +1321,7 @@ export function registerInboxRoutes(app: Express) {
       // Validate the routing target up front (mirrors the single-chat endpoints).
       let target: number | null = null;
       let labelTarget: number | null = null;
+      let departmentChannelId: number | null = null;
       if (action === "assign") {
         target = parseOptionalId(targetId);
         if (!target) return res.status(400).json({ error: "Assignee id is required" });
@@ -1319,11 +1343,12 @@ export function registerInboxRoutes(app: Express) {
         target = parseOptionalId(targetId);
         if (!target) return res.status(400).json({ error: "Department id is required" });
         const [department] = await db
-          .select({ id: departments.id })
+          .select({ id: departments.id, channelId: departments.channelId })
           .from(departments)
           .where(and(eq(departments.id, target), eq(departments.userId, userId)))
           .limit(1);
         if (!department) return res.status(400).json({ error: "Department not found" });
+        departmentChannelId = department.channelId ?? null;
       } else if (action === "apply_label") {
         labelTarget = parseOptionalId(labelId);
         if (!labelTarget) return res.status(400).json({ error: "Label id is required" });
@@ -1354,10 +1379,16 @@ export function registerInboxRoutes(app: Express) {
             .returning({ id: chatContacts.id });
           updated = rows.length;
         } else if (action === "assign_department") {
+          // A department scoped to one channel only applies to chats on that
+          // channel (null = all channels).
+          const departmentScope =
+            departmentChannelId != null
+              ? and(scope, eq(chatContacts.channelId, departmentChannelId))
+              : scope;
           const rows = await tx
             .update(chatContacts)
             .set({ departmentId: target, updatedAt: now })
-            .where(scope)
+            .where(departmentScope)
             .returning({ id: chatContacts.id });
           updated = rows.length;
         } else if (action === "unassign") {
@@ -1650,12 +1681,15 @@ export function registerInboxRoutes(app: Express) {
               return res.status(400).json({ error: "Invalid department" });
             }
             const [department] = await db
-              .select({ id: departments.id })
+              .select({ id: departments.id, channelId: departments.channelId })
               .from(departments)
               .where(and(eq(departments.id, departmentId), eq(departments.userId, userId)))
               .limit(1);
             if (!department) {
               return res.status(400).json({ error: "Department not found" });
+            }
+            if (department.channelId != null && department.channelId !== channel.id) {
+              return res.status(400).json({ error: "This department is scoped to a different channel" });
             }
           } else {
             departmentId = null;

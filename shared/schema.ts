@@ -76,6 +76,8 @@ export const users = pgTable("users", {
   // in the delete route, since this is a plain id to avoid a users↔departments
   // circular FK).
   departmentId: integer("department_id"),
+  // Agent channel access. JSON array of channel ids; null or [] = all channels.
+  channelIds: jsonb("channel_ids"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
@@ -108,6 +110,8 @@ export const departments = pgTable("departments", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
+  // Channel scope. null = applies to all of the owner's channels.
+  channelId: integer("channel_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 }, (table) => ({
