@@ -15,6 +15,7 @@ import {
   ShoppingBag,
   UserRound,
   Users,
+  Video,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -762,12 +763,29 @@ export function OrderCard({ order, outbound }: { order: OrderPayload; outbound: 
   );
 }
 
-/** Centered system-style row for call events. */
-export function CallRow({ label }: { label: string }) {
+/** Centered system-style row for call events (status, video/voice, time). */
+export function CallRow({
+  label,
+  video,
+  at,
+}: {
+  label: string;
+  video?: boolean;
+  at?: string | null;
+}) {
   return (
-    <div className="flex items-center gap-2 rounded-full border bg-muted/60 px-3 py-1 text-xs text-muted-foreground">
-      <Phone className="h-3.5 w-3.5" />
-      <span>{label || "Call"}</span>
+    <div
+      className="inline-flex items-center gap-2 rounded-full border bg-muted/60 px-3 py-1 text-xs text-muted-foreground"
+      data-testid="call-row"
+    >
+      {video ? (
+        <Video className="h-3.5 w-3.5 shrink-0" />
+      ) : (
+        <Phone className="h-3.5 w-3.5 shrink-0" />
+      )}
+      <span className="font-medium">{label || "Call"}</span>
+      <span className="text-[10px] opacity-70">{video ? "Video" : "Voice"}</span>
+      {at && <span className="text-[10px] tabular-nums opacity-70">{at}</span>}
     </div>
   );
 }

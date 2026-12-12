@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   buildGroupMember,
+  extractInboxCall,
   extractInboxContent,
   extractInboxEventEdit,
   extractInboxEventResponse,
@@ -667,6 +668,62 @@ test("extractInboxContent reads markdown, interactive responses and call text", 
     caption: null,
     media: null,
   });
+});
+
+test("extractInboxCall maps terminal calls.post states and drops intermediates", () => {
+  // Missed voice call.
+  assert.deepEqual(
+    extractInboxCall({
+      id: "ED3D9B4864F90327F10D24BAEED6CFB9",
+      status: "missed",
+      video_call: false,
+      group_call: false,
+      offline_call: false,
+      timestamp: 1713792461000,
+    }),
+    {
+      content: "Missed call",
+      call: {
+        status: "missed",
+        videoCall: false,
+        groupCall: false,
+        offlineCall: false,
+        timestamp: 1713792461000,
+      },
+    }
+  );
+
+  // Missed video call.
+  assert.deepEqual(
+    extractInboxCall({
+      id: "5FC111DE89BCE0BD3401A2718382B314",
+      status: "missed",
+      video_call: true,
+      group_call: false,
+      offline_call: false,
+      timestamp: 1713792526000,
+    })?.content,
+    "Video call (missed)"
+  );
+
+  // Answered call.
+  assert.deepEqual(
+    extractInboxCall({
+      id: "9A8D1BC9430628934B085167CC0AF026",
+      status: "answered",
+      video_call: false,
+      group_call: false,
+      offline_call: false,
+      timestamp: 1713792568000,
+    })?.content,
+    "Incoming call (answered)"
+  );
+
+  // Intermediate states are not stored.
+  assert.equal(extractInboxCall({ status: "initiated" }), null);
+  assert.equal(extractInboxCall({ status: "ringing" }), null);
+  assert.equal(extractInboxCall(null), null);
+  assert.equal(extractInboxCall({ status: "ended" }), null);
 });
 
 test("extractInboxPayload keeps location and live location cards", () => {

@@ -41,6 +41,7 @@ import { UPLOADS_ROOT, UPLOADS_URL_PREFIX, resolveUploadPath } from "./uploads";
 import {
   EMPTY_INBOX_SEARCH,
   buildGroupMember,
+  extractInboxCall,
   extractInboxEventEdit,
   extractInboxEventResponse,
   extractInboxEventUpdate,
@@ -353,9 +354,15 @@ export async function processWhapiInboxPayload(
   const messageUpdates: any[] = Array.isArray(payload?.messages_updates)
     ? payload.messages_updates
     : [];
+  const calls: any[] = Array.isArray(payload?.calls) ? payload.calls : [];
 
   if (!whapiChannelId) return { stored: 0, statuses: 0, reactions: 0, reason: "missing_channel_id" };
-  if (messages.length === 0 && statuses.length === 0 && messageUpdates.length === 0) {
+  if (
+    messages.length === 0 &&
+    statuses.length === 0 &&
+    messageUpdates.length === 0 &&
+    calls.length === 0
+  ) {
     return { stored: 0, statuses: 0, reactions: 0, reason: "no_messages" };
   }
 
@@ -463,6 +470,48 @@ export async function processWhapiInboxPayload(
   }
 
   const statusUpdates = statuses.length > 0 ? await applyWhapiStatuses(channel, statuses) : 0;
+
+  // Call-log events (`calls.post`) become centered system rows. Only the
+  // terminal `missed`/`answered` states are stored; the gateway's `id` is stable
+  // across a call's lifecycle, so the dedupe index absorbs any re-delivery.
+  for (const rawCall of calls) {
+    const call = extractInboxCall(rawCall);
+    if (!call) continue;
+
+    const providerMessageId = String(rawCall?.id ?? "").trim();
+    if (!providerMessageId) continue;
+
+    const chatId = String(rawCall?.chat_id ?? rawCall?.from ?? "");
+    const phone = normalizeInboxPhone(chatId);
+    if (!phone) continue;
+
+    const createdAt = call.call.timestamp ? new Date(call.call.timestamp) : new Date();
+    const inserted = await db
+      .insert(chatMessages)
+      .values({
+        userId: channel.userId,
+        channelId: channel.id,
+        provider: "whapi",
+        providerMessageId,
+        contactPhone: phone,
+        contactName: null,
+        direction: "in",
+        content: call.content,
+        messageType: "call",
+        payload: { call: call.call },
+        createdAt,
+        updatedAt: new Date(),
+      })
+      .onConflictDoNothing({
+        target: [chatMessages.channelId, chatMessages.providerMessageId],
+      })
+      .returning({ id: chatMessages.id });
+
+    if (inserted.length > 0) {
+      stored += 1;
+      await touchChatContact(channel, phone, { lastMessageAt: createdAt });
+    }
+  }
 
   // `messages.patch` updates carry the full RSVP list for events (with the
   // GOING / NOT_GOING value), which the `action.event_response` trigger omits.

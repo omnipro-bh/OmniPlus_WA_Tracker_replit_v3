@@ -440,6 +440,16 @@ export interface InboxPayload {
   } | null;
   /** Media flags that have no dedicated column (view once / animated / length). */
   media?: { viewOnce: boolean; animated: boolean; seconds: number | null } | null;
+  /** Call-log event (from a `calls.post` webhook). */
+  call?: {
+    /** `missed` | `answered` — intermediate `initiated`/`ringing` are not stored. */
+    status: string;
+    videoCall: boolean;
+    groupCall: boolean;
+    offlineCall: boolean;
+    /** Unix milliseconds; null when the gateway omitted it. */
+    timestamp: number | null;
+  } | null;
 }
 
 // Message type → payload key holding the media descriptor.
@@ -785,6 +795,48 @@ export function extractInboxContent(message: WhapiInboxMessage): InboxContent | 
       };
     }
   }
+}
+
+/**
+ * Map one `calls.post` entry to a call-log row.
+ *
+ * WhatsApp only fires `calls.post` for `initiated`, `ringing`, `missed` and
+ * `answered` (there is no "ended" event, so call duration is unavailable). The
+ * two intermediate states are dropped — a missed call fires
+ * initiated → ringing → missed, and storing all three would spam the thread —
+ * so only the terminal `missed`/`answered` states become rows.
+ */
+export function extractInboxCall(raw: unknown): {
+  content: string;
+  call: NonNullable<InboxPayload["call"]>;
+} | null {
+  if (!raw || typeof raw !== "object") return null;
+  const call = raw as Record<string, unknown>;
+  const status = String(call.status ?? "").trim().toLowerCase();
+  if (status !== "missed" && status !== "answered") return null;
+
+  const videoCall = call.video_call === true;
+  const groupCall = call.group_call === true;
+  const offlineCall = call.offline_call === true;
+  const timestamp = Number(call.timestamp);
+
+  const content =
+    status === "answered"
+      ? "Incoming call (answered)"
+      : videoCall
+        ? "Video call (missed)"
+        : "Missed call";
+
+  return {
+    content,
+    call: {
+      status,
+      videoCall,
+      groupCall,
+      offlineCall,
+      timestamp: Number.isFinite(timestamp) && timestamp > 0 ? timestamp : null,
+    },
+  };
 }
 
 /**

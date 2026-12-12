@@ -330,6 +330,8 @@ export async function ensureWhapiInboxWebhook(
       // GOING / NOT_GOING value); without it the response status is lost.
       { type: "messages", method: "patch" },
       { type: "statuses", method: "post" },
+      // Call-log events (`calls.post`) drive the call rows in the thread.
+      { type: "calls", method: "post" },
     ];
 
     if (existing && required.every((want) => has(want.type, want.method))) {

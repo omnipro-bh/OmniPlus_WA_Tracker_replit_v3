@@ -269,6 +269,13 @@ type InboxPayload = {
     status: string | null;
   } | null;
   media?: { viewOnce: boolean; animated: boolean; seconds: number | null } | null;
+  call?: {
+    status: string;
+    videoCall: boolean;
+    groupCall: boolean;
+    offlineCall: boolean;
+    timestamp: number | null;
+  } | null;
 };
 
 type InboxMessage = {
@@ -3129,7 +3136,11 @@ export default function Inbox() {
                           className="flex justify-center"
                           data-testid={`chat-message-${message.id}`}
                         >
-                          <CallRow label={message.content} />
+                          <CallRow
+                            label={message.content}
+                            video={message.payload?.call?.videoCall}
+                            at={messageTime(message.createdAt)}
+                          />
                         </div>
                       );
                     }
