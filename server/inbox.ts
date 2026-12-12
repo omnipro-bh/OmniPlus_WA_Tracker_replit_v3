@@ -429,6 +429,10 @@ export async function processWhapiInboxPayload(
     // phone/Meta Business app arrive here only as `from_me` echoes and must be
     // stored.
     const fromMe = message?.from_me === true;
+    // A group's `chat_contacts.contact_name` must stay the group subject; the
+    // sender's `from_name` belongs on the message row (sender attribution), not
+    // the chat row.
+    const isGroup = String(message?.chat_id ?? "").endsWith("@g.us");
     const row = buildChatMessageRow(channel, phone, message, {
       readAt: fromMe ? new Date() : null,
     });
@@ -457,7 +461,9 @@ export async function processWhapiInboxPayload(
       // echoes report `api`/`system`, which normalizeDeviceType maps to null.
       const deviceType = fromMe ? null : normalizeDeviceType(message?.source);
       await touchChatContact(channel, phone, {
-        contactName: row.contactName ?? null,
+        // Chat row name: the group subject for groups, the contact's own name
+        // otherwise. null keeps whatever name is already stored.
+        contactName: isGroup ? (message.chat_name?.trim() || null) : row.contactName ?? null,
         lastMessageAt: row.createdAt ?? null,
         deviceType,
       });
@@ -960,7 +966,12 @@ async function loadDbConversations(
       COALESCE(l.contact_phone, ct.contact_phone) AS "contactPhone",
       COALESCE(ct.is_group, false) AS "isGroup",
       ct.id AS "contactId",
-      COALESCE(ct.contact_name, l.contact_name) AS "contactName",
+      -- Groups always show their subject; only 1:1 chats fall back to the last
+      -- message's sender name (which is the contact's own name there).
+      CASE
+        WHEN COALESCE(ct.is_group, false) = true THEN ct.contact_name
+        ELSE COALESCE(ct.contact_name, l.contact_name)
+      END AS "contactName",
       COALESCE(l.content, '') AS "lastMessage",
       COALESCE(l.direction, 'in') AS "lastDirection",
       COALESCE(l.is_private, false) AS "lastIsPrivate",

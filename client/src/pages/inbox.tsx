@@ -3,6 +3,7 @@ import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tansta
 import { format, isToday, isYesterday } from "date-fns";
 import {
   AlertCircle,
+  AtSign,
   BellOff,
   Bold,
   CalendarDays,
@@ -99,6 +100,7 @@ import QuickRepliesDialog from "@/components/quick-replies-settings";
 import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { useInboxPresence } from "@/lib/inbox-presence";
+import { tokenizeMentions } from "@/lib/mentions";
 import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 
@@ -830,7 +832,14 @@ export default function Inbox() {
   });
   const allLabels = labelsData?.labels ?? [];
 
-  // Group members are only fetched when the modal is open.
+  // Whether the currently selected conversation is a group — used to prefetch
+  // its members for mention resolution (and the Members modal).
+  const selectedIsGroup = useMemo(
+    () => allConversations.some((c) => c.contactPhone === selectedPhone && c.isGroup),
+    [allConversations, selectedPhone]
+  );
+
+  // Group members are fetched whenever a group is selected (mentions + modal).
   const { data: membersData, isLoading: membersLoading } = useQuery<{
     members: GroupMember[];
     name: string | null;
@@ -841,9 +850,57 @@ export default function Inbox() {
       getJson(
         `/api/chats/${encodeURIComponent(selectedPhone!)}/members?channelId=${selectedChannelId}`
       ),
-    enabled: membersOpen && selectedPhone !== null && selectedChannelId !== null,
+    enabled:
+      (membersOpen || selectedIsGroup) && selectedPhone !== null && selectedChannelId !== null,
   });
   const groupMembers = membersData?.members ?? [];
+
+  // Mention resolution: map a mentioned phone (or the numeric part of a LID) to
+  // a group member's display name.
+  const memberNameByDigits = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const member of groupMembers) {
+      const digits = member.phone ?? member.id.split("@")[0].replace(/\D/g, "");
+      if (!digits) continue;
+      const label = member.name?.trim() || (member.phone ? member.phone : digits);
+      if (!map.has(digits)) map.set(digits, label);
+    }
+    return map;
+  }, [groupMembers]);
+
+  const renderMentions = (content: string) => {
+    const tokens = tokenizeMentions(content);
+    if (tokens.length === 1 && tokens[0].type === "text") return content;
+    return tokens.map((token, index) => {
+      if (token.type === "text") return <span key={index}>{token.text}</span>;
+      const label = token.name ?? memberNameByDigits.get(token.digits ?? "") ?? token.digits ?? token.raw;
+      return (
+        <span
+          key={index}
+          className="font-semibold text-blue-600 dark:text-blue-400"
+          data-testid="mention-badge"
+        >
+          @{label}
+        </span>
+      );
+    });
+  };
+
+  const insertMention = (member: GroupMember) => {
+    const label = member.name?.trim() || (member.phone ? `+${member.phone}` : member.id);
+    const mention = `@${label}`;
+    const textarea = textareaRef.current;
+    const start = textarea?.selectionStart ?? draft.length;
+    const end = textarea?.selectionEnd ?? draft.length;
+    const next = draft.slice(0, start) + mention + draft.slice(end);
+    setDraft(next);
+    requestAnimationFrame(() => {
+      if (!textarea) return;
+      textarea.focus();
+      const caret = start + mention.length;
+      textarea.selectionStart = textarea.selectionEnd = caret;
+    });
+  };
 
   // WHAPI templates (the "Templates" tab), loaded on demand for the composer.
   const { data: whapiTemplates = [], isLoading: templatesLoading } = useQuery<
@@ -3626,7 +3683,7 @@ export default function Inbox() {
                                   message.id > 0 && "pr-8"
                                 )}
                               >
-                                {message.content}
+                                {renderMentions(message.content)}
                               </p>
                             )}
                           {message.reaction && (
@@ -3842,6 +3899,40 @@ export default function Inbox() {
                     />
                   </PopoverContent>
                 </Popover>
+                {selectedConversation?.isGroup && !noteMode && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        type="button"
+                        aria-label="Mention a group member"
+                        title="Mention"
+                        data-testid="button-inbox-mention"
+                      >
+                        <AtSign className="h-5 w-5" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" side="top" className="max-h-72 overflow-y-auto">
+                      {groupMembers.length === 0 ? (
+                        <div className="px-2 py-1.5 text-xs text-muted-foreground">
+                          No members to mention.
+                        </div>
+                      ) : (
+                        groupMembers.map((member) => (
+                          <DropdownMenuItem
+                            key={member.id}
+                            onSelect={() => insertMention(member)}
+                          >
+                            <UserRound className="mr-2 h-3.5 w-3.5 opacity-60" />
+                            {member.name?.trim() ||
+                              (member.phone ? `+${member.phone}` : member.id)}
+                          </DropdownMenuItem>
+                        ))
+                      )}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
                 {!noteMode && (
                   <>
                     <Popover open={attachMenuOpen} onOpenChange={setAttachMenuOpen}>
