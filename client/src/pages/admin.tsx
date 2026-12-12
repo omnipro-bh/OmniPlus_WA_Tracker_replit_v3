@@ -2031,6 +2031,7 @@ export default function Admin() {
     apiAccess: false,
     inboxAccess: false,
     agentLimit: "5",
+    departmentLimit: "0",
     chatbotsLimit: "10",
     captureSequenceLimit: "10",
     bookingSchedulerLimit: "10",
@@ -2568,6 +2569,7 @@ export default function Admin() {
       apiAccess: false,
       inboxAccess: false,
       agentLimit: "",
+      departmentLimit: "",
       chatbotsLimit: "",
       captureSequenceLimit: "",
       bookingSchedulerLimit: "",
@@ -2683,6 +2685,7 @@ export default function Admin() {
       apiAccess: (plan as any).apiAccess === true,
       inboxAccess: (plan as any).inboxAccess === true,
       agentLimit: String((plan as any).agentLimit ?? ""),
+      departmentLimit: String((plan as any).departmentLimit ?? ""),
       chatbotsLimit: String(plan.chatbotsLimit || ""),
       captureSequenceLimit: String((plan as any).captureSequenceLimit || ""),
       bookingSchedulerLimit: String((plan as any).bookingSchedulerLimit || ""),
@@ -2880,6 +2883,7 @@ export default function Admin() {
       apiAccess: planForm.apiAccess,
       inboxAccess: planForm.inboxAccess,
       agentLimit: parseInt(planForm.agentLimit || "0", 10) || 0,
+      departmentLimit: parseInt(planForm.departmentLimit || "0", 10) || 0,
       chatbotsLimit,
       phonebookLimit,
       captureSequenceLimit,
@@ -4752,6 +4756,24 @@ export default function Admin() {
                         0 = no sub-users. E.g. 5 allows the owner to add five agents.
                       </p>
                     </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="plan-department-limit">Departments limit</Label>
+                      <Input
+                        id="plan-department-limit"
+                        type="number"
+                        min={0}
+                        placeholder="0"
+                        value={planForm.departmentLimit}
+                        onChange={(e) =>
+                          setPlanForm({ ...planForm, departmentLimit: e.target.value })
+                        }
+                        data-testid="input-plan-department-limit"
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        0 = departments disabled. E.g. 5 allows the owner to create five
+                        departments.
+                      </p>
+                    </div>
                   </div>
                 </div>
 
@@ -5372,6 +5394,10 @@ export default function Admin() {
                     </div>
                   )}
                 </div>
+                <p className="text-xs text-muted-foreground mt-2">
+                  The Inbox uses the system-level webhook (<code className="font-mono">/webhooks/whapi</code>).
+                  It is not listed here because it is shared across all users.
+                </p>
               </div>
 
               {/* Subscription Overrides Form */}
