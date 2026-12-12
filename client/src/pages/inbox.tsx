@@ -867,6 +867,12 @@ export default function Inbox() {
     [filteredConversations]
   );
 
+  // Conversations eligible for bulk selection (only rows with a chat_contacts id).
+  const selectableContacts = useMemo(
+    () => filteredConversations.filter((conversation) => conversation.contactId != null),
+    [filteredConversations]
+  );
+
   const selectedConversation = conversations.find(
     (conversation) => conversation.contactPhone === selectedPhone
   );
@@ -1591,6 +1597,23 @@ export default function Inbox() {
     });
   };
   const clearSelection = () => setSelectedChatIds(new Set());
+
+  // "Select all" reflects every selectable conversation in the current filter.
+  const allSelected =
+    selectableContacts.length > 0 &&
+    selectableContacts.every((conversation) =>
+      selectedChatIds.has(conversation.contactId as number)
+    );
+  const someSelected = selectedChatIds.size > 0 && !allSelected;
+  const toggleSelectAll = () => {
+    if (allSelected) {
+      clearSelection();
+      return;
+    }
+    setSelectedChatIds(
+      new Set(selectableContacts.map((conversation) => conversation.contactId as number))
+    );
+  };
 
   const bulkActionMutation = useMutation({
     mutationFn: async ({ action, targetId }: { action: BulkAction; targetId?: number | null }) => {
@@ -2552,10 +2575,34 @@ export default function Inbox() {
         <Card className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="space-y-2 border-b p-3">
           <div className="flex items-center justify-between">
-            <h1 className="flex items-center gap-2 text-lg font-semibold">
-              <MessageSquare className="h-5 w-5" />
-              Inbox
-            </h1>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleSelectAll}
+                aria-label={
+                  allSelected ? "Deselect all conversations" : "Select all conversations"
+                }
+                aria-pressed={allSelected}
+                title={allSelected ? "Clear selection" : "Select all"}
+                className={cn(
+                  "flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors",
+                  allSelected
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-muted-foreground/40 bg-background text-muted-foreground hover:border-foreground"
+                )}
+                data-testid="select-all-chats"
+              >
+                {allSelected ? (
+                  <Check className="h-3 w-3" />
+                ) : someSelected ? (
+                  <span className="h-0.5 w-2 rounded bg-current" />
+                ) : null}
+              </button>
+              <h1 className="flex items-center gap-2 text-lg font-semibold">
+                <MessageSquare className="h-5 w-5" />
+                Inbox
+              </h1>
+            </div>
             <div className="flex items-center gap-1">
               <Badge variant="secondary">{conversations.length}</Badge>
               <Button
@@ -2826,7 +2873,7 @@ export default function Inbox() {
             data-testid="bulk-action-bar"
           >
             <span className="px-1 text-xs font-semibold tabular-nums">
-              {selectedChatIds.size} selected
+              {allSelected ? `All ${selectedChatIds.size} selected` : `${selectedChatIds.size} selected`}
             </span>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
