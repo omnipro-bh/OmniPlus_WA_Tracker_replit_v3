@@ -606,6 +606,9 @@ export default function Inbox() {
   const [highlightMessageId, setHighlightMessageId] = useState<number | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [groupsManagerOpen, setGroupsManagerOpen] = useState(false);
+  // Bulk-selection state: the set of `contactId` values currently selected.
+  const [selectedChatIds, setSelectedChatIds] = useState<Set<number>>(new Set());
+  const selectionMode = selectedChatIds.size > 0;
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [editingMessage, setEditingMessage] = useState<InboxMessage | null>(null);
   const [attachment, setAttachment] = useState<{
@@ -1577,6 +1580,44 @@ export default function Inbox() {
     },
   });
 
+  // Bulk selection: apply one action to every selected conversation at once.
+  type BulkAction = "assign" | "assign_department" | "resolve" | "unassign";
+  const toggleChatSelection = (contactId: number) => {
+    setSelectedChatIds((previous) => {
+      const next = new Set(previous);
+      if (next.has(contactId)) next.delete(contactId);
+      else next.add(contactId);
+      return next;
+    });
+  };
+  const clearSelection = () => setSelectedChatIds(new Set());
+
+  const bulkActionMutation = useMutation({
+    mutationFn: async ({ action, targetId }: { action: BulkAction; targetId?: number | null }) => {
+      const res = await apiRequest("POST", "/api/chats/bulk-action", {
+        chatIds: Array.from(selectedChatIds),
+        action,
+        ...(targetId != null ? { targetId } : {}),
+      });
+      return (await res.json()) as { success: boolean; updated: number };
+    },
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      clearSelection();
+      toast({
+        title: "Bulk update applied",
+        description: `${result.updated} conversation${result.updated === 1 ? "" : "s"} updated.`,
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Bulk action failed",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
   const applyLabelsMutation = useMutation({
     mutationFn: async (labelIds: number[]) => {
       const res = await apiRequest(
@@ -2350,18 +2391,43 @@ export default function Inbox() {
   // One row renderer for both the fixed "Pinned" block and the scrollable list.
   const renderConversationRow = (conversation: Conversation) => {
     const active = conversation.contactPhone === selectedPhone;
+    const contactId = conversation.contactId;
+    const selected = contactId != null && selectedChatIds.has(contactId);
     return (
-      <button
+      <div
         key={`${conversation.channelId}-${conversation.contactPhone}`}
-        type="button"
-        onClick={() => setSelectedPhone(conversation.contactPhone)}
         className={cn(
-          "flex w-full items-center gap-2.5 border-b px-3 py-3 text-left transition-colors hover:bg-accent",
+          "group flex w-full items-center border-b transition-colors hover:bg-accent",
           conversation.unreadCount > 0 && "bg-emerald-500/5",
           active && "bg-accent"
         )}
-        data-testid={`chat-conversation-${conversation.contactPhone}`}
       >
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation();
+            if (contactId == null) return;
+            toggleChatSelection(contactId);
+          }}
+          aria-label={selected ? "Deselect conversation" : "Select conversation"}
+          aria-pressed={selected}
+          className={cn(
+            "ml-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-opacity",
+            selected
+              ? "border-primary bg-primary text-primary-foreground opacity-100"
+              : "border-muted-foreground/40 bg-background opacity-0 group-hover:opacity-100",
+            selectionMode && !selected && "opacity-100"
+          )}
+          data-testid={`select-chat-${conversation.contactPhone}`}
+        >
+          {selected && <Check className="h-3 w-3" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => setSelectedPhone(conversation.contactPhone)}
+          className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-3 text-left"
+          data-testid={`chat-conversation-${conversation.contactPhone}`}
+        >
         <ContactAvatar
           name={conversation.contactName}
           phone={conversation.contactPhone}
@@ -2454,7 +2520,8 @@ export default function Inbox() {
             </div>
           )}
         </div>
-      </button>
+        </button>
+      </div>
     );
   };
 
@@ -2482,7 +2549,7 @@ export default function Inbox() {
         )}
 
         {/* Conversation list */}
-        <Card className="flex min-h-0 flex-1 flex-col overflow-hidden">
+        <Card className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="space-y-2 border-b p-3">
           <div className="flex items-center justify-between">
             <h1 className="flex items-center gap-2 text-lg font-semibold">
@@ -2752,6 +2819,101 @@ export default function Inbox() {
             otherConversations.map(renderConversationRow)
           )}
         </ScrollArea>
+
+        {selectionMode && (
+          <div
+            className="absolute inset-x-2 bottom-2 z-20 flex flex-wrap items-center gap-1.5 rounded-lg border bg-popover p-2 shadow-md"
+            data-testid="bulk-action-bar"
+          >
+            <span className="px-1 text-xs font-semibold tabular-nums">
+              {selectedChatIds.size} selected
+            </span>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-xs"
+                  disabled={bulkActionMutation.isPending}
+                  data-testid="bulk-assign-agent"
+                >
+                  <UserRound className="h-3.5 w-3.5" />
+                  Assign
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+                {assignees.map((assignee) => (
+                  <DropdownMenuItem
+                    key={assignee.id}
+                    onSelect={() => bulkActionMutation.mutate({ action: "assign", targetId: assignee.id })}
+                  >
+                    {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {departmentsEnabled && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-1 px-2 text-xs"
+                    disabled={bulkActionMutation.isPending}
+                    data-testid="bulk-assign-department"
+                  >
+                    <Tag className="h-3.5 w-3.5" />
+                    Department
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+                  {departments.map((department) => (
+                    <DropdownMenuItem
+                      key={department.id}
+                      onSelect={() =>
+                        bulkActionMutation.mutate({ action: "assign_department", targetId: department.id })
+                      }
+                    >
+                      {department.name}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={() => bulkActionMutation.mutate({ action: "resolve" })}
+              disabled={bulkActionMutation.isPending}
+              data-testid="bulk-resolve"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              Resolve
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7 gap-1 px-2 text-xs"
+              onClick={() => bulkActionMutation.mutate({ action: "unassign" })}
+              disabled={bulkActionMutation.isPending}
+              data-testid="bulk-unassign"
+            >
+              <UserRound className="h-3.5 w-3.5" />
+              Unassign
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 shrink-0"
+              onClick={clearSelection}
+              aria-label="Clear selection"
+              data-testid="bulk-clear"
+            >
+              <X className="h-4 w-4" />
+            </Button>
+          </div>
+        )}
         </Card>
       </div>
 

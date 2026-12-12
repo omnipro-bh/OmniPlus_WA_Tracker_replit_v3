@@ -1241,6 +1241,135 @@ export function registerInboxRoutes(app: Express) {
     }
   });
 
+  // Bulk actions: apply assign / assign_department / resolve / unassign to many
+  // chats at once. `chatIds` are `chat_contacts.id` values (the conversation
+  // list's `contactId`), so one transaction updates every selected row
+  // atomically and is always scoped to the tenant (`user_id`).
+  app.post("/api/chats/bulk-action", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = effectiveUserId(req);
+      const { chatIds, action, targetId } = req.body ?? {};
+
+      const ids = Array.isArray(chatIds)
+        ? chatIds.map((value: unknown) => Number(value)).filter((n) => Number.isInteger(n) && n > 0)
+        : [];
+      if (ids.length === 0) {
+        return res.status(400).json({ error: "No chats selected" });
+      }
+      if (ids.length > 500) {
+        return res.status(400).json({ error: "Too many chats selected (max 500)" });
+      }
+
+      const validActions = ["assign", "assign_department", "resolve", "unassign"] as const;
+      if (!validActions.includes(action)) {
+        return res.status(400).json({ error: "Invalid action" });
+      }
+
+      const now = new Date();
+
+      // Validate the routing target up front (mirrors the single-chat endpoints).
+      let target: number | null = null;
+      if (action === "assign") {
+        target = parseOptionalId(targetId);
+        if (!target) return res.status(400).json({ error: "Assignee id is required" });
+        const [assignee] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(
+            and(
+              eq(users.id, target),
+              eq(users.status, "active"),
+              or(eq(users.id, userId), eq(users.parentUserId, userId))
+            )
+          )
+          .limit(1);
+        if (!assignee) {
+          return res.status(400).json({ error: "Assignee is not an active member of this team" });
+        }
+      } else if (action === "assign_department") {
+        target = parseOptionalId(targetId);
+        if (!target) return res.status(400).json({ error: "Department id is required" });
+        const [department] = await db
+          .select({ id: departments.id })
+          .from(departments)
+          .where(and(eq(departments.id, target), eq(departments.userId, userId)))
+          .limit(1);
+        if (!department) return res.status(400).json({ error: "Department not found" });
+      }
+
+      let updated = 0;
+
+      await db.transaction(async (tx) => {
+        const scope = and(inArray(chatContacts.id, ids), eq(chatContacts.userId, userId));
+
+        if (action === "assign") {
+          const rows = await tx
+            .update(chatContacts)
+            .set({
+              assignedTo: target,
+              assignedAt: now,
+              // Preserve "who held it before" only when replacing a different owner.
+              lastAssignedTo: sql`CASE WHEN ${chatContacts.assignedTo} IS NOT NULL AND ${chatContacts.assignedTo} <> ${target} THEN ${chatContacts.assignedTo} ELSE ${chatContacts.lastAssignedTo} END`,
+              updatedAt: now,
+            })
+            .where(scope)
+            .returning({ id: chatContacts.id });
+          updated = rows.length;
+        } else if (action === "assign_department") {
+          const rows = await tx
+            .update(chatContacts)
+            .set({ departmentId: target, updatedAt: now })
+            .where(scope)
+            .returning({ id: chatContacts.id });
+          updated = rows.length;
+        } else if (action === "unassign") {
+          const rows = await tx
+            .update(chatContacts)
+            .set({ assignedTo: null, assignedAt: null, updatedAt: now })
+            .where(scope)
+            .returning({ id: chatContacts.id });
+          updated = rows.length;
+        } else {
+          // resolve: close the chat and mark its inbound messages read (matches
+          // the single-chat PATCH /status behaviour).
+          const contacts = await tx
+            .select({
+              channelId: chatContacts.channelId,
+              contactPhone: chatContacts.contactPhone,
+            })
+            .from(chatContacts)
+            .where(scope);
+
+          const rows = await tx
+            .update(chatContacts)
+            .set({ status: "resolved", updatedAt: now })
+            .where(scope)
+            .returning({ id: chatContacts.id });
+          updated = rows.length;
+
+          for (const contact of contacts) {
+            await tx
+              .update(chatMessages)
+              .set({ readAt: now, updatedAt: now })
+              .where(
+                and(
+                  eq(chatMessages.channelId, contact.channelId),
+                  eq(chatMessages.contactPhone, contact.contactPhone),
+                  eq(chatMessages.direction, "in"),
+                  isNull(chatMessages.readAt)
+                )
+              );
+          }
+        }
+      });
+
+      res.json({ success: true, updated });
+    } catch (error: any) {
+      console.error("[Inbox] Bulk action error:", error);
+      res.status(500).json({ error: "Failed to apply bulk action" });
+    }
+  });
+
   // Manual "Sync": re-sync EVERY chat in the channel, not just the newest 30.
   // Returns a job immediately; the client polls GET /api/chats/sync/:jobId so
   // the UI can show "Syncing X of N chats…" and then the per-chat failures.
