@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  buildGroupMember,
   extractInboxContent,
   extractInboxEventEdit,
   extractInboxEventResponse,
@@ -9,6 +10,7 @@ import {
   extractInboxPayload,
   extractInboxReaction,
   groupChatPhone,
+  groupMemberPhone,
   hasInboxSearch,
   inboxMessageChatIds,
   inboxTimestampDate,
@@ -22,6 +24,7 @@ import {
   parseInboxSearch,
   parseVcard,
   secondsToIso,
+  sortGroupMembers,
   toIsoTimestamp,
   EMPTY_INBOX_SEARCH,
 } from "./inbox-helpers";
@@ -533,6 +536,42 @@ test("normalizeGroupParticipants keeps JIDs, cleans phones, dedupes", () => {
 
 test("groupChatPhone reduces a group JID to the chat key", () => {
   assert.equal(groupChatPhone("120363000000000000@g.us"), "120363000000000000");
+});
+
+test("groupMemberPhone returns digits for phone JIDs, null otherwise", () => {
+  assert.equal(groupMemberPhone("97333123456@s.whatsapp.net"), "97333123456");
+  assert.equal(groupMemberPhone("97333123456@c.us"), "97333123456");
+  assert.equal(groupMemberPhone("120363000000000000@g.us"), null);
+  assert.equal(groupMemberPhone("1234567890123@lid"), null);
+  assert.equal(groupMemberPhone(""), null);
+});
+
+test("buildGroupMember prefers the gateway name, then the saved contact name", () => {
+  assert.deepEqual(
+    buildGroupMember({ id: "97333123456@s.whatsapp.net", name: "Sara", isAdmin: true }),
+    { id: "97333123456@s.whatsapp.net", name: "Sara", phone: "97333123456", isAdmin: true, role: "admin" }
+  );
+  assert.deepEqual(
+    buildGroupMember(
+      { id: "97333123456@s.whatsapp.net", name: null, isAdmin: false },
+      "MOHAMMAD SHAHJAMAL AZAD"
+    ),
+    { id: "97333123456@s.whatsapp.net", name: "MOHAMMAD SHAHJAMAL AZAD", phone: "97333123456", isAdmin: false, role: "member" }
+  );
+  assert.deepEqual(
+    buildGroupMember({ id: "1234567890123@lid", name: null, isAdmin: false }),
+    { id: "1234567890123@lid", name: null, phone: null, isAdmin: false, role: "member" }
+  );
+});
+
+test("sortGroupMembers lists admins first, then by label", () => {
+  const members = [
+    buildGroupMember({ id: "3@s.whatsapp.net", name: "Zara", isAdmin: false }),
+    buildGroupMember({ id: "1@s.whatsapp.net", name: "Adam", isAdmin: true }),
+    buildGroupMember({ id: "2@s.whatsapp.net", name: "Bilal", isAdmin: false }),
+  ];
+  const sorted = sortGroupMembers(members).map((member) => member.name);
+  assert.deepEqual(sorted, ["Adam", "Bilal", "Zara"]);
 });
 
 const VCARD_SARA = [

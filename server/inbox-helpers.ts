@@ -1490,6 +1490,64 @@ export function groupChatPhone(groupJid: string): string {
   return groupJid.split("@")[0].replace(/\D/g, "");
 }
 
+/* -------------------------------------------------------------------------- */
+/* Group participants                                                         */
+/* -------------------------------------------------------------------------- */
+
+/** One member of a group as rendered in the Inbox "Members" dialog. */
+export type GroupMember = {
+  /** Full participant id (`<digits>@s.whatsapp.net`, `<id>@lid`, …). */
+  id: string;
+  /** WhatsApp push name or the locally saved contact name; null when unknown. */
+  name: string | null;
+  /** Digits of a phone JID; null for LID-addressed participants. */
+  phone: string | null;
+  isAdmin: boolean;
+  /** Admin vs regular member, for the role column. */
+  role: "admin" | "member";
+};
+
+/**
+ * Phone digits for a participant JID. WhatsApp moved some accounts to LIDs
+ * (`<digits>@lid`), which are privacy identifiers rather than numbers — those
+ * must not be rendered as `+…` phone numbers.
+ */
+export function groupMemberPhone(jid: unknown): string | null {
+  const value = String(jid ?? "").trim();
+  const match = /^([0-9]{6,20})@(?:s\.whatsapp\.net|c\.us)$/i.exec(value);
+  return match ? match[1] : null;
+}
+
+/**
+ * Shape one participant for the UI. The gateway only reports a rank and an id
+ * for most groups, so a locally saved contact name is used when it exists; the
+ * client falls back to the phone number when both are missing.
+ */
+export function buildGroupMember(
+  participant: { id: string; name: string | null; isAdmin: boolean },
+  savedName?: string | null
+): GroupMember {
+  const gatewayName = String(participant.name ?? "").trim();
+  const localName = String(savedName ?? "").trim();
+  return {
+    id: participant.id,
+    name: gatewayName || localName || null,
+    phone: groupMemberPhone(participant.id),
+    isAdmin: participant.isAdmin,
+    role: participant.isAdmin ? "admin" : "member",
+  };
+}
+
+/** Admins first, then by display label (name, else phone, else raw id). */
+export function sortGroupMembers(members: GroupMember[]): GroupMember[] {
+  const label = (member: GroupMember) =>
+    (member.name || member.phone || member.id).toLowerCase();
+  return [...members].sort((a, b) => {
+    if (a.isAdmin !== b.isAdmin) return a.isAdmin ? -1 : 1;
+    return label(a).localeCompare(label(b), undefined, { numeric: true });
+  });
+}
+
 // The conversation list is built in SQL (see loadDbConversations in
 // server/inbox.ts) from `chat_contacts` + `chat_messages`; there is no
 // in-memory merge with WHAPI any more.

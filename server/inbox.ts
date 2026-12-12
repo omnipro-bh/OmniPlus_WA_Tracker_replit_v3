@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { and, desc, eq, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "./db";
 import { chatContacts, chatMessages, channels, departments, users } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
@@ -40,6 +40,7 @@ import {
 import { UPLOADS_ROOT, UPLOADS_URL_PREFIX, resolveUploadPath } from "./uploads";
 import {
   EMPTY_INBOX_SEARCH,
+  buildGroupMember,
   extractInboxEventEdit,
   extractInboxEventResponse,
   extractInboxEventUpdate,
@@ -49,6 +50,7 @@ import {
   parseChatFilter,
   parseChatStatus,
   parseInboxSearch,
+  sortGroupMembers,
   toIsoTimestamp,
   type ChatFilter,
   type InboxConversation,
@@ -2821,10 +2823,70 @@ export function registerInboxRoutes(app: Express) {
 
         const group = await getWhapiGroup(channel.whapiChannelToken, `${phone}@g.us`);
         if (!group) {
-          return res.json({ members: [], name: null });
+          return res.json({ members: [], name: null, available: false });
         }
 
-        res.json({ members: group.participants, name: group.name });
+        // WhatsApp reports only a rank and an id per participant, so fill the
+        // name from the locally saved contact when we have one. Participants
+        // addressed by LID are resolved through `chat_contacts.whapi_lid`.
+        const phones = group.participants
+          .map((participant) => participant.id.split("@")[0].replace(/\D/g, ""))
+          .filter(Boolean);
+        const lids = group.participants
+          .filter((participant) => participant.id.includes("@lid"))
+          .map((participant) => participant.id);
+
+        const [savedByPhone, savedByLid] = await Promise.all([
+          phones.length
+            ? db
+                .select({
+                  phone: chatContacts.contactPhone,
+                  name: chatContacts.contactName,
+                })
+                .from(chatContacts)
+                .where(
+                  and(
+                    eq(chatContacts.channelId, channel.id),
+                    inArray(chatContacts.contactPhone, phones)
+                  )
+                )
+            : Promise.resolve([]),
+          lids.length
+            ? db
+                .select({
+                  lid: chatContacts.whapiLid,
+                  phone: chatContacts.contactPhone,
+                  name: chatContacts.contactName,
+                })
+                .from(chatContacts)
+                .where(
+                  and(eq(chatContacts.channelId, channel.id), inArray(chatContacts.whapiLid, lids))
+                )
+            : Promise.resolve([]),
+        ]);
+
+        const nameByPhone = new Map(
+          savedByPhone
+            .filter((row) => row.name)
+            .map((row) => [row.phone, row.name as string])
+        );
+        const lidRows = new Map(
+          savedByLid.filter((row) => row.lid).map((row) => [row.lid as string, row])
+        );
+
+        const members = group.participants.map((participant) => {
+          const digits = participant.id.split("@")[0].replace(/\D/g, "");
+          const lidRow = lidRows.get(participant.id);
+          const member = buildGroupMember(
+            participant,
+            lidRow?.name ?? nameByPhone.get(digits) ?? null
+          );
+          // A LID participant is a saved contact whose real number we know.
+          if (!member.phone && lidRow?.phone) member.phone = lidRow.phone;
+          return member;
+        });
+
+        res.json({ members: sortGroupMembers(members), name: group.name, available: true });
       } catch (error: any) {
         console.error("[Inbox] Group members error:", error);
         res.status(502).json({ error: "Could not load group members." });

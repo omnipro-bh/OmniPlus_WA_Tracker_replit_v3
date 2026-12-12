@@ -323,7 +323,9 @@ type WhapiTemplate = {
 type GroupMember = {
   id: string;
   name: string | null;
+  phone: string | null;
   isAdmin: boolean;
+  role: "admin" | "member";
 };
 
 type ChatsResponse = {
@@ -593,6 +595,7 @@ export default function Inbox() {
   const [markUnreadDraft, setMarkUnreadDraft] = useState(false);
   const [highlightMessageId, setHighlightMessageId] = useState<number | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
+  const [membersSearch, setMembersSearch] = useState("");
   const [groupsManagerOpen, setGroupsManagerOpen] = useState(false);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [editingMessage, setEditingMessage] = useState<InboxMessage | null>(null);
@@ -819,6 +822,7 @@ export default function Inbox() {
   const { data: membersData, isLoading: membersLoading } = useQuery<{
     members: GroupMember[];
     name: string | null;
+    available?: boolean;
   }>({
     queryKey: ["/api/chats", selectedPhone, "members", selectedChannelId],
     queryFn: () =>
@@ -828,6 +832,18 @@ export default function Inbox() {
     enabled: membersOpen && selectedPhone !== null && selectedChannelId !== null,
   });
   const groupMembers = membersData?.members ?? [];
+  // Large groups are common; the dialog filters locally so it stays instant.
+  const visibleGroupMembers = useMemo(() => {
+    const query = membersSearch.trim().toLowerCase();
+    if (!query) return groupMembers;
+    return groupMembers.filter((member) => {
+      const label = member.name || member.phone || member.id;
+      return (
+        label.toLowerCase().includes(query) ||
+        (member.phone ?? "").includes(query.replace(/[^\d]/g, ""))
+      );
+    });
+  }, [groupMembers, membersSearch]);
 
   // WHAPI templates (the "Templates" tab), loaded on demand for the composer.
   const { data: whapiTemplates = [], isLoading: templatesLoading } = useQuery<
@@ -4631,10 +4647,18 @@ export default function Inbox() {
       />
 
       {/* Group members */}
-      <Dialog open={membersOpen} onOpenChange={setMembersOpen}>
+      <Dialog
+        open={membersOpen}
+        onOpenChange={(open) => {
+          setMembersOpen(open);
+          if (!open) setMembersSearch("");
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>{membersData?.name || selectedConversation?.contactName || "Group members"}</DialogTitle>
+            <DialogTitle>
+              {membersData?.name || selectedConversation?.contactName || "Group members"}
+            </DialogTitle>
             <DialogDescription>
               {groupMembers.length > 0
                 ? `${groupMembers.length} participant${groupMembers.length === 1 ? "" : "s"}`
@@ -4648,35 +4672,69 @@ export default function Inbox() {
             </div>
           ) : groupMembers.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">
-              No members found for this group.
+              No participants are visible for this group. WhatsApp only shares the member
+              list with accounts that are in the group.
             </p>
           ) : (
-            <ScrollArea className="max-h-80">
-              <ul className="space-y-1 pr-2">
-                {groupMembers.map((member) => (
-                  <li
-                    key={member.id}
-                    className="flex items-center gap-2 rounded-md px-2 py-1.5"
-                    data-testid="group-member-row"
-                  >
-                    <ContactAvatar
-                      name={member.name}
-                      phone={member.id.split("@")[0]}
-                      src={null}
-                      className="h-7 w-7 text-xs"
-                    />
-                    <span className="min-w-0 flex-1 truncate text-sm">
-                      {member.name || member.id.split("@")[0]}
-                    </span>
-                    {member.isAdmin && (
-                      <Badge variant="secondary" className="h-5 px-1.5 text-[10px]">
-                        Admin
-                      </Badge>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </ScrollArea>
+            <div className="space-y-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  value={membersSearch}
+                  onChange={(event) => setMembersSearch(event.target.value)}
+                  placeholder="Search by name or number"
+                  className="h-8 pl-8 text-xs"
+                  data-testid="input-members-search"
+                />
+              </div>
+              {visibleGroupMembers.length === 0 ? (
+                <p className="py-4 text-center text-xs text-muted-foreground">
+                  No member matches “{membersSearch.trim()}”.
+                </p>
+              ) : (
+                <ScrollArea className="max-h-80">
+                  <ul className="space-y-1 pr-2">
+                    {visibleGroupMembers.map((member) => {
+                      const phone = member.phone;
+                      const label = member.name || (phone ? `+${phone}` : member.id);
+                      return (
+                        <li
+                          key={member.id}
+                          className="flex items-center gap-2 rounded-md px-2 py-1.5"
+                          data-testid="group-member-row"
+                        >
+                          <ContactAvatar
+                            name={member.name}
+                            phone={phone ?? member.id.split("@")[0]}
+                            src={null}
+                            className="h-7 w-7 text-xs"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-sm leading-tight">{label}</p>
+                            {phone && (
+                              <a
+                                href={`tel:+${phone}`}
+                                className="block truncate text-[11px] text-muted-foreground underline-offset-2 hover:underline"
+                                data-testid="group-member-phone"
+                              >
+                                +{phone}
+                              </a>
+                            )}
+                          </div>
+                          <Badge
+                            variant={member.isAdmin ? "default" : "secondary"}
+                            className="h-5 shrink-0 px-1.5 text-[10px]"
+                            data-testid="group-member-role"
+                          >
+                            {member.isAdmin ? "Admin" : "Member"}
+                          </Badge>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </ScrollArea>
+              )}
+            </div>
           )}
         </DialogContent>
       </Dialog>
