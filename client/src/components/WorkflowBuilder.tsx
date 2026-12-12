@@ -80,6 +80,7 @@ import {
   Search,
   FileSpreadsheet,
   Sparkles,
+  Hand,
 } from 'lucide-react';
 
 /** A single draggable entry in the node palette. */
@@ -190,6 +191,13 @@ export const nodeTypes = {
       icon: Sparkles,
       cost: 0,
       description: 'Reply with an AI model (DeepSeek or Groq) and store the answer in a variable'
+    },
+    {
+      id: 'action.handover',
+      label: 'Handover',
+      icon: Hand,
+      cost: 0,
+      description: 'Hand the chat to a human: apply a label, assign an agent/department, and optionally resolve'
     },
   ],
   INPUTS: [

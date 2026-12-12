@@ -72,6 +72,20 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
     enabled: nodeType === 'booking.book_appointment' || nodeType === 'booking.check_bookings',
   });
 
+  // Handover node targets: labels, assignees, departments.
+  const { data: handoverLabels = [] } = useQuery<Array<{ id: number; name: string; color: string }>>({
+    queryKey: ['/api/labels'],
+    enabled: nodeType === 'action.handover',
+  });
+  const { data: handoverAssignees = [] } = useQuery<{ assignees: Array<{ id: number; name: string; isOwner: boolean }> }>({
+    queryKey: ['/api/chats/assignees'],
+    enabled: nodeType === 'action.handover',
+  });
+  const { data: handoverDepartmentsData } = useQuery<{ departments: Array<{ id: number; name: string }> }>({
+    queryKey: ['/api/departments'],
+    enabled: nodeType === 'action.handover',
+  });
+
   // Filter for ACTIVE and AUTHORIZED channels only
   const activeChannels = channels.filter(
     (ch) => ch.status === 'ACTIVE' && ch.authStatus === 'AUTHORIZED'
@@ -1884,6 +1898,78 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
         </div>
         <Separator />
         <TestButton />
+      </div>
+    );
+  }
+
+  // Handover Node Configuration
+  if (nodeType === 'action.handover') {
+    const assignees = (handoverAssignees as any)?.assignees ?? [];
+    const departments = (handoverDepartmentsData as any)?.departments ?? [];
+    const labels = handoverLabels ?? [];
+    return (
+      <div className="space-y-4">
+        <p className="text-sm text-muted-foreground">
+          Hand the conversation to a human agent. The selected actions are applied
+          to the chat when this node is reached, and the chatbot flag is cleared.
+        </p>
+        <div>
+          <Label>Add label</Label>
+          <Select
+            value={config.labelId ? String(config.labelId) : 'none'}
+            onValueChange={(value) => updateConfig('labelId', value === 'none' ? null : Number(value))}
+          >
+            <SelectTrigger><SelectValue placeholder="No label" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">No label</SelectItem>
+              {labels.map((label) => (
+                <SelectItem key={label.id} value={String(label.id)}>{label.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label>Assign to user</Label>
+          <Select
+            value={config.agentId ? String(config.agentId) : 'none'}
+            onValueChange={(value) => updateConfig('agentId', value === 'none' ? null : Number(value))}
+          >
+            <SelectTrigger><SelectValue placeholder="No agent" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">No agent</SelectItem>
+              {assignees.map((assignee: any) => (
+                <SelectItem key={assignee.id} value={String(assignee.id)}>
+                  {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label>Assign to department</Label>
+          <Select
+            value={config.departmentId ? String(config.departmentId) : 'none'}
+            onValueChange={(value) => updateConfig('departmentId', value === 'none' ? null : Number(value))}
+          >
+            <SelectTrigger><SelectValue placeholder="No department" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">No department</SelectItem>
+              {departments.map((department: any) => (
+                <SelectItem key={department.id} value={String(department.id)}>{department.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id="handover-resolved"
+            checked={config.resolved === true}
+            onCheckedChange={(checked) => updateConfig('resolved', checked === true)}
+          />
+          <Label htmlFor="handover-resolved" className="cursor-pointer">
+            Mark as resolved
+          </Label>
+        </div>
       </div>
     );
   }

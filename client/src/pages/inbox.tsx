@@ -114,7 +114,7 @@ type InboxChannel = {
   expiresAt: string | null;
 };
 
-type ChatFilter = "all" | "unread" | "mine" | "unassigned" | "resolved" | "groups";
+type ChatFilter = "all" | "unread" | "mine" | "unassigned" | "resolved" | "groups" | "chatbot";
 type ChatStatus = "open" | "resolved";
 
 /** Progress of a full-channel sync (GET /api/chats/sync/:jobId). */
@@ -141,6 +141,7 @@ type ChatCounts = {
   unassigned: number;
   resolved: number;
   groups: number;
+  chatbot: number;
 };
 
 type Assignee = {
@@ -190,6 +191,7 @@ type Conversation = {
   ephemeral: string | null;
   departmentId: number | null;
   departmentName: string | null;
+  isBotActive: boolean;
 };
 
 type Label = {
@@ -390,6 +392,7 @@ const FILTER_TABS: Array<{ key: ChatFilter; label: string; testId: string }> = [
 
 const MORE_FILTER_TABS: Array<{ key: ChatFilter; label: string; testId: string }> = [
   { key: "unassigned", label: "Unassigned", testId: "tab-inbox-unassigned" },
+  { key: "chatbot", label: "Chatbot", testId: "tab-inbox-chatbot" },
   { key: "resolved", label: "Resolved", testId: "tab-inbox-resolved" },
   { key: "groups", label: "Groups", testId: "tab-inbox-groups" },
 ];
@@ -756,7 +759,11 @@ export default function Inbox() {
                 )
               : filter === "groups"
                 ? allConversations.filter((conversation) => conversation.isGroup)
-                : openOneToOne;
+                : filter === "chatbot"
+                  ? allConversations.filter(
+                      (conversation) => !conversation.isGroup && conversation.isBotActive
+                    )
+                  : openOneToOne;
 
     // Pinned chats float to the top, then newest activity first.
     return [...list].sort((a, b) => {
@@ -783,6 +790,9 @@ export default function Inbox() {
         (conversation) => !conversation.isGroup && conversation.status === "resolved"
       ).length,
       groups: allConversations.filter((conversation) => conversation.isGroup).length,
+      chatbot: allConversations.filter(
+        (conversation) => !conversation.isGroup && conversation.isBotActive
+      ).length,
     };
   }, [allConversations, identityId]);
 

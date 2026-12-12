@@ -756,6 +756,7 @@ export interface InboxChatCounts {
   unassigned: number;
   resolved: number;
   groups: number;
+  chatbot: number;
 }
 
 /**
@@ -827,7 +828,10 @@ async function loadChatCounts(
       COUNT(*) FILTER (
         WHERE COALESCE(ct.status, 'open') = 'resolved' AND COALESCE(ct.is_group, false) = false
       )::int AS "resolved",
-      COUNT(*) FILTER (WHERE ct.is_group = true)::int AS "groups"
+      COUNT(*) FILTER (WHERE ct.is_group = true)::int AS "groups",
+      COUNT(*) FILTER (
+        WHERE COALESCE(ct.is_bot_active, false) = true AND COALESCE(ct.is_group, false) = false
+      )::int AS "chatbot"
     FROM contacts ct
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
@@ -841,6 +845,7 @@ async function loadChatCounts(
     unassigned: Number(row.unassigned ?? 0),
     resolved: Number(row.resolved ?? 0),
     groups: Number(row.groups ?? 0),
+    chatbot: Number(row.chatbot ?? 0),
   };
 }
 
@@ -872,13 +877,15 @@ async function loadDbConversations(
       ? sql`TRUE`
       : filter === "groups"
         ? sql`ct.is_group = true`
-        : filter === "resolved"
-          ? sql`${statusExpr} = 'resolved' AND ${notGroup}`
-          : filter === "unassigned"
-            ? sql`${statusExpr} = 'open' AND ct.assigned_to IS NULL AND ${notGroup}`
-            : filter === "mine"
-              ? sql`${statusExpr} = 'open' AND ct.assigned_to = ${identityId} AND ${notGroup}`
-              : sql`${statusExpr} = 'open' AND ${notGroup}`;
+        : filter === "chatbot"
+          ? sql`COALESCE(ct.is_bot_active, false) = true AND ${notGroup}`
+          : filter === "resolved"
+            ? sql`${statusExpr} = 'resolved' AND ${notGroup}`
+            : filter === "unassigned"
+              ? sql`${statusExpr} = 'open' AND ct.assigned_to IS NULL AND ${notGroup}`
+              : filter === "mine"
+                ? sql`${statusExpr} = 'open' AND ct.assigned_to = ${identityId} AND ${notGroup}`
+                : sql`${statusExpr} = 'open' AND ${notGroup}`;
 
   // Command-palette search. Each clause is AND-ed with the tab filter, so
   // `label:VIP` inside the "Mine" tab narrows that tab instead of escaping it.
@@ -993,7 +1000,8 @@ async function loadDbConversations(
       ct.muted_until AS "mutedUntil",
       ct.ephemeral AS "ephemeral",
       ct.department_id AS "departmentId",
-      d.name AS "departmentName"
+      d.name AS "departmentName",
+      COALESCE(ct.is_bot_active, false) AS "isBotActive"
     FROM contacts ct
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
@@ -1065,6 +1073,7 @@ async function loadDbConversations(
     status: parseChatStatus(row.status),
     departmentId: row.departmentId == null ? null : Number(row.departmentId),
     departmentName: (row.departmentName as string | null) ?? null,
+    isBotActive: Boolean(row.isBotActive),
     contactId: row.contactId == null ? null : Number(row.contactId),
     labels: labelsByContact.get(Number(row.contactId)) ?? [],
     pinned: Boolean(row.pinned),
@@ -2460,6 +2469,18 @@ export function registerInboxRoutes(app: Express) {
               eq(chatContacts.channelId, channel.id),
               eq(chatContacts.contactPhone, phone),
               isNull(chatContacts.assignedTo)
+            )
+          );
+
+        // A human reply hands the chat back to the agent and clears the chatbot
+        // flag (drives the Inbox "Chatbot" filter).
+        await db
+          .update(chatContacts)
+          .set({ isBotActive: false, updatedAt: now })
+          .where(
+            and(
+              eq(chatContacts.channelId, channel.id),
+              eq(chatContacts.contactPhone, phone)
             )
           );
 

@@ -711,6 +711,9 @@ export const chatContacts = pgTable("chat_contacts", {
   deviceType: text("device_type"),
   // "open" | "resolved" (Stage 2).
   status: text("status").notNull().default("open"),
+  // True while a chatbot/workflow is actively handling this conversation. Set
+  // when a workflow starts responding and cleared when a human agent replies.
+  isBotActive: boolean("is_bot_active").notNull().default(false),
   // Chat-level WhatsApp settings (Stage 4): pinned to the top of the chat list,
   // muted until a timestamp (NULL = unmuted), and disappearing-message TTL
   // ("none" | "day" | "week" | "quarter"). Mirrored locally for the UI.

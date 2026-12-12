@@ -1381,6 +1381,8 @@ export interface InboxConversation {
   // Stage 2 (Departments): routed department of the conversation.
   departmentId: number | null;
   departmentName: string | null;
+  // True while a chatbot/workflow is actively handling this conversation.
+  isBotActive: boolean;
   // Stage 3: the `chat_contacts` row (null when the chat only exists as
   // messages) and the labels applied to this conversation.
   contactId: number | null;
@@ -1409,9 +1411,22 @@ export type ChatStatus = "open" | "resolved";
  * - resolved:   resolved 1:1 conversations
  * - groups:     group chats (isolated from the 1:1 tabs)
  */
-export type ChatFilter = "all" | "mine" | "unassigned" | "resolved" | "groups";
+export type ChatFilter =
+  | "all"
+  | "mine"
+  | "unassigned"
+  | "resolved"
+  | "groups"
+  | "chatbot";
 
-export const CHAT_FILTERS: readonly ChatFilter[] = ["all", "mine", "unassigned", "resolved", "groups"];
+export const CHAT_FILTERS: readonly ChatFilter[] = [
+  "all",
+  "mine",
+  "unassigned",
+  "resolved",
+  "groups",
+  "chatbot",
+];
 
 /** Normalise the `?filter=` query string; unknown/missing values fall back to "all". */
 export function parseChatFilter(value: unknown): ChatFilter {

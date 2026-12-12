@@ -69,6 +69,7 @@ export type TraceOutcome =
   | 'http'
   | 'sheets'
   | 'ai'
+  | 'handover'
   | 'awaiting'
   | 'stopped'
   | 'error';
@@ -145,6 +146,13 @@ export interface FlowHost {
     context: any,
     userMessage?: string
   ): Promise<HttpRunResult>;
+
+  /**
+   * Execute a Handover node (`action.handover`): apply a label / assign an
+   * agent / route a department / resolve the chat, then continue via `success`.
+   * Optional — a host that omits it stops with `unsupported_node`.
+   */
+  runHandover?(node: any, nodeId: string, context: any): Promise<HttpRunResult>;
 
   /** Persist context/cursor. `mode` is chosen by the node type (see PersistMode). */
   persist(context: any, cursor: string | null, mode: PersistMode): Promise<void>;
@@ -722,6 +730,52 @@ export async function runFlow(options: RunOptions): Promise<RunResult> {
         const nextNodeId = getNextNodeBySingleEdge(nodeId, edges);
         if (!nextNodeId) {
           console.log(`[Set Variable] Node ${nodeId} has no outgoing edge - workflow ends here`);
+          status = 'done';
+          stopReason = 'no_next_node';
+          cursor = null;
+          break;
+        }
+
+        cursor = nextNodeId;
+        continue;
+      }
+
+      // ── Handover (apply label/agent/department/resolved) ───────────────
+      if (nodeType === 'action.handover') {
+        if (!host.runHandover) {
+          emit({
+            nodeId,
+            nodeType,
+            outcome: 'stopped',
+            ms: Date.now() - startedAt,
+            detail: { reason: 'unsupported_node' },
+          });
+          console.warn(
+            `[Flow] Handover node "${nodeType}" (${nodeId}) is not supported here - stopping.`
+          );
+          status = 'stopped';
+          stopReason = 'unsupported_node';
+          cursor = nodeId;
+          break;
+        }
+
+        const handoverResult = await host.runHandover(node, nodeId, context);
+        context = handoverResult.context ?? context;
+
+        await host.persist(context, nodeId, 'cursor');
+
+        emit({
+          nodeId,
+          nodeType,
+          outcome: 'handover',
+          handle: 'success',
+          ms: Date.now() - startedAt,
+          detail: handoverResult.detail || {},
+        });
+
+        const nextNodeId = getNextNodeByHandle(nodeId, 'success', edges);
+        if (!nextNodeId) {
+          console.log(`Handover node ${nodeId} has no success handle connected - workflow ends here`);
           status = 'done';
           stopReason = 'no_next_node';
           cursor = null;

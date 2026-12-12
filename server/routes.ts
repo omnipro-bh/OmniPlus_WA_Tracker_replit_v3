@@ -95,6 +95,7 @@ import { dispatchSandboxBookingTick } from "./workflows/sandbox-booking";
 import { runBookingNode, runBookingStep, isBookingTextStep, type BookingEngine } from "./workflows/booking-engine";
 import { checkIpSessionThrottled, recordIpSession, checkMessageThrottled, recordMessage, checkPollThrottled, recordPoll, checkRestartThrottled, recordRestart } from "./chat-rate-limit";
 import { bootstrapSession, handleChatMessage, getChatMessages, getRecentMessages, restartChatSession, endChatSession } from "./workflows/chat-tick";
+import { applyHandover, setChatBotActive, HandoverError } from "./workflows/handover";
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -8707,6 +8708,41 @@ export function registerRoutes(app: Express) {
     }
   });
 
+  // Handover: apply a label / assign an agent / route to a department / resolve
+  // a conversation in one transaction. Shared by the Workflow "Handover" node.
+  app.post("/api/workflows/handover", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = getEffectiveUserId(req);
+      const phone = String(req.body?.phone ?? "").trim();
+      if (!phone) return res.status(400).json({ error: "phone is required" });
+
+      const channelId = Number(req.body?.channelId);
+      if (!Number.isInteger(channelId) || channelId <= 0) {
+        return res.status(400).json({ error: "channelId is required" });
+      }
+
+      const channel = await storage.getChannel(channelId);
+      if (!channel || channel.userId !== userId) {
+        return res.status(404).json({ error: "Channel not found" });
+      }
+
+      const result = await applyHandover(userId, channel.id, phone, {
+        labelId: req.body?.labelId,
+        agentId: req.body?.agentId,
+        departmentId: req.body?.departmentId,
+        resolved: req.body?.resolved === true,
+      });
+
+      res.json({ success: true, ...result });
+    } catch (error: any) {
+      if (error instanceof HandoverError) {
+        return res.status(400).json({ error: error.message });
+      }
+      console.error("[Handover] error:", error);
+      res.status(500).json({ error: "Failed to apply handover" });
+    }
+  });
+
   // Update workflow label management settings
   app.patch("/api/workflows/:id/label-settings", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
@@ -12063,7 +12099,11 @@ export function registerRoutes(app: Express) {
         console.log(`Ignoring group message from chat_id: ${chatId}`);
         return res.json({ success: true, message: "Group messages are not supported by workflows" });
       }
-      
+
+      // A live workflow turn means the chatbot is now handling this chat (drives
+      // the Inbox "Chatbot" filter). A human reply clears it.
+      void setChatBotActive(activeWorkflow.userId, phone, true);
+
       // Determine message type and extract button/list ID
       let messageType: "text" | "button_reply" | "other" = "other";
       let rawButtonId = "";
@@ -13068,6 +13108,50 @@ export function registerRoutes(app: Express) {
                     nextHandle: aiResult.nextHandle,
                     context: aiResult.stateUpdate,
                   };
+                },
+
+                runHandover: async (node, nodeId, ctx) => {
+                  const config = node?.data?.config || {};
+                  const userChannels = await storage.getChannelsForUser(activeWorkflow.userId);
+                  const channel = userChannels.find(
+                    (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED"
+                  );
+                  if (!channel) {
+                    return {
+                      ok: false,
+                      nextHandle: 'error',
+                      context: ctx,
+                      detail: { reason: 'no_active_channel' },
+                    };
+                  }
+
+                  try {
+                    const result = await applyHandover(activeWorkflow.userId, channel.id, phone, {
+                      labelId: config.labelId,
+                      agentId: config.agentId,
+                      departmentId: config.departmentId,
+                      resolved: config.resolved,
+                    });
+                    executionLog.responsesSent.push({
+                      nodeId,
+                      nodeType: 'action.handover',
+                      success: true,
+                      result,
+                    });
+                    return {
+                      ok: true,
+                      nextHandle: 'success',
+                      context: ctx,
+                      detail: { result },
+                    };
+                  } catch (error: any) {
+                    return {
+                      ok: false,
+                      nextHandle: 'error',
+                      context: ctx,
+                      detail: { reason: error?.message || 'handover_failed' },
+                    };
+                  }
                 },
 
                 persist: async (ctx, cursor, mode) => {
@@ -14436,6 +14520,29 @@ export function registerRoutes(app: Express) {
           nextHandle: aiResult.nextHandle,
           context: aiResult.stateUpdate,
         };
+      },
+
+      runHandover: async (node, nodeId, ctx) => {
+        const config = node?.data?.config || {};
+        const userChannels = await storage.getChannelsForUser(activeWorkflow.userId);
+        const channel = userChannels.find(
+          (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED"
+        );
+        if (!channel) {
+          return { ok: false, nextHandle: 'error', context: ctx, detail: { reason: 'no_active_channel' } };
+        }
+        try {
+          const result = await applyHandover(activeWorkflow.userId, channel.id, phone, {
+            labelId: config.labelId,
+            agentId: config.agentId,
+            departmentId: config.departmentId,
+            resolved: config.resolved,
+          });
+          executionLog.responsesSent.push({ nodeId, nodeType: 'action.handover', success: true, result });
+          return { ok: true, nextHandle: 'success', context: ctx, detail: { result } };
+        } catch (error: any) {
+          return { ok: false, nextHandle: 'error', context: ctx, detail: { reason: error?.message || 'handover_failed' } };
+        }
       },
 
       persist: async (ctx, cursor, mode) => {

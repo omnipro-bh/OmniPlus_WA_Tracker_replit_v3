@@ -23,6 +23,9 @@ export const CustomWorkflowNode = memo(({ data, selected, id }: NodeProps) => {
 
   // Check if this is an AI Agent node (Phase 1: success and error outputs)
   const isAiNode = nodeType === 'action.ai_agent';
+
+  // Handover node — a single success output (hands off to a human).
+  const isHandoverNode = nodeType === 'action.handover';
   
   // Check if this is a Condition node (has true and false outputs)
   const isConditionNode = nodeType === 'condition';
@@ -602,8 +605,33 @@ export const CustomWorkflowNode = memo(({ data, selected, id }: NodeProps) => {
             </div>
           )}
 
-          {/* Default single output handle if no buttons/options and not HTTP/Condition/Booking/Sheets/AI node */}
-          {!hasMultipleOutputs && !isHttpNode && !isSheetsNode && !isAiNode && !isConditionNode && !isBookingNode && (
+          {/* Handover node - single success output */}
+          {isHandoverNode && (
+            <div className="relative mt-3 flex items-center justify-end gap-2 h-6">
+              <Badge
+                variant="secondary"
+                className="text-xs truncate max-w-[140px] bg-green-500/10 text-green-700 dark:text-green-300 border-green-500/20"
+                title="Success"
+              >
+                Success
+              </Badge>
+              <Handle
+                type="source"
+                position={Position.Right}
+                id="success"
+                className="!w-3 !h-3 !bg-green-500 !border-2 !border-white dark:!border-gray-800"
+                style={{
+                  position: 'absolute',
+                  right: '-12px',
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                }}
+              />
+            </div>
+          )}
+
+          {/* Default single output handle if no buttons/options and not HTTP/Condition/Booking/Sheets/AI/Handover node */}
+          {!hasMultipleOutputs && !isHttpNode && !isSheetsNode && !isAiNode && !isConditionNode && !isBookingNode && !isHandoverNode && (
             <Handle
               type="source"
               position={Position.Right}
