@@ -5,7 +5,7 @@ import path from "path";
 import crypto from "crypto";
 import { and, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "./db";
-import { chatContacts, chatMessages, channels, departments, users } from "@shared/schema";
+import { chatContacts, chatLabels, chatMessages, channels, departments, labels, users } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
@@ -1241,14 +1241,15 @@ export function registerInboxRoutes(app: Express) {
     }
   });
 
-  // Bulk actions: apply assign / assign_department / resolve / unassign to many
-  // chats at once. `chatIds` are `chat_contacts.id` values (the conversation
-  // list's `contactId`), so one transaction updates every selected row
-  // atomically and is always scoped to the tenant (`user_id`).
+  // Bulk actions: apply assign / assign_department / resolve / unresolve /
+  // unassign / apply_label to many chats at once. `chatIds` are
+  // `chat_contacts.id` values (the conversation list's `contactId`), so one
+  // transaction updates every selected row atomically and is always scoped to
+  // the tenant (`user_id`).
   app.post("/api/chats/bulk-action", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const userId = effectiveUserId(req);
-      const { chatIds, action, targetId } = req.body ?? {};
+      const { chatIds, action, targetId, labelId } = req.body ?? {};
 
       const ids = Array.isArray(chatIds)
         ? chatIds.map((value: unknown) => Number(value)).filter((n) => Number.isInteger(n) && n > 0)
@@ -1260,7 +1261,14 @@ export function registerInboxRoutes(app: Express) {
         return res.status(400).json({ error: "Too many chats selected (max 500)" });
       }
 
-      const validActions = ["assign", "assign_department", "resolve", "unassign"] as const;
+      const validActions = [
+        "assign",
+        "assign_department",
+        "resolve",
+        "unresolve",
+        "unassign",
+        "apply_label",
+      ] as const;
       if (!validActions.includes(action)) {
         return res.status(400).json({ error: "Invalid action" });
       }
@@ -1269,6 +1277,7 @@ export function registerInboxRoutes(app: Express) {
 
       // Validate the routing target up front (mirrors the single-chat endpoints).
       let target: number | null = null;
+      let labelTarget: number | null = null;
       if (action === "assign") {
         target = parseOptionalId(targetId);
         if (!target) return res.status(400).json({ error: "Assignee id is required" });
@@ -1295,6 +1304,15 @@ export function registerInboxRoutes(app: Express) {
           .where(and(eq(departments.id, target), eq(departments.userId, userId)))
           .limit(1);
         if (!department) return res.status(400).json({ error: "Department not found" });
+      } else if (action === "apply_label") {
+        labelTarget = parseOptionalId(labelId);
+        if (!labelTarget) return res.status(400).json({ error: "Label id is required" });
+        const [label] = await db
+          .select({ id: labels.id })
+          .from(labels)
+          .where(and(eq(labels.id, labelTarget), eq(labels.userId, userId)))
+          .limit(1);
+        if (!label) return res.status(400).json({ error: "Label not found" });
       }
 
       let updated = 0;
@@ -1329,6 +1347,22 @@ export function registerInboxRoutes(app: Express) {
             .where(scope)
             .returning({ id: chatContacts.id });
           updated = rows.length;
+        } else if (action === "unresolve") {
+          const rows = await tx
+            .update(chatContacts)
+            .set({ status: "open", updatedAt: now })
+            .where(scope)
+            .returning({ id: chatContacts.id });
+          updated = rows.length;
+        } else if (action === "apply_label") {
+          // Add the label to every selected chat (idempotent via the unique
+          // (chat_contact_id, label_id) index).
+          const inserted = await tx
+            .insert(chatLabels)
+            .values(ids.map((id) => ({ chatContactId: id, labelId: labelTarget as number })))
+            .onConflictDoNothing({ target: [chatLabels.chatContactId, chatLabels.labelId] })
+            .returning({ id: chatLabels.id });
+          updated = inserted.length;
         } else {
           // resolve: close the chat and mark its inbound messages read (matches
           // the single-chat PATCH /status behaviour).

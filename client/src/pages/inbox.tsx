@@ -1587,7 +1587,13 @@ export default function Inbox() {
   });
 
   // Bulk selection: apply one action to every selected conversation at once.
-  type BulkAction = "assign" | "assign_department" | "resolve" | "unassign";
+  type BulkAction =
+    | "assign"
+    | "assign_department"
+    | "resolve"
+    | "unresolve"
+    | "unassign"
+    | "apply_label";
   const toggleChatSelection = (contactId: number) => {
     setSelectedChatIds((previous) => {
       const next = new Set(previous);
@@ -1604,28 +1610,32 @@ export default function Inbox() {
     selectableContacts.every((conversation) =>
       selectedChatIds.has(conversation.contactId as number)
     );
-  const someSelected = selectedChatIds.size > 0 && !allSelected;
-  const toggleSelectAll = () => {
-    if (allSelected) {
-      clearSelection();
-      return;
-    }
+  const selectAll = () =>
     setSelectedChatIds(
       new Set(selectableContacts.map((conversation) => conversation.contactId as number))
     );
-  };
 
   const bulkActionMutation = useMutation({
-    mutationFn: async ({ action, targetId }: { action: BulkAction; targetId?: number | null }) => {
+    mutationFn: async ({
+      action,
+      targetId,
+      labelId,
+    }: {
+      action: BulkAction;
+      targetId?: number | null;
+      labelId?: number | null;
+    }) => {
       const res = await apiRequest("POST", "/api/chats/bulk-action", {
         chatIds: Array.from(selectedChatIds),
         action,
         ...(targetId != null ? { targetId } : {}),
+        ...(labelId != null ? { labelId } : {}),
       });
       return (await res.json()) as { success: boolean; updated: number };
     },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/labels"] });
       clearSelection();
       toast({
         title: "Bulk update applied",
@@ -2575,34 +2585,10 @@ export default function Inbox() {
         <Card className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <div className="space-y-2 border-b p-3">
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={toggleSelectAll}
-                aria-label={
-                  allSelected ? "Deselect all conversations" : "Select all conversations"
-                }
-                aria-pressed={allSelected}
-                title={allSelected ? "Clear selection" : "Select all"}
-                className={cn(
-                  "flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors",
-                  allSelected
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-muted-foreground/40 bg-background text-muted-foreground hover:border-foreground"
-                )}
-                data-testid="select-all-chats"
-              >
-                {allSelected ? (
-                  <Check className="h-3 w-3" />
-                ) : someSelected ? (
-                  <span className="h-0.5 w-2 rounded bg-current" />
-                ) : null}
-              </button>
-              <h1 className="flex items-center gap-2 text-lg font-semibold">
-                <MessageSquare className="h-5 w-5" />
-                Inbox
-              </h1>
-            </div>
+            <h1 className="flex items-center gap-2 text-lg font-semibold">
+              <MessageSquare className="h-5 w-5" />
+              Inbox
+            </h1>
             <div className="flex items-center gap-1">
               <Badge variant="secondary">{conversations.length}</Badge>
               <Button
@@ -2875,6 +2861,18 @@ export default function Inbox() {
             <span className="px-1 text-xs font-semibold tabular-nums">
               {allSelected ? `All ${selectedChatIds.size} selected` : `${selectedChatIds.size} selected`}
             </span>
+            {!allSelected && (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                onClick={selectAll}
+                data-testid="bulk-select-all"
+              >
+                <ListChecks className="h-3.5 w-3.5" />
+                Select all
+              </Button>
+            )}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -2927,17 +2925,63 @@ export default function Inbox() {
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-7 gap-1 px-2 text-xs"
-              onClick={() => bulkActionMutation.mutate({ action: "resolve" })}
-              disabled={bulkActionMutation.isPending}
-              data-testid="bulk-resolve"
-            >
-              <CheckCircle2 className="h-3.5 w-3.5" />
-              Resolve
-            </Button>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="h-7 gap-1 px-2 text-xs"
+                  disabled={bulkActionMutation.isPending}
+                  data-testid="bulk-apply-label"
+                >
+                  <Tag className="h-3.5 w-3.5" />
+                  Label
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+                {allLabels.length === 0 ? (
+                  <div className="px-2 py-1.5 text-xs text-muted-foreground">No labels yet.</div>
+                ) : (
+                  allLabels.map((label) => (
+                    <DropdownMenuItem
+                      key={label.id}
+                      onSelect={() => bulkActionMutation.mutate({ action: "apply_label", labelId: label.id })}
+                    >
+                      <span
+                        className="mr-2 inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: label.color }}
+                      />
+                      {label.name}
+                    </DropdownMenuItem>
+                  ))
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {filter === "resolved" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                onClick={() => bulkActionMutation.mutate({ action: "unresolve" })}
+                disabled={bulkActionMutation.isPending}
+                data-testid="bulk-unresolve"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Unresolve
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7 gap-1 px-2 text-xs"
+                onClick={() => bulkActionMutation.mutate({ action: "resolve" })}
+                disabled={bulkActionMutation.isPending}
+                data-testid="bulk-resolve"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                Resolve
+              </Button>
+            )}
             <Button
               variant="outline"
               size="sm"
