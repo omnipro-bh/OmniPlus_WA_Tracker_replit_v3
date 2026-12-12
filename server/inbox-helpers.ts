@@ -373,6 +373,11 @@ export interface InboxPayload {
     type: string;
     text: string;
   } | null;
+  /** Sender attribution for group chats (from the message's `from`). */
+  sender?: {
+    /** Digits of a phone JID; null for LID-addressed senders. */
+    phone: string | null;
+  } | null;
   /** Static location shared in the chat. */
   location?: {
     latitude: number;
@@ -1066,6 +1071,13 @@ export function extractInboxPayload(message: WhapiInboxMessage): InboxPayload | 
     sections: null,
     quoted: quotedPayload(message),
   };
+
+  // Group chats need sender attribution: the sender name is already stored as
+  // `contact_name` (from_name), and this keeps the phone for the fallback.
+  const senderPhone = groupMemberPhone(message.from);
+  if (senderPhone) {
+    payload.sender = { phone: senderPhone };
+  }
 
   if (type === "hsm" || type === "template") {
     payload.header =

@@ -2827,8 +2827,9 @@ export function registerInboxRoutes(app: Express) {
         }
 
         // WhatsApp reports only a rank and an id per participant, so fill the
-        // name from the locally saved contact when we have one. Participants
-        // addressed by LID are resolved through `chat_contacts.whapi_lid`.
+        // name from the locally saved contact when we have one. A contact may be
+        // saved under any of the tenant's channels, so match by phone (or LID)
+        // across them rather than just the selected channel.
         const phones = group.participants
           .map((participant) => participant.id.split("@")[0].replace(/\D/g, ""))
           .filter(Boolean);
@@ -2846,7 +2847,7 @@ export function registerInboxRoutes(app: Express) {
                 .from(chatContacts)
                 .where(
                   and(
-                    eq(chatContacts.channelId, channel.id),
+                    eq(chatContacts.userId, userId),
                     inArray(chatContacts.contactPhone, phones)
                   )
                 )
@@ -2860,7 +2861,7 @@ export function registerInboxRoutes(app: Express) {
                 })
                 .from(chatContacts)
                 .where(
-                  and(eq(chatContacts.channelId, channel.id), inArray(chatContacts.whapiLid, lids))
+                  and(eq(chatContacts.userId, userId), inArray(chatContacts.whapiLid, lids))
                 )
             : Promise.resolve([]),
         ]);
