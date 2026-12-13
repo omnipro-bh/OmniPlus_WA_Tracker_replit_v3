@@ -3,6 +3,7 @@ import express, { type Request, Response, NextFunction } from "express";
 import cookieParser from "cookie-parser";
 import path from "path";
 import { registerRoutes } from "./routes";
+import { registerHealthRoutes } from "./health";
 import { setupVite, serveStatic } from "./vite";
 import { log } from "./utils";
 import { seedDatabase } from "./seed";
@@ -105,6 +106,9 @@ app.use((req, res, next) => {
     log(`Seed database error (may be expected if data already exists): ${error}`);
   }
 
+  // Health is registered before the rest so it stays reachable even if a later
+  // route setup throws, and so monitoring never waits on domain logic.
+  registerHealthRoutes(app);
   registerRoutes(app);
 
   const server = (app as any).server;

@@ -60,6 +60,7 @@ import {
 } from "./inbox-helpers";
 import { applyNewsletterPollUpdates, ingestNewsletterPayload } from "./newsletters";
 import { resolveAllowedChannelIds } from "./channel-access";
+import { shedWhenSaturated } from "./health";
 
 /**
  * WHAPI inbox: webhook ingestion + conversation APIs.
@@ -1141,7 +1142,14 @@ export function registerInboxRoutes(app: Express) {
 
   // Sidebar badge + live toast feed. A cursor keeps the poll cheap and makes
   // missed deliveries safe across clock skew: the server owns the time.
-  app.get("/api/inbox/activity", requireAuth, async (req: AuthRequest, res: Response) => {
+  // Checks prior to auth (and therefore prior to any pool acquire): under full
+  // pool saturation this optional poll is shed with a fast 503 so critical
+  // endpoints keep their connections.
+  app.get(
+    "/api/inbox/activity",
+    shedWhenSaturated,
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
     try {
       const userId = effectiveUserId(req);
       const now = new Date();
