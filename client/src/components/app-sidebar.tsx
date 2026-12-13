@@ -250,7 +250,7 @@ export function AppSidebar() {
     // Admins see all pages unless impersonating
     if (user?.role === "admin" && !isImpersonating) return true;
     // AI Studio is gated by its own plan flag, not the page-access matrix.
-    if (item.title === "AI Studio" && !(user as any)?.aiStudioAccess) return false;
+    if (item.title === "AI Studio") return !!(user as any)?.aiStudioAccess;
     if (!item.pageKey) return true;
     return effectivePageAccess[item.pageKey] === true;
   });
