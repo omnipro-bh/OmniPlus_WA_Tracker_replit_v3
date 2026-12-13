@@ -18,6 +18,7 @@ import {
 } from "@shared/channel-types";
 import { Badge } from "@/components/ui/badge";
 import type { Channel } from "@shared/schema";
+import { WAIA_NEUTRAL_BILLING_MESSAGE } from "@shared/waia-white-label";
 import { Link } from "wouter";
 
 export default function Channels() {
@@ -554,6 +555,18 @@ export default function Channels() {
                     {channel.daysRemaining || 0}
                   </span>
                 </div>
+
+                {/* Provider billing/trial block: never expose the upstream
+                    provider name or its billing link to the end user. */}
+                {channel.provider === "waia" &&
+                  ((channel as any).sendBlocked === true || channel.status === "PAUSED") && (
+                    <div
+                      className="rounded-md border border-warning/30 bg-warning/10 p-3 text-sm text-warning"
+                      data-testid={`waia-paused-${channel.id}`}
+                    >
+                      {WAIA_NEUTRAL_BILLING_MESSAGE}
+                    </div>
+                  )}
 
                 {/* Status message based on channel state */}
                 {channel.status === "PENDING" && (

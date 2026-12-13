@@ -97,6 +97,11 @@ import { checkIpSessionThrottled, recordIpSession, checkMessageThrottled, record
 import { bootstrapSession, handleChatMessage, getChatMessages, getRecentMessages, restartChatSession, endChatSession } from "./workflows/chat-tick";
 import { applyHandover, setChatBotActive, HandoverError } from "./workflows/handover";
 import { resolveAllowedChannelIds } from "./channel-access";
+import {
+  isWaiaBillingError,
+  publicProviderErrorText,
+} from "@shared/waia-white-label";
+import { markBotSend } from "./bot-marker";
 
 dayjs.extend(utc);
 dayjs.extend(timezone);
@@ -141,10 +146,14 @@ function buildWhatsAppBookingEngine(args: {
     effects: {
       canSend,
       sendText: async (body) => {
-        await messaging.sendMessage(args.activeChannel, args.customerPhone, { kind: "text", body });
+        const response = await messaging.sendMessage(args.activeChannel, args.customerPhone, {
+          kind: "text",
+          body,
+        });
+        markBotSend(response);
       },
       sendList: async (message) => {
-        await messaging.sendMessage(args.activeChannel, args.customerPhone, {
+        const response = await messaging.sendMessage(args.activeChannel, args.customerPhone, {
           kind: "interactive",
           type: "list",
           body: { text: message.body },
@@ -155,6 +164,7 @@ function buildWhatsAppBookingEngine(args: {
             },
           },
         });
+        markBotSend(response);
       },
       saveState: async ({ context, cursor, touch }) => {
         const patch: any = { context, updatedAt: new Date() };
@@ -1432,7 +1442,26 @@ export function registerRoutes(app: Express) {
           ? updatedChannels
           : updatedChannels.filter((channel) => allowedChannelIds.includes(channel.id));
 
-      res.json(visible);
+      // White-label guard: `lastError` is the raw upstream text and must never
+      // reach an end user. They get a boolean instead so the UI can show the
+      // neutral "sending is paused" notice without leaking the provider.
+      const isAdmin = req.user?.role === "admin";
+      res.json(
+        visible.map((channel) => {
+          if (isAdmin) {
+            return {
+              ...channel,
+              sendBlocked: isWaiaBillingError(channel.lastError),
+            };
+          }
+          const safe: any = {
+            ...channel,
+            sendBlocked: isWaiaBillingError(channel.lastError),
+          };
+          delete safe.lastError;
+          return safe;
+        })
+      );
     } catch (error: any) {
       console.error("Get channels error:", error);
       res.status(500).json({ error: "Failed to fetch channels" });
@@ -2981,10 +3010,17 @@ export function registerRoutes(app: Express) {
           errorMessage = whapiError;
         }
         
+        // Never persist or return raw upstream billing text to the end user.
+        const publicError =
+          publicProviderErrorText(errorMessage) ?? "Failed to send message";
+        if (isWaiaBillingError(errorMessage)) {
+          await storage.updateChannel(channel.id, { lastError: errorMessage });
+        }
+
         // Update message status to failed
         await storage.updateMessage(message.id, {
           status: "FAILED",
-          error: errorMessage
+          error: publicError
         });
 
         // Update job counters and status
@@ -2996,7 +3032,7 @@ export function registerRoutes(app: Express) {
 
         return res.status(500).json({ 
           error: "Failed to send message. Please try again later.",
-          details: errorMessage 
+          details: publicError 
         });
       }
 
@@ -3487,10 +3523,16 @@ export function registerRoutes(app: Express) {
           }
           
           console.error(`[Bulk Send] Extracted error message: ${errorMessage}`);
-          
+
+          if (isWaiaBillingError(errorMessage)) {
+            await storage.updateChannel(channel.id, { lastError: errorMessage });
+          }
+          const publicError =
+            publicProviderErrorText(errorMessage) ?? "Failed to send";
+
           await storage.updateMessage(message.id, { 
             status: "FAILED",
-            error: errorMessage,
+            error: publicError,
           });
           pendingCount--;
           failedCount++;
@@ -3626,7 +3668,13 @@ export function registerRoutes(app: Express) {
 
         if (failureReason) {
           console.error(`[WAIA Bulk ${jobId}] Failed ${message.id} → ${message.to}: ${failureReason}`);
-          await storage.updateMessage(message.id, { status: "FAILED", error: failureReason });
+          if (isWaiaBillingError(failureReason)) {
+            await storage.updateChannel(channel.id, { lastError: failureReason });
+          }
+          await storage.updateMessage(message.id, {
+            status: "FAILED",
+            error: publicProviderErrorText(failureReason) ?? "Failed to send",
+          });
           pendingCount--;
           failedCount++;
           await storage.updateJob(jobId, { pending: pendingCount, failed: failedCount });
@@ -9638,6 +9686,13 @@ export function registerRoutes(app: Express) {
       }
 
       const messages = await storage.getMessagesForJob(jobId);
+      // Rows written before the white-label guard can still hold raw upstream
+      // billing text; sanitize on read so history never leaks it either.
+      const publicMessages = messages.map((message) =>
+        message.error
+          ? { ...message, error: publicProviderErrorText(message.error) }
+          : message
+      );
       
       // Recalculate job statistics from actual message statuses
       let queued = 0, pending = 0, sent = 0, delivered = 0, read = 0, failed = 0, replied = 0;
@@ -9714,7 +9769,7 @@ export function registerRoutes(app: Express) {
         failed,
         replied,
         status: jobStatus,
-        messages,
+        messages: publicMessages,
       };
 
       res.json(response);
@@ -11945,7 +12000,16 @@ export function registerRoutes(app: Express) {
             update.deliveredAt = message.deliveredAt || at;
             update.readAt = message.readAt || at;
           } else if (incoming === "FAILED") {
-            update.error = waia.messageFailureReason(data);
+            // Keep the raw provider text for admins on the channel, but store a
+            // neutral version on the message the end user can see in the Outbox.
+            const rawReason = waia.messageFailureReason(data);
+            update.error = publicProviderErrorText(rawReason);
+            await storage.updateChannel(channel.id, { lastError: rawReason });
+          }
+
+          // Any successful delivery clears a stale channel-level failure.
+          if (incoming !== "FAILED" && channel.lastError) {
+            await storage.updateChannel(channel.id, { lastError: null });
           }
 
           await storage.updateMessage(message.id, update);
@@ -12345,10 +12409,11 @@ export function registerRoutes(app: Express) {
                 const userChannelsForInput = await storage.getChannelsForUser(activeWorkflow.userId);
                 const activeChannelForInput = userChannelsForInput.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
                 if (activeChannelForInput && (activeChannelForInput.whapiChannelToken || activeChannelForInput.waiaConnectionId)) {
-                  await messaging.sendMessage(activeChannelForInput, phone, {
+                  const invalidResponse = await messaging.sendMessage(activeChannelForInput, phone, {
                     kind: "text",
                     body: invalidMessage,
                   });
+                  markBotSend(invalidResponse);
                 }
               } catch (validationSendError: any) {
                 console.error(`[Input.text] Failed to send validation message: ${validationSendError.message}`);
@@ -13503,6 +13568,7 @@ export function registerRoutes(app: Express) {
             
             // Send the message using WHAPI
             const result = await messaging.sendMessage(channel, phone, { kind: "node", nodeType, config });
+            markBotSend(result);
             
             if (result.success) {
               console.log(`[Bulk Webhook] Successfully sent ${nodeType} to ${phone}`);
@@ -13963,6 +14029,7 @@ export function registerRoutes(app: Express) {
     };
 
     const response = await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
+    markBotSend(response);
     await trackSentMessage(workflowId, response?.id, phone, "ai_buttons");
     return response;
   }
@@ -14007,12 +14074,13 @@ export function registerRoutes(app: Express) {
     };
 
     const response = await messaging.sendMessage(activeChannel, phone, { kind: "interactive", ...payload });
+    markBotSend(response);
     await trackSentMessage(workflowId, response?.id, phone, "ai_list");
     return response;
   }
 
   // Helper function to send node message via WHAPI
-  async function sendNodeMessage(phone: string, node: any, workflowUserId: number, workflowId?: number, context?: any): Promise<any> {
+  async function sendNodeMessageInner(phone: string, node: any, workflowUserId: number, workflowId?: number, context?: any): Promise<any> {
     const nodeType = node.data?.type || node.data?.nodeType;
 
     // Resolve {{variable}} placeholders in message text using the current
@@ -14344,6 +14412,18 @@ export function registerRoutes(app: Express) {
 
     console.log(`Unsupported node type: ${nodeType}`);
     return { success: false, message: "Unsupported node type" };
+  }
+
+  /**
+   * Bot send wrapper: every workflow node message is authored by the chatbot.
+   * Marking the provider message id lets the Inbox tag the `from_me` echo as
+   * `sender = 'bot'` (the "Chatbot" filter depends on it). A human reply is
+   * never tagged and lands as `agent`.
+   */
+  async function sendNodeMessage(phone: string, node: any, workflowUserId: number, workflowId?: number, context?: any): Promise<any> {
+    const response = await sendNodeMessageInner(phone, node, workflowUserId, workflowId, context);
+    markBotSend(response);
+    return response;
   }
 
   /**

@@ -2430,6 +2430,22 @@ export default function Admin() {
     enabled: isUserDrawerOpen && !!selectedUserForDrawer?.id,
   });
 
+  // Fetch this user's channels for the User Details drawer. Admin-only: this
+  // endpoint returns the raw provider error (`lastError`) so an admin can see
+  // why a channel is blocked (e.g. a trial/billing failure).
+  const { data: drawerChannels = [] } = useQuery<Channel[]>({
+    queryKey: ["/api/admin/users", selectedUserForDrawer?.id, "channels"],
+    queryFn: async () => {
+      if (!selectedUserForDrawer?.id) return [];
+      const response = await fetch(`/api/admin/users/${selectedUserForDrawer.id}/channels`, {
+        credentials: "include",
+      });
+      if (!response.ok) throw new Error("Failed to fetch channels");
+      return response.json();
+    },
+    enabled: isUserDrawerOpen && !!selectedUserForDrawer?.id,
+  });
+
   // Plan mutations
   const createPlanMutation = useMutation({
     mutationFn: async (planData: any) => {
@@ -5294,6 +5310,51 @@ export default function Admin() {
                   <p className="text-xs text-muted-foreground">Channels Used</p>
                   <p className="font-medium">{selectedUserForDrawer.channelsUsed} / {selectedUserForDrawer.channelsLimit || 0}</p>
                 </div>
+              </div>
+
+              {/* Channels — admin view includes the raw provider error */}
+              <div>
+                <h3 className="text-sm font-semibold mb-2">Channels</h3>
+                {drawerChannels.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">No channels found.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {drawerChannels.map((channel) => (
+                      <div
+                        key={channel.id}
+                        className="rounded-md border bg-card p-3"
+                        data-testid={`drawer-channel-${channel.id}`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{channel.label}</span>
+                          <Badge variant="outline" className="text-xs">
+                            {channel.provider === "waia" ? "WAIA (Coexistence)" : "QR (WHAPI)"}
+                          </Badge>
+                          <StatusBadge status={channel.status} />
+                          <span className="text-xs text-muted-foreground font-mono">{channel.phone}</span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                          <span>Auth: {channel.authStatus}</span>
+                          <span>Days: {channel.daysRemaining || 0}</span>
+                          {channel.expiresAt && (
+                            <span>Expires: {new Date(channel.expiresAt).toLocaleString()}</span>
+                          )}
+                        </div>
+                        {channel.lastError && (
+                          <div className="mt-2 rounded border border-error/30 bg-error/10 p-2">
+                            <p className="text-[11px] font-semibold text-error uppercase">Provider error</p>
+                            <p
+                              className="text-xs text-error break-words font-mono"
+                              data-testid={`drawer-channel-error-${channel.id}`}
+                            >
+                              {channel.lastError}
+                            </p>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
 
               {/* Effective Limits Display */}

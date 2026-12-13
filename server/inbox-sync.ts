@@ -22,6 +22,7 @@ import {
   secondsToIso,
   type WhapiInboxMessage,
 } from "./inbox-helpers";
+import { isBotMessage } from "./bot-marker";
 
 /**
  * WHAPI history sync.
@@ -114,6 +115,9 @@ export function buildChatMessageRow(
     contactPhone: phone,
     contactName: fromMe ? null : message?.from_name?.trim() || null,
     direction: fromMe ? "out" : "in",
+    // Authorship drives the Inbox "Chatbot" filter. Outbound echoes are bot
+    // when we marked the send as a workflow/AI reply, otherwise a human agent.
+    sender: fromMe ? (isBotMessage(providerMessageId) ? "bot" : "agent") : "contact",
     content: extracted.content,
     messageType: extracted.messageType.slice(0, 50),
     mediaId: extracted.media?.id ?? null,

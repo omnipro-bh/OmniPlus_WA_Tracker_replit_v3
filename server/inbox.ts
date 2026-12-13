@@ -506,6 +506,7 @@ export async function processWhapiInboxPayload(
         direction: "in",
         content: call.content,
         messageType: "call",
+        sender: "system",
         payload: { call: call.call },
         createdAt,
         updatedAt: new Date(),
@@ -809,7 +810,9 @@ async function loadChatCounts(
 ): Promise<InboxChatCounts> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
+  const botMessageFilter = channelId ? sql`AND b.channel_id = ${channelId}` : sql``;
   const allowedMsg = allowedChannelsSql("m.channel_id", allowedChannelIds);
+  const allowedBotMsg = allowedChannelsSql("b.channel_id", allowedChannelIds);
   const allowedCt = allowedChannelsSql("ct.channel_id", allowedChannelIds);
 
   const result = await db.execute(sql`
@@ -820,6 +823,19 @@ async function loadChatCounts(
       FROM chat_messages m
       WHERE m.user_id = ${userId} ${messageFilter} ${allowedMsg}
       ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
+    ),
+    -- Mirrors the list query's "bot_last": the last real message per chat,
+    -- ignoring private notes and call logs.
+    bot_last AS (
+      SELECT DISTINCT ON (b.channel_id, b.contact_phone)
+        b.channel_id,
+        b.contact_phone,
+        b.sender
+      FROM chat_messages b
+      WHERE b.user_id = ${userId} ${botMessageFilter} ${allowedBotMsg}
+        AND COALESCE(b.is_private, false) = false
+        AND COALESCE(b.message_type, '') NOT IN ('call', 'note')
+      ORDER BY b.channel_id, b.contact_phone, b.created_at DESC, b.id DESC
     ),
     contacts AS (
       SELECT ct.channel_id, ct.contact_phone, ct.status, ct.assigned_to, ct.is_group, ct.is_bot_active
@@ -845,12 +861,17 @@ async function loadChatCounts(
       )::int AS "resolved",
       COUNT(*) FILTER (WHERE ct.is_group = true)::int AS "groups",
       COUNT(*) FILTER (
-        WHERE COALESCE(ct.is_bot_active, false) = true AND COALESCE(ct.is_group, false) = false
+        WHERE COALESCE(ct.is_bot_active, false) = true
+          AND COALESCE(ct.is_group, false) = false
+          AND COALESCE(bl.sender, '') = 'bot'
       )::int AS "chatbot"
     FROM contacts ct
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
      AND l.contact_phone = ct.contact_phone
+    LEFT JOIN bot_last bl
+      ON bl.channel_id = COALESCE(l.channel_id, ct.channel_id)
+     AND bl.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
   `);
 
   const row = (((result as any).rows ?? []) as Array<Record<string, unknown>>)[0] ?? {};
@@ -884,9 +905,11 @@ async function loadDbConversations(
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
   const unreadFilter = channelId ? sql`AND u.channel_id = ${channelId}` : sql``;
+  const botMessageFilter = channelId ? sql`AND b.channel_id = ${channelId}` : sql``;
   const allowedMsg = allowedChannelsSql("m.channel_id", allowedChannelIds);
   const allowedCt = allowedChannelsSql("ct.channel_id", allowedChannelIds);
   const allowedUnread = allowedChannelsSql("u.channel_id", allowedChannelIds);
+  const allowedBotMsg = allowedChannelsSql("b.channel_id", allowedChannelIds);
   const statusExpr = sql`COALESCE(ct.status, 'open')`;
   const notGroup = sql`COALESCE(ct.is_group, false) = false`;
   const departmentFilter =
@@ -897,7 +920,9 @@ async function loadDbConversations(
       : filter === "groups"
         ? sql`ct.is_group = true`
         : filter === "chatbot"
-          ? sql`COALESCE(ct.is_bot_active, false) = true AND ${notGroup}`
+          ? // Bot is still handling it AND the most recent real message (ignoring
+            // private notes and call logs) was sent by the bot — never a human.
+            sql`COALESCE(ct.is_bot_active, false) = true AND ${notGroup} AND COALESCE(bl.sender, '') = 'bot'`
           : filter === "resolved"
             ? sql`${statusExpr} = 'resolved' AND ${notGroup}`
             : filter === "unassigned"
@@ -970,6 +995,20 @@ async function loadDbConversations(
       WHERE m.user_id = ${userId} ${messageFilter} ${allowedMsg}
       ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
     ),
+    -- Last message that actually represents the conversation: private notes
+    -- and call logs are ignored so an internal note after a bot reply does not
+    -- drop the chat out of the "Chatbot" filter.
+    bot_last AS (
+      SELECT DISTINCT ON (b.channel_id, b.contact_phone)
+        b.channel_id,
+        b.contact_phone,
+        b.sender
+      FROM chat_messages b
+      WHERE b.user_id = ${userId} ${botMessageFilter} ${allowedBotMsg}
+        AND COALESCE(b.is_private, false) = false
+        AND COALESCE(b.message_type, '') NOT IN ('call', 'note')
+      ORDER BY b.channel_id, b.contact_phone, b.created_at DESC, b.id DESC
+    ),
     unread AS (
       SELECT
         u.channel_id,
@@ -1028,6 +1067,9 @@ async function loadDbConversations(
     LEFT JOIN unread un
       ON un.channel_id = COALESCE(l.channel_id, ct.channel_id)
      AND un.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
+    LEFT JOIN bot_last bl
+      ON bl.channel_id = COALESCE(l.channel_id, ct.channel_id)
+     AND bl.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
     JOIN channels ch ON ch.id = COALESCE(l.channel_id, ct.channel_id)
     LEFT JOIN users a ON a.id = ct.assigned_to
     LEFT JOIN users la ON la.id = ct.last_assigned_to
@@ -2155,6 +2197,7 @@ export function registerInboxRoutes(app: Express) {
               direction: "out",
               content: body,
               messageType: "note",
+              sender: "agent",
               isPrivate: true,
               status: null,
               readAt: now,
@@ -2425,6 +2468,9 @@ export function registerInboxRoutes(app: Express) {
             readAt: now,
           };
         }
+
+        // Every row here is an agent's own outbound message.
+        row.sender = "agent";
 
         let saved: any;
         if (editMessageId) {
@@ -2705,6 +2751,9 @@ export function registerInboxRoutes(app: Express) {
             readAt: now,
           };
         }
+
+        // Template sends are agent-initiated.
+        row.sender = "agent";
 
         const [saved] = await db
           .insert(chatMessages)
