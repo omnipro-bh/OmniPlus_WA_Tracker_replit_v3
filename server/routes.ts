@@ -480,6 +480,22 @@ async function recalcJobFromMessages(jobId: number): Promise<void> {
   });
 }
 
+/**
+ * Persist a provider billing/trial failure on the channel (admin-only `lastError`)
+ * and return the end-user-safe message. Non-billing text is scrubbed of the
+ * provider brand/URLs but left otherwise intact; `null` in, `null` out.
+ */
+async function persistAndSanitizeWaiaError(
+  channel: { id: number } | null | undefined,
+  raw: string | null | undefined
+): Promise<string | null> {
+  const text = String(raw ?? "").trim();
+  if (text && isWaiaBillingError(text) && channel?.id) {
+    await storage.updateChannel(channel.id, { lastError: text });
+  }
+  return publicProviderErrorText(text);
+}
+
 export function registerRoutes(app: Express) {
   // ============================================================================
   // PAYPAL INTEGRATION
@@ -1736,6 +1752,11 @@ export function registerRoutes(app: Express) {
       res.json({ channel: updated, connected: isConnected });
     } catch (error: any) {
       console.error("WAIA refresh error:", error);
+      // Keep a billing/trial failure on the channel so the admin drawer can show
+      // the real reason; the response itself stays generic for end users.
+      const channelId = parseInt(req.params.id);
+      const fetchedChannel = Number.isFinite(channelId) ? await storage.getChannel(channelId) : null;
+      await persistAndSanitizeWaiaError(fetchedChannel, waia.friendlyError(error));
       res.status(500).json({ error: "Failed to refresh connection status" });
     }
   });
@@ -1801,11 +1822,35 @@ export function registerRoutes(app: Express) {
       }
 
       const health = waia.buildMetaHealth(sendingStatus, connection);
-      res.json({ health, refreshed, nextRefreshAt, rateLimited, retryAfterSeconds });
+      // A blocked channel can carry the provider's billing/trial text inside
+      // `canSendReason`. Persist it for admins and neutralize it before it
+      // reaches the UI. (`lastSendError` / `payment.recentRejection` are
+      // structured objects, not raw text, so they need no sanitizing.)
+      const billingReason =
+        typeof health.canSendReason === "string" && isWaiaBillingError(health.canSendReason)
+          ? health.canSendReason
+          : null;
+      if (billingReason) {
+        await storage.updateChannel(channel.id, { lastError: billingReason });
+      }
+      health.canSendReason = publicProviderErrorText(health.canSendReason);
+      res.json({
+        health,
+        refreshed,
+        nextRefreshAt,
+        rateLimited,
+        retryAfterSeconds,
+        billingBlocked: !!billingReason,
+      });
     } catch (error: any) {
       console.error("Get channel health error:", error);
       const status = error?.status === 404 ? 404 : 502;
-      res.status(status).json({ error: waia.friendlyError(error) });
+      // Never leak the raw upstream text (which can carry the provider's billing
+      // URL) to the card; persist it for admins and return the neutral message.
+      const channelId = parseInt(req.params.id);
+      const fetchedChannel = Number.isFinite(channelId) ? await storage.getChannel(channelId) : null;
+      const safe = await persistAndSanitizeWaiaError(fetchedChannel, waia.friendlyError(error));
+      res.status(status).json({ error: safe ?? "Failed to load connection status" });
     }
   });
 
@@ -1853,7 +1898,8 @@ export function registerRoutes(app: Express) {
           });
         }
         console.error("[WAIA] force health sync failed:", err?.message);
-        return res.status(502).json({ error: waia.friendlyError(err) });
+        const safe = await persistAndSanitizeWaiaError(channel, waia.friendlyError(err));
+        return res.status(502).json({ error: safe ?? "Failed to request a status sync" });
       }
     } catch (error: any) {
       console.error("Force refresh channel health error:", error);

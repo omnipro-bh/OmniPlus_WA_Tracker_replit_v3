@@ -5,6 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
+import { WAIA_NEUTRAL_BILLING_MESSAGE } from "@shared/waia-white-label";
 import type { WaiaHealthTone, WaiaMetaHealth } from "@shared/waia-health";
 
 interface HealthResponse {
@@ -13,6 +14,7 @@ interface HealthResponse {
   nextRefreshAt: string | null;
   rateLimited: boolean;
   retryAfterSeconds: number | null;
+  billingBlocked?: boolean;
 }
 
 const toneClass: Record<WaiaHealthTone, string> = {
@@ -123,6 +125,15 @@ export function WaiaMetaStatus({
       )}
       {data?.refreshed === false && !data?.rateLimited && (
         <p className="text-xs text-muted-foreground">Meta did not answer the refresh; showing the last read.</p>
+      )}
+
+      {data?.billingBlocked && (
+        <div
+          className="rounded-md border border-warning/30 bg-warning/10 p-2 text-xs text-warning"
+          data-testid={`waia-billing-blocked-${channelId}`}
+        >
+          {WAIA_NEUTRAL_BILLING_MESSAGE}
+        </div>
       )}
 
       {!connectionId ? (

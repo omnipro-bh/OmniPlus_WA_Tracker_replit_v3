@@ -5341,15 +5341,12 @@ export default function Admin() {
                           )}
                         </div>
                         {channel.lastError && (
-                          <div className="mt-2 rounded border border-error/30 bg-error/10 p-2">
-                            <p className="text-[11px] font-semibold text-error uppercase">Provider error</p>
-                            <p
-                              className="text-xs text-error break-words font-mono"
-                              data-testid={`drawer-channel-error-${channel.id}`}
-                            >
-                              {channel.lastError}
-                            </p>
-                          </div>
+                          <p
+                            className="mt-1.5 text-xs text-error break-words font-mono"
+                            data-testid={`drawer-channel-error-${channel.id}`}
+                          >
+                            <span className="font-semibold">Error:</span> {channel.lastError}
+                          </p>
                         )}
                       </div>
                     ))}
