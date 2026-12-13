@@ -123,6 +123,46 @@ function mediaSource(message: InboxMessageLike): string | null {
   return null;
 }
 
+/**
+ * The effective render kind for an attachment. WHAPI reports an image file sent
+ * via the file picker as `type: "document"`, so when a "document" is actually an
+ * image/video/audio (by MIME) we render it as such — otherwise it shows as a
+ * truncated filename instead of a viewable image.
+ */
+function mediaKind(message: InboxMessageLike, mime: string): string {
+  const type = (message.mediaType || message.messageType || "").toLowerCase();
+  if (type === "document" || type === "documentwithcaption") {
+    if (mime.startsWith("image/")) return "image";
+    if (mime.startsWith("video/")) return "video";
+    if (mime.startsWith("audio/")) return "audio";
+  }
+  return type;
+}
+
+/** Shown when an attachment fails to load (e.g. the provider 402/404s media). */
+function AttachmentFallback({
+  message,
+  src,
+}: {
+  message: InboxMessageLike;
+  src: string;
+}) {
+  return (
+    <div className="mb-1 flex items-center gap-2 rounded border border-border bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground">
+      <FileText className="h-4 w-4 shrink-0" />
+      <span className="truncate">{message.mediaFileName || "Attachment unavailable"}</span>
+      <a
+        href={src}
+        target="_blank"
+        rel="noreferrer"
+        className="ml-auto shrink-0 underline underline-offset-2"
+      >
+        Retry
+      </a>
+    </div>
+  );
+}
+
 function mapsUrl(location: { latitude: number; longitude: number }): string {
   return `https://maps.google.com/?q=${location.latitude},${location.longitude}`;
 }
@@ -178,9 +218,11 @@ export function MediaAttachment({
   onMediaLoad?: () => void;
 }) {
   const src = mediaSource(message);
+  const [errored, setErrored] = useState(false);
   if (!src) return null;
 
-  const kind = (message.mediaType || message.messageType || "").toLowerCase();
+  const mime = (message.mediaMimeType || "").toLowerCase();
+  const kind = mediaKind(message, mime);
   const viewOnce = message.payload?.media?.viewOnce === true;
 
   if (kind === "sticker") {
@@ -196,17 +238,41 @@ export function MediaAttachment({
   }
 
   if (kind === "image" || kind === "gif") {
+    if (errored) {
+      return <AttachmentFallback message={message} src={src} />;
+    }
+    const image = (
+      <img
+        src={src}
+        alt={message.caption || "Attachment"}
+        loading="lazy"
+        onLoad={onMediaLoad}
+        onError={() => setErrored(true)}
+        className="mb-1 max-h-64 w-auto max-w-full rounded"
+      />
+    );
+    if (viewOnce) {
+      return (
+        <div className="relative">
+          {image}
+          <ViewOnceBadge />
+        </div>
+      );
+    }
+    // Clickable → open full size in a new tab (the proxy streams the file).
     return (
-      <div className="relative">
-        <img
-          src={src}
-          alt={message.caption || "Attachment"}
-          loading="lazy"
-          onLoad={onMediaLoad}
-          className="mb-1 max-h-64 w-auto max-w-full rounded"
-        />
-        {viewOnce && <ViewOnceBadge />}
-      </div>
+      <a
+        href={src}
+        target="_blank"
+        rel="noreferrer"
+        className="group relative mb-1 block cursor-zoom-in"
+        title="Open image"
+      >
+        {image}
+        <span className="pointer-events-none absolute right-1.5 top-1.5 flex h-5 w-5 items-center justify-center rounded bg-black/55 text-white opacity-0 transition-opacity group-hover:opacity-100">
+          <ExternalLink className="h-3 w-3" />
+        </span>
+      </a>
     );
   }
 
@@ -234,12 +300,12 @@ export function MediaAttachment({
     );
   }
 
+  // Document: download link. `download` forces a save on same-origin (proxy)
+  // URLs; cross-origin media URLs simply open in the browser.
   return (
     <a
       href={src}
-      target="_blank"
-      rel="noreferrer"
-      download={message.mediaFileName || undefined}
+      download={message.mediaFileName || ""}
       className="mb-1 flex items-center gap-2 underline underline-offset-2"
     >
       <FileText className="h-4 w-4 shrink-0" />
