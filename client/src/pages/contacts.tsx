@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { Search, Users } from "lucide-react";
+import { Search, Users, Download } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { apiRequest } from "@/lib/queryClient";
+import { useToast } from "@/hooks/use-toast";
 import {
   Select,
   SelectContent,
@@ -51,15 +54,42 @@ type Channel = { id: number; label: string };
 const SEARCH_DEBOUNCE_MS = 300;
 
 export default function Contacts() {
+  const { toast } = useToast();
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [channelId, setChannelId] = useState<string>("all");
+  const [isExporting, setIsExporting] = useState(false);
 
   // Debounce so typing does not fire a request per keystroke.
   useEffect(() => {
     const id = setTimeout(() => setDebouncedSearch(search.trim()), SEARCH_DEBOUNCE_MS);
     return () => clearTimeout(id);
   }, [search]);
+
+  const { data: me } = useQuery<any>({ queryKey: ["/api/me"] });
+  const contactExport = !!me?.contactExport;
+
+  const handleExportContacts = async () => {
+    setIsExporting(true);
+    try {
+      const res = await apiRequest("GET", "/api/phonebooks/export-contacts");
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "whatsapp-contacts.csv";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.URL.revokeObjectURL(url);
+      toast({ title: "Contacts exported successfully" });
+    } catch (error: any) {
+      const errorMsg = error?.message || "Failed to export contacts";
+      toast({ title: "Export failed", description: errorMsg, variant: "destructive" });
+    } finally {
+      setIsExporting(false);
+    }
+  };
 
   const { data: channels = [] } = useQuery<Channel[]>({
     queryKey: ["/api/channels"],
@@ -126,6 +156,17 @@ export default function Contacts() {
                 ))}
               </SelectContent>
             </Select>
+            {contactExport && (
+              <Button
+                variant="outline"
+                onClick={handleExportContacts}
+                disabled={isExporting}
+                data-testid="button-export-contacts"
+              >
+                <Download className="h-4 w-4 mr-2" />
+                {isExporting ? "Exporting..." : "Export Contacts"}
+              </Button>
+            )}
           </div>
         </CardHeader>
         <CardContent>

@@ -202,6 +202,17 @@ export const plans = pgTable("plans", {
   // WhatsApp Channels (newsletters) gating: list/manage followed channels,
   // publish posts and read poll results. Off by default.
   newsletterAccess: boolean("newsletter_access").notNull().default(false),
+  // Bulk actions (multi-recipient send / broadcast workflows).
+  bulkActions: boolean("bulk_actions").notNull().default(false),
+  // Chatbot-to-human handover in the inbox.
+  chatbotHandover: boolean("chatbot_handover").notNull().default(false),
+  // Unified max media upload size in MB (-1 = unlimited). Supersedes the legacy
+  // per-type maxImageSizeMB / maxVideoSizeMB / maxDocumentSizeMB when set >= 0.
+  mediaUploadLimit: integer("media_upload_limit").notNull().default(-1),
+  // Max number of workflows a user may create (-1 = unlimited).
+  workflowLimit: integer("workflow_limit").notNull().default(-1),
+  // AI Studio (knowledge / scenarios / KPIs) gating.
+  aiStudioAccess: boolean("ai_studio_access").notNull().default(false),
   features: jsonb("features").notNull().default([]), // Array of feature strings (marketing bullets)
   featureFlags: jsonb("feature_flags").notNull().default({
     coexistence: false,

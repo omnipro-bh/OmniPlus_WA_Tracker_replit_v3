@@ -149,7 +149,7 @@ export function AppSidebar() {
       title: "AI Studio",
       url: "/ai-studio",
       icon: Sparkles,
-      pageKey: "workflows",
+      pageKey: "aiStudio",
     },
     {
       title: "Phonebooks",
@@ -249,6 +249,8 @@ export function AppSidebar() {
     if (item.title === "Label Logs" && !labelManagementAllowed) return false;
     // Admins see all pages unless impersonating
     if (user?.role === "admin" && !isImpersonating) return true;
+    // AI Studio is gated by its own plan flag, not the page-access matrix.
+    if (item.title === "AI Studio" && !(user as any)?.aiStudioAccess) return false;
     if (!item.pageKey) return true;
     return effectivePageAccess[item.pageKey] === true;
   });

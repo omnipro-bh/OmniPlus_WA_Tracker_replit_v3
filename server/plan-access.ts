@@ -28,3 +28,14 @@ export async function resolveNewsletterAccess(ownerId: number): Promise<boolean>
   const plan = await storage.getPlan(subscription.planId);
   return !!plan?.newsletterAccess;
 }
+
+/**
+ * Resolve the tenant's AI Studio plan flag. Same rules as the inbox gate: agents
+ * use their owner's plan, and no active subscription means no access.
+ */
+export async function resolveAiStudioAccess(ownerId: number): Promise<boolean> {
+  const subscription = await storage.getActiveSubscriptionForUser(ownerId);
+  if (!subscription) return false;
+  const plan = await storage.getPlan(subscription.planId);
+  return !!plan?.aiStudioAccess;
+}

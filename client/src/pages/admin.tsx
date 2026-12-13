@@ -245,6 +245,36 @@ function SubscriberKeywordsSettings() {
   );
 }
 
+/** The full nav-tab list shown in the plan editor and user-override drawer. */
+const PAGE_ACCESS_ITEMS: Array<{ key: string; label: string }> = [
+  { key: "dashboard", label: "Dashboard" },
+  { key: "channels", label: "Channels" },
+  { key: "inbox", label: "Inbox" },
+  { key: "contacts", label: "Contacts" },
+  { key: "newsletters", label: "Broadcast Channels" },
+  { key: "safetyMeter", label: "Safety Meter" },
+  { key: "send", label: "Send" },
+  { key: "templates", label: "Templates" },
+  { key: "metaTemplates", label: "Meta Templates" },
+  { key: "workflows", label: "Workflows" },
+  { key: "aiStudio", label: "AI Studio" },
+  { key: "phonebooks", label: "Phonebooks" },
+  { key: "subscribers", label: "Subscribers" },
+  { key: "outbox", label: "Outbox" },
+  { key: "logs", label: "Workflow Logs" },
+  { key: "bulkLogs", label: "Bulk Logs" },
+  { key: "labelLogs", label: "Label Logs" },
+  { key: "captureList", label: "Data Capture" },
+  { key: "bookingScheduler", label: "Booking Scheduler" },
+  { key: "pricing", label: "Pricing" },
+  { key: "settings", label: "Settings" },
+  { key: "team", label: "Team" },
+  { key: "admin", label: "Admin" },
+  { key: "balances", label: "Balances" },
+  { key: "whapiSettings", label: "WHAPI Settings" },
+  { key: "coexistenceSettings", label: "Coexistence Settings" },
+];
+
 function DefaultPageAccessSettings() {
   const { toast } = useToast();
   const [pageAccess, setPageAccess] = useState({
@@ -2039,6 +2069,11 @@ export default function Admin() {
     maxImageSizeMB: "5",
     maxVideoSizeMB: "16",
     maxDocumentSizeMB: "10",
+    mediaUploadLimit: "-1",
+    workflowLimit: "-1",
+    bulkActions: false,
+    chatbotHandover: false,
+    aiStudioAccess: false,
     pageAccess: {
       dashboard: true,
       pricing: true,
@@ -2593,6 +2628,11 @@ export default function Admin() {
       maxImageSizeMB: "5",
       maxVideoSizeMB: "16",
       maxDocumentSizeMB: "10",
+      mediaUploadLimit: "-1",
+      workflowLimit: "-1",
+      bulkActions: false,
+      chatbotHandover: false,
+      aiStudioAccess: false,
       pageAccess: {
         dashboard: true,
         pricing: true,
@@ -2709,6 +2749,11 @@ export default function Admin() {
       maxImageSizeMB: String((plan as any).maxImageSizeMB ?? 5),
       maxVideoSizeMB: String((plan as any).maxVideoSizeMB ?? 16),
       maxDocumentSizeMB: String((plan as any).maxDocumentSizeMB ?? 10),
+      mediaUploadLimit: String((plan as any).mediaUploadLimit ?? -1),
+      workflowLimit: String((plan as any).workflowLimit ?? -1),
+      bulkActions: (plan as any).bulkActions === true,
+      chatbotHandover: (plan as any).chatbotHandover === true,
+      aiStudioAccess: (plan as any).aiStudioAccess === true,
       pageAccess: pageAccessWithDefaults as any,
       features: Array.isArray(plan.features) ? plan.features : [],
       featureFlags: {
@@ -2841,6 +2886,12 @@ export default function Admin() {
     const maxVideoSizeMB = Number.isNaN(maxVideoSizeMBRaw) ? 16 : maxVideoSizeMBRaw;
     const maxDocumentSizeMB = Number.isNaN(maxDocumentSizeMBRaw) ? 10 : maxDocumentSizeMBRaw;
 
+    // Unified media upload cap + workflow limit. -1 = unlimited.
+    const mediaUploadLimitRaw = parseInt(planForm.mediaUploadLimit);
+    const workflowLimitRaw = parseInt(planForm.workflowLimit);
+    const mediaUploadLimit = Number.isNaN(mediaUploadLimitRaw) ? -1 : mediaUploadLimitRaw;
+    const workflowLimit = Number.isNaN(workflowLimitRaw) ? -1 : workflowLimitRaw;
+
     // Parse discount percentages - preserve 0% instead of defaulting to legacy values
     console.log("[DiscountParsing] Raw form values:", {
       quarterly: planForm.quarterlyDiscountPercent,
@@ -2907,6 +2958,11 @@ export default function Admin() {
       maxImageSizeMB,
       maxVideoSizeMB,
       maxDocumentSizeMB,
+      mediaUploadLimit,
+      workflowLimit,
+      bulkActions: planForm.bulkActions,
+      chatbotHandover: planForm.chatbotHandover,
+      aiStudioAccess: planForm.aiStudioAccess,
       pageAccess: planForm.pageAccess,
       features: planForm.features.filter(f => f.trim()).map(f => f.trim()),
       featureFlags: planForm.featureFlags,
@@ -4579,7 +4635,7 @@ export default function Admin() {
                 <Label htmlFor="plan-contact-export">Enable Contact Export</Label>
               </div>
               <p className="text-xs text-muted-foreground -mt-2 ml-11">
-                When enabled, users can export up to 500 WhatsApp contacts as a CSV file from the Phonebooks page.
+                When enabled, users can export up to 500 WhatsApp contacts as a CSV file from the Contacts page.
               </p>
 
               {/* WhatsApp Channels (newsletters) Toggle */}
@@ -4595,6 +4651,39 @@ export default function Admin() {
               <p className="text-xs text-muted-foreground -mt-2 ml-11">
                 Shows the Broadcast Channels tab: list followed channels, publish posts (text, media, polls) and read poll votes.
               </p>
+
+              {/* Bulk Actions Toggle */}
+              <div className="space-y-2 flex items-center gap-3">
+                <Switch
+                  id="plan-bulk-actions"
+                  checked={planForm.bulkActions}
+                  onCheckedChange={(checked) => setPlanForm({ ...planForm, bulkActions: !!checked })}
+                  data-testid="switch-plan-bulk-actions"
+                />
+                <Label htmlFor="plan-bulk-actions">Bulk Actions</Label>
+              </div>
+
+              {/* Chatbot Handover Toggle */}
+              <div className="space-y-2 flex items-center gap-3">
+                <Switch
+                  id="plan-chatbot-handover"
+                  checked={planForm.chatbotHandover}
+                  onCheckedChange={(checked) => setPlanForm({ ...planForm, chatbotHandover: !!checked })}
+                  data-testid="switch-plan-chatbot-handover"
+                />
+                <Label htmlFor="plan-chatbot-handover">Chatbot Handover</Label>
+              </div>
+
+              {/* AI Studio Access Toggle */}
+              <div className="space-y-2 flex items-center gap-3">
+                <Switch
+                  id="plan-ai-studio"
+                  checked={planForm.aiStudioAccess}
+                  onCheckedChange={(checked) => setPlanForm({ ...planForm, aiStudioAccess: !!checked })}
+                  data-testid="switch-plan-ai-studio"
+                />
+                <Label htmlFor="plan-ai-studio">AI Studio Access</Label>
+              </div>
             </div>
 
             {/* Limits */}
@@ -4803,7 +4892,7 @@ export default function Admin() {
                       data-testid="checkbox-enable-workflows"
                     />
                     <Label htmlFor="enable-workflows" className="cursor-pointer">
-                      Workflow (Chatbot) Limit
+                      Chatbots Limit
                     </Label>
                   </div>
                   {planForm.enableWorkflows && (
@@ -4816,6 +4905,20 @@ export default function Admin() {
                       data-testid="input-plan-chatbots"
                     />
                   )}
+                </div>
+
+                {/* Workflow Limit */}
+                <div className="space-y-2">
+                  <Label htmlFor="plan-workflow-limit">Workflow Limit</Label>
+                  <Input
+                    id="plan-workflow-limit"
+                    type="number"
+                    placeholder="-1"
+                    value={planForm.workflowLimit}
+                    onChange={(e) => setPlanForm({ ...planForm, workflowLimit: e.target.value })}
+                    data-testid="input-plan-workflow-limit"
+                  />
+                  <p className="text-xs text-muted-foreground">Max workflows a user may create. -1 = unlimited.</p>
                 </div>
 
                 {/* Phonebook Limit */}
@@ -4894,6 +4997,24 @@ export default function Admin() {
                 </div>
               </div>
               
+              <h3 className="text-sm font-semibold mt-4">Media Upload Limit (MB)</h3>
+              <div className="grid grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <Label htmlFor="plan-media-upload">Unified Media Upload Limit (MB)</Label>
+                  <Input
+                    id="plan-media-upload"
+                    type="number"
+                    placeholder="-1"
+                    value={planForm.mediaUploadLimit}
+                    onChange={(e) => setPlanForm({ ...planForm, mediaUploadLimit: e.target.value })}
+                    data-testid="input-plan-media-upload"
+                  />
+                  <p className="text-xs text-muted-foreground">
+                    Caps every upload (image, video, document). -1 = unlimited.
+                  </p>
+                </div>
+              </div>
+
               <h3 className="text-sm font-semibold mt-4">File Size Limits (MB)</h3>
               <div className="grid grid-cols-3 gap-4">
                 <div className="space-y-2">
@@ -4936,246 +5057,27 @@ export default function Admin() {
             <div className="space-y-4">
               <h3 className="text-sm font-semibold">Page Access</h3>
               <div className="grid grid-cols-2 gap-3">
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-dashboard"
-                    checked={planForm.pageAccess.dashboard}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, dashboard: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-dashboard"
-                  />
-                  <Label htmlFor="page-dashboard" className="text-sm font-normal cursor-pointer">
-                    Dashboard
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-pricing"
-                    checked={planForm.pageAccess.pricing}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, pricing: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-pricing"
-                  />
-                  <Label htmlFor="page-pricing" className="text-sm font-normal cursor-pointer">
-                    Pricing
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-channels"
-                    checked={planForm.pageAccess.channels}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, channels: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-channels"
-                  />
-                  <Label htmlFor="page-channels" className="text-sm font-normal cursor-pointer">
-                    Channels
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-safety-meter"
-                    checked={planForm.pageAccess.safetyMeter}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, safetyMeter: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-safety-meter"
-                  />
-                  <Label htmlFor="page-safety-meter" className="text-sm font-normal cursor-pointer">
-                    Safety Meter
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-send"
-                    checked={planForm.pageAccess.send}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, send: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-send"
-                  />
-                  <Label htmlFor="page-send" className="text-sm font-normal cursor-pointer">
-                    Send Messages
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-templates"
-                    checked={planForm.pageAccess.templates}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, templates: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-templates"
-                  />
-                  <Label htmlFor="page-templates" className="text-sm font-normal cursor-pointer">
-                    Templates
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-workflows"
-                    checked={planForm.pageAccess.workflows}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, workflows: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-workflows"
-                  />
-                  <Label htmlFor="page-workflows" className="text-sm font-normal cursor-pointer">
-                    Workflows
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-outbox"
-                    checked={planForm.pageAccess.outbox}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, outbox: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-outbox"
-                  />
-                  <Label htmlFor="page-outbox" className="text-sm font-normal cursor-pointer">
-                    Outbox
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-logs"
-                    checked={planForm.pageAccess.logs}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, logs: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-logs"
-                  />
-                  <Label htmlFor="page-logs" className="text-sm font-normal cursor-pointer">
-                    Workflow Logs
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-bulklogs"
-                    checked={planForm.pageAccess.bulkLogs}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, bulkLogs: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-bulklogs"
-                  />
-                  <Label htmlFor="page-bulklogs" className="text-sm font-normal cursor-pointer">
-                    Bulk Logs
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-capturelist"
-                    checked={planForm.pageAccess.captureList}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, captureList: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-capturelist"
-                  />
-                  <Label htmlFor="page-capturelist" className="text-sm font-normal cursor-pointer">
-                    Data Capture
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-phonebooks"
-                    checked={planForm.pageAccess.phonebooks}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, phonebooks: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-phonebooks"
-                  />
-                  <Label htmlFor="page-phonebooks" className="text-sm font-normal cursor-pointer">
-                    Phonebooks
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-subscribers"
-                    checked={planForm.pageAccess.subscribers}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, subscribers: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-subscribers"
-                  />
-                  <Label htmlFor="page-subscribers" className="text-sm font-normal cursor-pointer">
-                    Subscribers
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-settings"
-                    checked={planForm.pageAccess.settings}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, settings: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-settings"
-                  />
-                  <Label htmlFor="page-settings" className="text-sm font-normal cursor-pointer">
-                    Settings
-                  </Label>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Checkbox
-                    id="page-bookingscheduler"
-                    checked={planForm.pageAccess.bookingScheduler}
-                    onCheckedChange={(checked) =>
-                      setPlanForm({
-                        ...planForm,
-                        pageAccess: { ...planForm.pageAccess, bookingScheduler: !!checked },
-                      })
-                    }
-                    data-testid="checkbox-page-bookingscheduler"
-                  />
-                  <Label htmlFor="page-bookingscheduler" className="text-sm font-normal cursor-pointer">
-                    Booking Scheduler
-                  </Label>
-                </div>
+                {PAGE_ACCESS_ITEMS.map((page) => {
+                  const access = planForm.pageAccess as Record<string, boolean>;
+                  return (
+                    <div key={page.key} className="flex items-center gap-2">
+                      <Checkbox
+                        id={`page-${page.key}`}
+                        checked={!!access[page.key]}
+                        onCheckedChange={(checked) =>
+                          setPlanForm({
+                            ...planForm,
+                            pageAccess: { ...access, [page.key]: !!checked } as any,
+                          })
+                        }
+                        data-testid={`checkbox-page-${page.key}`}
+                      />
+                      <Label htmlFor={`page-${page.key}`} className="text-sm font-normal cursor-pointer">
+                        {page.label}
+                      </Label>
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -5565,23 +5467,7 @@ export default function Admin() {
                   Control which pages this user can access. Checked pages will be accessible, unchecked pages will be hidden.
                 </p>
                 <div className="grid grid-cols-2 gap-3">
-                  {[
-                    { key: "dashboard", label: "Dashboard" },
-                    { key: "pricing", label: "Pricing" },
-                    { key: "channels", label: "Channels" },
-                    { key: "safetyMeter", label: "Safety Meter" },
-                    { key: "send", label: "Send" },
-                    { key: "templates", label: "Templates" },
-                    { key: "workflows", label: "Workflows" },
-                    { key: "outbox", label: "Outbox" },
-                    { key: "logs", label: "Workflow Logs" },
-                    { key: "bulkLogs", label: "Bulk Logs" },
-                    { key: "captureList", label: "Data Capture" },
-                    { key: "bookingScheduler", label: "Booking Scheduler" },
-                    { key: "phonebooks", label: "Phonebooks" },
-                    { key: "subscribers", label: "Subscribers" },
-                    { key: "settings", label: "Settings" },
-                  ].map(({ key, label }) => (
+                  {PAGE_ACCESS_ITEMS.map(({ key, label }) => (
                     <div key={key} className="flex items-center gap-2">
                       <Checkbox
                         id={`page-${key}`}

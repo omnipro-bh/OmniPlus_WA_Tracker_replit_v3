@@ -17,6 +17,7 @@ import { registerAgentRoutes } from "./agents";
 import { registerDepartmentRoutes } from "./departments";
 import { registerGroupRoutes } from "./groups";
 import { registerNewsletterRoutes } from "./newsletters";
+import { resolveAiStudioAccess } from "./plan-access";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
@@ -934,6 +935,15 @@ export function registerRoutes(app: Express) {
         inboxAccess: !!currentPlan?.inboxAccess,
         newsletterAccess: !!currentPlan?.newsletterAccess,
         agentLimit: currentPlan?.agentLimit ?? 0,
+        aiStudioAccess: !!currentPlan?.aiStudioAccess,
+        bulkActions: !!currentPlan?.bulkActions,
+        chatbotHandover: !!currentPlan?.chatbotHandover,
+        mediaUploadLimit: currentPlan?.mediaUploadLimit ?? -1,
+        workflowLimit: currentPlan?.workflowLimit ?? -1,
+        dailySingleMessages: currentPlan?.dailyMessagesLimit ?? -1,
+        dailyBulkMessages: currentPlan?.bulkMessagesLimit ?? -1,
+        contactExport:
+          !!currentPlan?.contactExportEnabled || (user.contactExportAllowed !== false),
         daysBalance: totalDaysRemaining,
         currentSubscription: subscription,
         currentPlan,
@@ -4594,9 +4604,12 @@ export function registerRoutes(app: Express) {
       const buffer = Buffer.from(base64Data, 'base64');
       const fileSizeMB = buffer.length / (1024 * 1024);
 
-      // Check against plan limits
+      // Check against plan limits. A unified `mediaUploadLimit` (>= 0) caps every
+      // file type; otherwise fall back to the legacy per-type limits.
       let maxAllowed = 5; // Default
-      if (fileType === "image") {
+      if (plan.mediaUploadLimit != null && plan.mediaUploadLimit >= 0) {
+        maxAllowed = plan.mediaUploadLimit;
+      } else if (fileType === "image") {
         maxAllowed = plan.maxImageSizeMB || 5;
       } else if (fileType === "video") {
         maxAllowed = plan.maxVideoSizeMB || 16;
@@ -9424,10 +9437,22 @@ export function registerRoutes(app: Express) {
     }
   });
 
+  // AI Studio — plan-gated. The sidebar hides the nav item for tenants without
+  // `aiStudioAccess`; the endpoints below enforce the same gate server-side.
+  async function ensureAiStudioAccess(req: AuthRequest, res: Response): Promise<boolean> {
+    const allowed = await resolveAiStudioAccess(getEffectiveUserId(req));
+    if (!allowed) {
+      res.status(403).json({ error: "Your plan does not include AI Studio." });
+      return false;
+    }
+    return true;
+  }
+
   // AI Studio — workflow-scoped config (Instructions + Persona + Objectives),
   // stored in `settings`.
   app.get("/api/ai-studio/config", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      if (!(await ensureAiStudioAccess(req, res))) return;
       const workflowId = parseInt(String(req.query.workflowId ?? ""));
       if (!Number.isInteger(workflowId)) {
         return res.status(400).json({ error: "workflowId is required" });
@@ -9442,6 +9467,7 @@ export function registerRoutes(app: Express) {
 
   app.put("/api/ai-studio/config", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      if (!(await ensureAiStudioAccess(req, res))) return;
       const { workflowId, instructions, persona, objectives, leadsTab, leadsColumns } = req.body ?? {};
       const wfId = parseInt(String(workflowId ?? ""));
       if (!Number.isInteger(wfId)) {
@@ -9518,6 +9544,7 @@ export function registerRoutes(app: Express) {
 
   app.get("/api/ai-studio/sheets", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      if (!(await ensureAiStudioAccess(req, res))) return;
       const workflowId = parseInt(String(req.query.workflowId ?? ""));
       if (!Number.isInteger(workflowId)) {
         return res.status(400).json({ error: "workflowId is required" });
@@ -9537,6 +9564,7 @@ export function registerRoutes(app: Express) {
 
   app.get("/api/ai-studio/sheets/:tab/rows", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      if (!(await ensureAiStudioAccess(req, res))) return;
       const workflowId = parseInt(String(req.query.workflowId ?? ""));
       if (!Number.isInteger(workflowId)) {
         return res.status(400).json({ error: "workflowId is required" });
@@ -9571,6 +9599,7 @@ export function registerRoutes(app: Express) {
   // AI Studio — list every tab in the connected spreadsheet.
   app.get("/api/ai-studio/sheets/:workflowId/tabs", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      if (!(await ensureAiStudioAccess(req, res))) return;
       const workflowId = parseInt(String(req.params.workflowId ?? ""));
       if (!Number.isInteger(workflowId)) {
         return res.status(400).json({ error: "workflowId is required" });
@@ -9599,6 +9628,7 @@ export function registerRoutes(app: Express) {
   // AI Studio — the header row (columns) of a specific tab.
   app.get("/api/ai-studio/sheets/:workflowId/tabs/:tabName/columns", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      if (!(await ensureAiStudioAccess(req, res))) return;
       const workflowId = parseInt(String(req.params.workflowId ?? ""));
       if (!Number.isInteger(workflowId)) {
         return res.status(400).json({ error: "workflowId is required" });
@@ -9630,6 +9660,7 @@ export function registerRoutes(app: Express) {
 
   app.post("/api/ai-studio/sheets/sync", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      if (!(await ensureAiStudioAccess(req, res))) return;
       const workflowId = parseInt(String(req.body?.workflowId ?? req.query.workflowId ?? ""));
       if (!Number.isInteger(workflowId)) {
         return res.status(400).json({ error: "workflowId is required" });
@@ -9692,6 +9723,7 @@ export function registerRoutes(app: Express) {
   // AI Studio — Scenario Builder: overwrite the Workflow_Steps tab with edited steps.
   app.post("/api/ai-studio/scenarios/:workflowId/steps", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      if (!(await ensureAiStudioAccess(req, res))) return;
       const workflowId = parseInt(String(req.params.workflowId ?? ""));
       if (!Number.isInteger(workflowId)) {
         return res.status(400).json({ error: "workflowId is required" });
@@ -9800,6 +9832,7 @@ export function registerRoutes(app: Express) {
   // AI Studio — KPI aggregations over a workflow's AI traces.
   app.get("/api/ai-studio/kpis", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
+      if (!(await ensureAiStudioAccess(req, res))) return;
       const workflowId = parseInt(String(req.query.workflowId ?? ""));
       if (!Number.isInteger(workflowId)) {
         return res.status(400).json({ error: "workflowId is required" });
