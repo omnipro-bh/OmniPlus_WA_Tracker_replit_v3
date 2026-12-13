@@ -557,7 +557,7 @@ function customerLocalTime(phone: string): string {
 
 // Placeholders produced by the server for media without a caption; the bubble
 // renders the attachment itself, so the text would be redundant.
-const MEDIA_PLACEHOLDER = /^\[(Image|Video|GIF|Audio|Voice message|Sticker|Document.*)\]$/;
+const MEDIA_PLACEHOLDER = /^\[(Image|Video|GIF|Audio|Voice message|Sticker|Document)\]/;
 
 /** One row of the WhatsApp-style "+" attachment menu. */
 function AttachMenuItem({
@@ -3452,6 +3452,9 @@ export default function Inbox() {
                     const isCall = (message.messageType || "").toLowerCase() === "call";
                     const isSticker =
                       (message.mediaType || message.messageType || "").toLowerCase() === "sticker";
+                    const isMedia = Boolean(
+                      message.mediaUrl || message.mediaId || message.mediaType
+                    );
                     const hasCard = Boolean(
                       message.payload &&
                         (message.payload.location ||
@@ -3706,6 +3709,10 @@ export default function Inbox() {
                           )}
                           {message.content &&
                             !MEDIA_PLACEHOLDER.test(message.content) &&
+                            // WHAPI echoes the file name as the caption for some
+                            // documents; never render that redundant text next to
+                            // the attachment.
+                            !(isMedia && message.content === message.mediaFileName) &&
                             !hasCard && (
                               <p
                                 className={cn(
