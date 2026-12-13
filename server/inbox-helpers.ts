@@ -1383,6 +1383,11 @@ export interface InboxConversation {
   departmentName: string | null;
   // True while a chatbot/workflow is actively handling this conversation.
   isBotActive: boolean;
+  // Author of the most recent real message (ignoring private notes and call
+  // logs): 'contact' | 'agent' | 'bot' | 'system' | ''. Drives the Chatbot
+  // filter together with isBotActive, so a human reply drops the chat even
+  // while the bot flag is still set.
+  lastSender: string;
   // Stage 3: the `chat_contacts` row (null when the chat only exists as
   // messages) and the labels applied to this conversation.
   contactId: number | null;

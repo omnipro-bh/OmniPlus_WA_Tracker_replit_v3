@@ -193,6 +193,7 @@ type Conversation = {
   departmentId: number | null;
   departmentName: string | null;
   isBotActive: boolean;
+  lastSender: string;
 };
 
 type Label = {
@@ -762,7 +763,10 @@ export default function Inbox() {
                 ? allConversations.filter((conversation) => conversation.isGroup)
                 : filter === "chatbot"
                   ? allConversations.filter(
-                      (conversation) => !conversation.isGroup && conversation.isBotActive
+                      (conversation) =>
+                        !conversation.isGroup &&
+                        conversation.isBotActive &&
+                        conversation.lastSender === "bot"
                     )
                   : openOneToOne;
 
@@ -792,7 +796,10 @@ export default function Inbox() {
       ).length,
       groups: allConversations.filter((conversation) => conversation.isGroup).length,
       chatbot: allConversations.filter(
-        (conversation) => !conversation.isGroup && conversation.isBotActive
+        (conversation) =>
+          !conversation.isGroup &&
+          conversation.isBotActive &&
+          conversation.lastSender === "bot"
       ).length,
     };
   }, [allConversations, identityId]);

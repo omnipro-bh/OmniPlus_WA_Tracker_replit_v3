@@ -1059,7 +1059,8 @@ async function loadDbConversations(
       ct.ephemeral AS "ephemeral",
       ct.department_id AS "departmentId",
       d.name AS "departmentName",
-      COALESCE(ct.is_bot_active, false) AS "isBotActive"
+      COALESCE(ct.is_bot_active, false) AS "isBotActive",
+      COALESCE(bl.sender, '') AS "lastSender"
     FROM contacts ct
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
@@ -1135,6 +1136,7 @@ async function loadDbConversations(
     departmentId: row.departmentId == null ? null : Number(row.departmentId),
     departmentName: (row.departmentName as string | null) ?? null,
     isBotActive: Boolean(row.isBotActive),
+    lastSender: String(row.lastSender ?? ""),
     contactId: row.contactId == null ? null : Number(row.contactId),
     labels: labelsByContact.get(Number(row.contactId)) ?? [],
     pinned: Boolean(row.pinned),
