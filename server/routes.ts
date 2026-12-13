@@ -968,6 +968,146 @@ export function registerRoutes(app: Express) {
   });
 
   // ============================================================================
+  // ADAPTIVE DASHBOARD STATS
+  // ============================================================================
+  //
+  // Aggregates today's activity across both the Inbox (chat_messages +
+  // chat_contacts) and campaigns (jobs + messages) for the effective (tenant)
+  // user. The client uses `inboxAccess` to decide which KPIs to render.
+  app.get("/api/dashboard/stats", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = getEffectiveUserId(req);
+      const startOfToday = new Date();
+      startOfToday.setUTCHours(0, 0, 0, 0);
+      const startOfTomorrow = new Date(startOfToday);
+      startOfTomorrow.setUTCDate(startOfTomorrow.getUTCDate() + 1);
+
+      // A real conversation message: not a private note, not a call log.
+      const realMessage = sql`is_private = false AND (message_type IS NULL OR message_type NOT IN ('call', 'note'))`;
+
+      // Run a query and return its first row (or an empty object).
+      const firstRow = async (query: any): Promise<Record<string, any>> => {
+        const result: any = await db.execute(query);
+        return (result.rows ?? [])[0] ?? {};
+      };
+
+      // 1) messagesToday = chat_messages (in + out) + campaign messages, today.
+      const chatToday = await firstRow(sql`
+        SELECT COUNT(*)::int AS n FROM chat_messages
+        WHERE user_id = ${userId}
+          AND created_at >= ${startOfToday} AND created_at < ${startOfTomorrow}
+          AND ${realMessage}
+      `);
+      const campaignToday = await firstRow(sql`
+        SELECT COUNT(*)::int AS n
+        FROM messages m JOIN jobs j ON j.id = m.job_id
+        WHERE j.user_id = ${userId}
+          AND m.created_at >= ${startOfToday} AND m.created_at < ${startOfTomorrow}
+      `);
+      const messagesToday = Number(chatToday.n ?? 0) + Number(campaignToday.n ?? 0);
+
+      // 2) activeChats / unassignedChats / agentHandled (open 1:1 conversations).
+      const conversations = await firstRow(sql`
+        SELECT
+          COUNT(*) FILTER (
+            WHERE COALESCE(status, 'open') = 'open' AND COALESCE(is_group, false) = false
+          )::int AS "activeChats",
+          COUNT(*) FILTER (
+            WHERE COALESCE(status, 'open') = 'open' AND COALESCE(is_group, false) = false
+              AND assigned_to IS NULL
+          )::int AS "unassignedChats",
+          COUNT(*) FILTER (
+            WHERE COALESCE(status, 'open') = 'open' AND COALESCE(is_group, false) = false
+              AND assigned_to IS NOT NULL
+          )::int AS "agentHandled"
+        FROM chat_contacts
+        WHERE user_id = ${userId}
+      `);
+
+      // 3) avgResponseTime: first inbound today → first reply after it, per chat.
+      const resp = await firstRow(sql`
+        WITH inbound_first AS (
+          SELECT channel_id, contact_phone, MIN(created_at) AS first_in
+          FROM chat_messages
+          WHERE user_id = ${userId}
+            AND direction = 'in' AND ${realMessage}
+            AND created_at >= ${startOfToday} AND created_at < ${startOfTomorrow}
+          GROUP BY channel_id, contact_phone
+        ),
+        first_reply AS (
+          SELECT i.channel_id, i.contact_phone, MIN(m.created_at) AS first_out
+          FROM inbound_first i
+          JOIN chat_messages m
+            ON m.channel_id = i.channel_id AND m.contact_phone = i.contact_phone
+          WHERE m.user_id = ${userId}
+            AND m.direction = 'out' AND m.is_private = false
+            AND m.created_at > i.first_in
+          GROUP BY i.channel_id, i.contact_phone
+        )
+        SELECT COALESCE(
+          ROUND(AVG(EXTRACT(EPOCH FROM (r.first_out - i.first_in))))::int, 0
+        ) AS "avgSeconds"
+        FROM inbound_first i
+        JOIN first_reply r
+          ON r.channel_id = i.channel_id AND r.contact_phone = i.contact_phone
+      `);
+
+      // 4) chatbotHandled: bot still active AND the last real message is from the bot.
+      const chatbot = await firstRow(sql`
+        WITH bot_last AS (
+          SELECT DISTINCT ON (channel_id, contact_phone) channel_id, contact_phone, sender
+          FROM chat_messages
+          WHERE user_id = ${userId} AND ${realMessage}
+          ORDER BY channel_id, contact_phone, created_at DESC, id DESC
+        )
+        SELECT COUNT(*)::int AS n
+        FROM chat_contacts ct
+        JOIN bot_last bl ON bl.channel_id = ct.channel_id AND bl.contact_phone = ct.contact_phone
+        WHERE ct.user_id = ${userId}
+          AND COALESCE(ct.is_bot_active, false) = true
+          AND COALESCE(ct.is_group, false) = false
+          AND bl.sender = 'bot'
+      `);
+
+      // 5) deliveriesToday / failedToday: outbound chat + campaign messages.
+      const chatDelivery = await firstRow(sql`
+        SELECT
+          COUNT(*) FILTER (WHERE status = 'delivered')::int AS delivered,
+          COUNT(*) FILTER (WHERE status = 'failed')::int AS failed
+        FROM chat_messages
+        WHERE user_id = ${userId}
+          AND direction = 'out'
+          AND created_at >= ${startOfToday} AND created_at < ${startOfTomorrow}
+      `);
+      const campaignDelivery = await firstRow(sql`
+        SELECT
+          COUNT(*) FILTER (WHERE m.status = 'DELIVERED')::int AS delivered,
+          COUNT(*) FILTER (WHERE m.status = 'FAILED')::int AS failed
+        FROM messages m JOIN jobs j ON j.id = m.job_id
+        WHERE j.user_id = ${userId}
+          AND m.created_at >= ${startOfToday} AND m.created_at < ${startOfTomorrow}
+      `);
+
+      const deliveriesToday = Number(chatDelivery.delivered ?? 0) + Number(campaignDelivery.delivered ?? 0);
+      const failedToday = Number(chatDelivery.failed ?? 0) + Number(campaignDelivery.failed ?? 0);
+
+      res.json({
+        messagesToday,
+        activeChats: Number(conversations.activeChats ?? 0),
+        unassignedChats: Number(conversations.unassignedChats ?? 0),
+        avgResponseTime: Number(resp.avgSeconds ?? 0),
+        chatbotHandled: Number(chatbot.n ?? 0),
+        agentHandled: Number(conversations.agentHandled ?? 0),
+        deliveriesToday,
+        failedToday,
+      });
+    } catch (error: any) {
+      console.error("Dashboard stats error:", error);
+      res.status(500).json({ error: "Failed to load dashboard stats" });
+    }
+  });
+
+  // ============================================================================
   // PLANS & SUBSCRIPTIONS
   // ============================================================================
 
