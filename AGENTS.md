@@ -24,16 +24,32 @@ The former VPS (`srv1082592` / `109.106.244.186`, PM2 process `omniplus`, port 5
 
 ## Deploy Workflow
 
-InstaPods deploys automatically: a push to `main` triggers pull + build + restart, usually
-within a minute. Watch it with:
+InstaPods deploys automatically: a push to `main` triggers pull, **`npm run db:push`**, build
+and restart, usually within a minute. Watch it with:
 
 ```bash
 ssh -p 2271 instapod@137.74.204.201 "journalctl -u app.service -f"
 ```
 
+**The pipeline pushes the schema itself.** Schema changes are no longer a separate manual step
+(`db:push` runs before the new build goes live), so:
+
 1. Commit and push from local: `git push origin main`
-2. Wait for the automatic rebuild + restart, and confirm the new PID started
-3. Schema changes only (manual, never part of auto-deploy): `npm run db:push`
+2. Wait for the automatic pull + `db:push` + rebuild + restart, and confirm the new PID started
+3. Do **not** run `npm run db:push` by hand as part of a deploy; it has already run
+
+Because `db:push` is automatic and arrives in the same deploy as the code, every schema change
+must be **additive-first**:
+
+- Add columns/indexes/constraints before anything reads them; never rename, drop or retype a
+  column the currently running build still uses.
+- Adding a nullable column is safe (old code ignores it). Removing or renaming one is not:
+  the old build queries it until the restart.
+- For a unique index change, add the new column/index first, deploy, then swap the old index in
+  a single transaction (`DROP` + `CREATE` together) — never leave a window without the
+  constraint.
+- `drizzle` renames constraints/indexes it manages; a constraint you add by hand may come back
+  with a different name after the next push. Check `\d <table>` after deploying.
 
 Manual rebuild/restart if auto-deploy does not fire:
 

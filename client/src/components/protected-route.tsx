@@ -2,6 +2,7 @@ import { useAuth } from "@/lib/auth-context";
 import { useLocation } from "wouter";
 import { useEffect } from "react";
 import { useToast } from "@/hooks/use-toast";
+import { bypassesPageAccess } from "@/lib/page-access";
 
 interface ProtectedRouteProps {
   children: React.ReactNode;
@@ -31,8 +32,9 @@ export function ProtectedRoute({
   const [, setLocation] = useLocation();
   const { toast } = useToast();
 
-  const isImpersonating = (user as any)?.impersonation?.isImpersonating;
   const isAgent = (user as any)?.isAgent === true;
+  // Admins keep full access until they have explicit Page Access overrides.
+  const adminBypass = bypassesPageAccess(user as any);
 
   useEffect(() => {
     if (isLoading) return;
@@ -48,8 +50,7 @@ export function ProtectedRoute({
       return;
     }
 
-    // Admins bypass page access control unless impersonating
-    if (user.role === "admin" && !isImpersonating) {
+    if (adminBypass) {
       return;
     }
 
@@ -64,11 +65,14 @@ export function ProtectedRoute({
         dashboard: "/dashboard",
         channels: "/channels",
         inbox: "/inbox",
+        contacts: "/contacts",
         newsletters: "/newsletters",
         safetyMeter: "/safety-meter",
         send: "/send",
         templates: "/templates",
+        metaTemplates: "/meta-templates",
         workflows: "/workflows",
+        aiStudio: "/ai-studio",
         phonebooks: "/phonebooks",
         subscribers: "/subscribers",
         outbox: "/outbox",
@@ -92,7 +96,7 @@ export function ProtectedRoute({
       });
       setLocation(firstAccessiblePage);
     }
-  }, [user, isLoading, requiredKey, fallbackPath, setLocation, toast, blockAgents, isAgent, isImpersonating]);
+  }, [user, isLoading, requiredKey, fallbackPath, setLocation, toast, blockAgents, isAgent, adminBypass]);
 
   if (isLoading) {
     return <LoadingScreen />;
@@ -106,8 +110,8 @@ export function ProtectedRoute({
     return null;
   }
 
-  // Admins bypass page access control unless impersonating
-  if (user.role !== "admin" || isImpersonating) {
+  // Admins keep full access until they have explicit Page Access overrides.
+  if (!adminBypass) {
     const effectivePageAccess = (user as any)?.effectivePageAccess || {};
     if (!effectivePageAccess[requiredKey]) {
       return null;

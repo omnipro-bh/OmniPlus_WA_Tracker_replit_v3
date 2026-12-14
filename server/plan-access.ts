@@ -1,6 +1,36 @@
 import { storage } from "./storage";
 
 /**
+ * Read one page's explicit per-user override, if any.
+ *
+ * Overrides live on `users.page_access_overrides` (written by Admin → User
+ * Details & Overrides) and win over the plan flag in both directions: `false`
+ * closes a page the plan allows, `true` opens one it does not.
+ */
+export function pageAccessOverride(user: unknown, key: string): boolean | undefined {
+  const map = (user as { pageAccessOverrides?: unknown } | null | undefined)?.pageAccessOverrides;
+  if (!map || typeof map !== "object" || Array.isArray(map)) return undefined;
+  if (!Object.prototype.hasOwnProperty.call(map, key)) return undefined;
+  return (map as Record<string, unknown>)[key] === true;
+}
+
+/** Resolve a plan-gated page, letting an explicit per-user override win. */
+async function resolveGatedPage(
+  ownerId: number,
+  key: string,
+  planValue: (plan: any) => boolean,
+): Promise<boolean> {
+  const user = await storage.getUser(ownerId);
+  const override = pageAccessOverride(user, key);
+  if (override !== undefined) return override;
+
+  const subscription = await storage.getActiveSubscriptionForUser(ownerId);
+  if (!subscription) return false;
+  const plan = await storage.getPlan(subscription.planId);
+  return !!plan && planValue(plan);
+}
+
+/**
  * Resolve the tenant's Inbox plan flag.
  *
  * `ownerId` is the tenant (owner) id. Agents operate on their owner's plan, so
@@ -9,10 +39,7 @@ import { storage } from "./storage";
  * plan — which is the same "not included" answer the UI gate produces.
  */
 export async function resolveInboxAccess(ownerId: number): Promise<boolean> {
-  const subscription = await storage.getActiveSubscriptionForUser(ownerId);
-  if (!subscription) return false;
-  const plan = await storage.getPlan(subscription.planId);
-  return !!plan?.inboxAccess;
+  return resolveGatedPage(ownerId, "inbox", (plan) => !!plan.inboxAccess);
 }
 
 /**
@@ -23,10 +50,7 @@ export async function resolveInboxAccess(ownerId: number): Promise<boolean> {
  * before touching the gateway.
  */
 export async function resolveNewsletterAccess(ownerId: number): Promise<boolean> {
-  const subscription = await storage.getActiveSubscriptionForUser(ownerId);
-  if (!subscription) return false;
-  const plan = await storage.getPlan(subscription.planId);
-  return !!plan?.newsletterAccess;
+  return resolveGatedPage(ownerId, "newsletters", (plan) => !!plan.newsletterAccess);
 }
 
 /**
@@ -34,8 +58,5 @@ export async function resolveNewsletterAccess(ownerId: number): Promise<boolean>
  * use their owner's plan, and no active subscription means no access.
  */
 export async function resolveAiStudioAccess(ownerId: number): Promise<boolean> {
-  const subscription = await storage.getActiveSubscriptionForUser(ownerId);
-  if (!subscription) return false;
-  const plan = await storage.getPlan(subscription.planId);
-  return !!plan?.aiStudioAccess;
+  return resolveGatedPage(ownerId, "aiStudio", (plan) => !!plan.aiStudioAccess);
 }

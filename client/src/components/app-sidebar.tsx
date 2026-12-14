@@ -40,6 +40,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { useAuth } from "@/lib/auth-context";
+import { bypassesPageAccess, isAdminConsoleAlwaysVisible } from "@/lib/page-access";
 import { useInboxUnreadTotal } from "@/hooks/use-inbox-activity";
 import { MessageSquare } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
@@ -102,11 +103,12 @@ export function AppSidebar() {
       pageKey: "inbox",
     },
     {
-      // Read-only CRM directory; shares the inbox plan gate.
+      // Read-only CRM directory; its own page key so Inbox and Contacts can be
+      // granted or denied independently.
       title: "Contacts",
       url: "/contacts",
       icon: Users,
-      pageKey: "inbox",
+      pageKey: "contacts",
     },
     {
       // WhatsApp Channels (broadcast-only); gated by plans.newsletterAccess.
@@ -137,7 +139,7 @@ export function AppSidebar() {
       title: "Meta Templates",
       url: "/meta-templates",
       icon: FileText,
-      pageKey: "templates",
+      pageKey: "metaTemplates",
     },
     {
       title: "Workflows",
@@ -226,10 +228,18 @@ export function AppSidebar() {
   ];
 
   const effectivePageAccess = (user as any)?.effectivePageAccess || {};
-  const isImpersonating = (user as any)?.impersonation?.isImpersonating;
   const isAgent = (user as any)?.isAgent === true;
+  // Admins see everything until they have explicit Page Access overrides; once
+  // they do, the matrix decides (that is what the admin drawer edits).
+  const adminBypass = bypassesPageAccess(user as any);
+  const adminConsoleAlwaysVisible = isAdminConsoleAlwaysVisible(user as any);
   
   const labelManagementAllowed = (user as any)?.labelManagementAllowed;
+
+  const canAccessPage = (pageKey?: string) => {
+    if (!pageKey) return true;
+    return effectivePageAccess[pageKey] === true;
+  };
 
   // Pages that sub-users (agents) are allowed to see — a fixed whitelist.
   const AGENT_ALLOWED_PAGES = new Set([
@@ -247,17 +257,13 @@ export function AppSidebar() {
     }
     // Hide Label Logs when label management is not allowed for this user
     if (item.title === "Label Logs" && !labelManagementAllowed) return false;
-    // Admins see all pages unless impersonating
-    if (user?.role === "admin" && !isImpersonating) return true;
-    // AI Studio is gated by its own plan flag, not the page-access matrix.
-    if (item.title === "AI Studio") return !!(user as any)?.aiStudioAccess;
-    if (!item.pageKey) return true;
-    return effectivePageAccess[item.pageKey] === true;
+    if (adminBypass) return true;
+    return canAccessPage(item.pageKey);
   });
 
   // Owner-only Team management, shown next to Settings.
-  if (!isAgent) {
-    const teamItem: NavItem = { title: "Team", url: "/settings/team", icon: Users };
+  if (!isAgent && (adminBypass || canAccessPage("team"))) {
+    const teamItem: NavItem = { title: "Team", url: "/settings/team", icon: Users, pageKey: "team" };
     const settingsIndex = mainItems.findIndex((item) => item.title === "Settings");
     if (settingsIndex >= 0) {
       mainItems.splice(settingsIndex + 1, 0, teamItem);
@@ -271,23 +277,33 @@ export function AppSidebar() {
       title: "Admin",
       url: "/admin",
       icon: Shield,
+      pageKey: "admin",
     },
     {
       title: "Balances",
       url: "/admin/balances",
       icon: Wallet,
+      pageKey: "balances",
     },
     {
       title: "WHAPI Settings",
       url: "/admin/whapi-settings",
       icon: Settings,
+      pageKey: "whapiSettings",
     },
     {
       title: "Coexistence Settings",
       url: "/admin/coexistence-settings",
       icon: Settings,
+      pageKey: "coexistenceSettings",
     },
-  ] : [];
+  ].filter(
+    (item) =>
+      // The Admin console stays reachable so overrides can always be undone.
+      (item.pageKey === "admin" && adminConsoleAlwaysVisible) ||
+      adminBypass ||
+      canAccessPage(item.pageKey),
+  ) : [];
 
   return (
     <Sidebar>

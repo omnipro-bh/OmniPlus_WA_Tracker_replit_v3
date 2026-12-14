@@ -22,6 +22,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import type { User, OfflinePayment, Channel, Plan, Coupon, UseCase, HomepageFeature } from "@shared/schema";
 import { insertUseCaseSchema, insertHomepageFeatureSchema } from "@shared/schema";
 import { normalizeAllowedChannelTypes } from "@shared/channel-types";
+import { PAGE_ACCESS_ITEMS } from "@shared/page-access";
 import type { z } from "zod";
 
 function AuthSettings() {
@@ -246,34 +247,7 @@ function SubscriberKeywordsSettings() {
 }
 
 /** The full nav-tab list shown in the plan editor and user-override drawer. */
-const PAGE_ACCESS_ITEMS: Array<{ key: string; label: string }> = [
-  { key: "dashboard", label: "Dashboard" },
-  { key: "channels", label: "Channels" },
-  { key: "inbox", label: "Inbox" },
-  { key: "contacts", label: "Contacts" },
-  { key: "newsletters", label: "Broadcast Channels" },
-  { key: "safetyMeter", label: "Safety Meter" },
-  { key: "send", label: "Send" },
-  { key: "templates", label: "Templates" },
-  { key: "metaTemplates", label: "Meta Templates" },
-  { key: "workflows", label: "Workflows" },
-  { key: "aiStudio", label: "AI Studio" },
-  { key: "phonebooks", label: "Phonebooks" },
-  { key: "subscribers", label: "Subscribers" },
-  { key: "outbox", label: "Outbox" },
-  { key: "logs", label: "Workflow Logs" },
-  { key: "bulkLogs", label: "Bulk Logs" },
-  { key: "labelLogs", label: "Label Logs" },
-  { key: "captureList", label: "Data Capture" },
-  { key: "bookingScheduler", label: "Booking Scheduler" },
-  { key: "pricing", label: "Pricing" },
-  { key: "settings", label: "Settings" },
-  { key: "team", label: "Team" },
-  { key: "admin", label: "Admin" },
-  { key: "balances", label: "Balances" },
-  { key: "whapiSettings", label: "WHAPI Settings" },
-  { key: "coexistenceSettings", label: "Coexistence Settings" },
-];
+// PAGE_ACCESS_ITEMS is imported from @shared/page-access.
 
 function DefaultPageAccessSettings() {
   const { toast } = useToast();
@@ -2432,7 +2406,7 @@ export default function Admin() {
       queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
       // Also invalidate /api/me to refresh sidebar page access if impersonating
       queryClient.invalidateQueries({ queryKey: ["/api/me"] });
-      toast({ title: "Overrides updated", description: "User subscription overrides have been saved." });
+      toast({ title: "Overrides updated", description: "User overrides have been saved and will apply on the next login." });
       setIsUserDrawerOpen(false);
     },
   });
@@ -2988,25 +2962,24 @@ export default function Admin() {
     setSelectedUserForDrawer(user);
     // Initialize overrides form with current values from user's subscription
     const subscription = user.activeSubscription;
-    
-    // Get plan's pageAccess as base, then apply subscription overrides
-    // This ensures all page keys are present for proper override functionality
+
+    // The server sends the resolved matrix (plan ← subscription ← user
+    // overrides), which is the only truthful starting point: admins see every
+    // page until they have overrides, and the full page list keeps every
+    // checkbox honest instead of silently defaulting to unchecked.
     const planPageAccess = user.currentPlan?.pageAccess || {};
     const subscriptionPageAccess = subscription?.pageAccess || {};
-    const allPageKeys = [
-      "dashboard", "pricing", "channels", "safetyMeter", "send", 
-      "templates", "workflows", "outbox", "logs", "bulkLogs", 
-      "captureList", "phonebooks", "subscribers", "settings", "bookingScheduler"
-    ];
-    
-    // Build complete pageAccess object with all keys
+    const userPageAccess = user.pageAccessOverrides || {};
+    const resolvedPageAccess: Record<string, boolean> =
+      user.effectivePageAccess && Object.keys(user.effectivePageAccess).length > 0
+        ? user.effectivePageAccess
+        : user.role === "admin" && !user.hasPageAccessOverrides
+          ? Object.fromEntries(PAGE_ACCESS_ITEMS.map(({ key }) => [key, true]))
+          : { ...planPageAccess, ...subscriptionPageAccess, ...userPageAccess };
+
     const completePageAccess: Record<string, boolean> = {};
-    for (const key of allPageKeys) {
-      if (subscriptionPageAccess.hasOwnProperty(key)) {
-        completePageAccess[key] = subscriptionPageAccess[key];
-      } else {
-        completePageAccess[key] = planPageAccess[key] || false;
-      }
+    for (const { key } of PAGE_ACCESS_ITEMS) {
+      completePageAccess[key] = resolvedPageAccess[key] === true;
     }
     
     setUserOverrides({
@@ -3039,19 +3012,10 @@ export default function Admin() {
     if (!selectedUserForDrawer) return;
 
     // Parse values - empty string means null (use plan default)
-    const overrides = {
-      dailyMessagesLimit: userOverrides.dailyMessagesLimit ? parseInt(userOverrides.dailyMessagesLimit) : null,
-      bulkMessagesLimit: userOverrides.bulkMessagesLimit ? parseInt(userOverrides.bulkMessagesLimit) : null,
-      channelsLimit: userOverrides.channelsLimit ? parseInt(userOverrides.channelsLimit) : null,
-      chatbotsLimit: userOverrides.chatbotsLimit ? parseInt(userOverrides.chatbotsLimit) : null,
-      phonebookLimit: userOverrides.phonebookLimit ? parseInt(userOverrides.phonebookLimit) : null,
-      captureSequenceLimit: userOverrides.captureSequenceLimit ? parseInt(userOverrides.captureSequenceLimit) : null,
-      bookingSchedulerLimit: userOverrides.bookingSchedulerLimit ? parseInt(userOverrides.bookingSchedulerLimit) : null,
+    const overrides: any = {
       customFieldsLimit: userOverrides.customFieldsLimit ? parseInt(userOverrides.customFieldsLimit) : null,
+      // Page access lives on the user, so it saves with or without a subscription.
       pageAccess: Object.keys(userOverrides.pageAccess).length > 0 ? userOverrides.pageAccess : null,
-      autoExtendEnabled: userOverrides.autoExtendEnabled,
-      skipFriday: userOverrides.skipFriday,
-      skipSaturday: userOverrides.skipSaturday,
       labelManagementAllowed: userOverrides.labelManagementAllowed,
       contactExportAllowed: userOverrides.contactExportAllowed,
       safetyMeterAllowed: userOverrides.safetyMeterAllowed,
@@ -3060,6 +3024,23 @@ export default function Admin() {
           ? null
           : { coexistence: userOverrides.coexistenceOverride === "on" },
     };
+
+    // Subscription-backed limits only exist when the user has an active
+    // subscription; sending them for an account without one would be rejected.
+    if (selectedUserForDrawer.activeSubscription) {
+      Object.assign(overrides, {
+        dailyMessagesLimit: userOverrides.dailyMessagesLimit ? parseInt(userOverrides.dailyMessagesLimit) : null,
+        bulkMessagesLimit: userOverrides.bulkMessagesLimit ? parseInt(userOverrides.bulkMessagesLimit) : null,
+        channelsLimit: userOverrides.channelsLimit ? parseInt(userOverrides.channelsLimit) : null,
+        chatbotsLimit: userOverrides.chatbotsLimit ? parseInt(userOverrides.chatbotsLimit) : null,
+        phonebookLimit: userOverrides.phonebookLimit ? parseInt(userOverrides.phonebookLimit) : null,
+        captureSequenceLimit: userOverrides.captureSequenceLimit ? parseInt(userOverrides.captureSequenceLimit) : null,
+        bookingSchedulerLimit: userOverrides.bookingSchedulerLimit ? parseInt(userOverrides.bookingSchedulerLimit) : null,
+        autoExtendEnabled: userOverrides.autoExtendEnabled,
+        skipFriday: userOverrides.skipFriday,
+        skipSaturday: userOverrides.skipSaturday,
+      });
+    }
 
     updateOverridesMutation.mutate({ userId: selectedUserForDrawer.id, overrides });
   };
@@ -5464,7 +5445,9 @@ export default function Admin() {
               <div>
                 <h3 className="text-sm font-semibold mb-3">Page Access Overrides</h3>
                 <p className="text-xs text-muted-foreground mb-3">
-                  Control which pages this user can access. Checked pages will be accessible, unchecked pages will be hidden.
+                  Control which pages this user can access. Unchecked pages are saved as user overrides and
+                  hidden from the sidebar (and their routes blocked) on the next page load or login. For an
+                  admin, the Admin page itself stays visible so overrides can always be undone.
                 </p>
                 <div className="grid grid-cols-2 gap-3">
                   {PAGE_ACCESS_ITEMS.map(({ key, label }) => (

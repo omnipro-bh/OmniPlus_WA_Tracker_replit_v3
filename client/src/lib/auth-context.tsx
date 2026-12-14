@@ -14,6 +14,11 @@ type UserWithDetails = User & {
   isAgent?: boolean;
   parentUserId?: number | null;
   messagesSentToday: number;
+  // Resolved nav matrix (plan ← subscription ← per-user overrides) and whether
+  // this account has explicit overrides of its own.
+  effectivePageAccess?: Record<string, boolean>;
+  pageAccessOverrides?: Record<string, boolean>;
+  hasPageAccessOverrides?: boolean;
 };
 
 type AuthContextType = {

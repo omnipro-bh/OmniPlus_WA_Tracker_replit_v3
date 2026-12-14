@@ -67,6 +67,11 @@ export const users = pgTable("users", {
   contactExportAllowed: boolean("contact_export_allowed").notNull().default(true), // Admin can disable contact export for specific users
   safetyMeterAllowed: boolean("safety_meter_allowed").notNull().default(false), // Admin override to enable Safety Meter for specific users
   features: jsonb("features"), // Per-user feature override map, e.g. { "coexistence": true/false } (null = inherit plan)
+  // Page Access overrides written by Admin → User Details & Overrides. Layered on
+  // top of the plan matrix and the legacy subscription map; null = inherit.
+  // User-level (not subscription-level) so accounts without an active
+  // subscription — admins included — can still be restricted.
+  pageAccessOverrides: jsonb("page_access_overrides"),
   chatbotLabelId: text("chatbot_label_id"), // WHAPI label ID for "Chatbot" label
   chatbotLabelName: text("chatbot_label_name").notNull().default("Chatbot"),
   inquiryLabelId: text("inquiry_label_id"), // WHAPI label ID for "Inquiries" label

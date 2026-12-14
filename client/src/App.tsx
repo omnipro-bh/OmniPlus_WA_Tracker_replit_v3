@@ -8,7 +8,7 @@ import { AuthProvider } from "@/lib/auth-context";
 import { InboxPresenceProvider } from "@/lib/inbox-presence";
 import { InboxNotificationWatcher } from "@/components/inbox-notification-watcher";
 import { DashboardLayout } from "@/components/dashboard-layout";
-import { ProtectedRoute, OwnerRoute } from "@/components/protected-route";
+import { ProtectedRoute } from "@/components/protected-route";
 import { AdminRoute } from "@/components/admin-route";
 import { ChatWidget } from "@/components/chat-widget";
 import NotFound from "@/pages/not-found";
@@ -90,7 +90,7 @@ function Router() {
       </Route>
       <Route path="/contacts">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="inbox">
+          <ProtectedRoute requiredKey="contacts">
             <Contacts />
           </ProtectedRoute>
         </DashboardLayout>
@@ -125,7 +125,7 @@ function Router() {
       </Route>
       <Route path="/meta-templates">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="templates" blockAgents>
+          <ProtectedRoute requiredKey="metaTemplates" blockAgents>
             <MetaTemplates />
           </ProtectedRoute>
         </DashboardLayout>
@@ -139,7 +139,7 @@ function Router() {
       </Route>
       <Route path="/ai-studio">
         <DashboardLayout fullWidth>
-          <ProtectedRoute requiredKey="workflows" blockAgents>
+          <ProtectedRoute requiredKey="aiStudio" blockAgents>
             <AIStudio />
           </ProtectedRoute>
         </DashboardLayout>
@@ -226,7 +226,7 @@ function Router() {
       </Route>
       <Route path="/label-logs">
         <DashboardLayout>
-          <ProtectedRoute requiredKey="workflows" blockAgents>
+          <ProtectedRoute requiredKey="labelLogs" blockAgents>
             <LabelLogs />
           </ProtectedRoute>
         </DashboardLayout>
@@ -275,9 +275,9 @@ function Router() {
       </Route>
       <Route path="/settings/team">
         <DashboardLayout>
-          <OwnerRoute>
+          <ProtectedRoute requiredKey="team" blockAgents>
             <SettingsTeam />
-          </OwnerRoute>
+          </ProtectedRoute>
         </DashboardLayout>
       </Route>
 

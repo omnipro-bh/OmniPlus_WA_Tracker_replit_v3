@@ -18,6 +18,7 @@ import { registerDepartmentRoutes } from "./departments";
 import { registerGroupRoutes } from "./groups";
 import { registerNewsletterRoutes } from "./newsletters";
 import { resolveAiStudioAccess } from "./plan-access";
+import { computePageAccess, sanitizePageAccessOverrides, allPagesAllowed } from "./page-access";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
@@ -823,67 +824,48 @@ export function registerRoutes(app: Express) {
 
       // Get current subscription and plan for the tenant (owner) account
       const subscription = await storage.getActiveSubscriptionForUser(user.id);
-      let currentPlan = null;
-      let effectivePageAccess = null;
-      
-      if (subscription) {
-        currentPlan = await storage.getPlan(subscription.planId);
-        
-        // Calculate effective page access (plan + subscription overrides)
-        if (currentPlan) {
-          const planPageAccess = typeof currentPlan.pageAccess === 'object' && currentPlan.pageAccess !== null ? currentPlan.pageAccess : {};
-          const subscriptionPageAccess = typeof subscription.pageAccess === 'object' && subscription.pageAccess !== null ? subscription.pageAccess : {};
-          
-          effectivePageAccess = {
-            ...planPageAccess,
-            ...subscriptionPageAccess
-          };
-          
-          console.log(`[/api/me] User ${user.id} - Plan pageAccess:`, JSON.stringify(planPageAccess));
-          console.log(`[/api/me] User ${user.id} - Subscription pageAccess:`, JSON.stringify(subscriptionPageAccess));
-          console.log(`[/api/me] User ${user.id} - Effective pageAccess:`, JSON.stringify(effectivePageAccess));
+      const currentPlan = subscription ? await storage.getPlan(subscription.planId) : undefined;
+
+      // Default matrix for accounts without a subscription (used as the base
+      // only when there is no plan).
+      const pageAccessSetting = subscription ? null : await storage.getSetting("default_page_access");
+      let defaultPageAccess: unknown = {};
+      if (pageAccessSetting?.value) {
+        try {
+          defaultPageAccess = JSON.parse(pageAccessSetting.value);
+        } catch {
+          defaultPageAccess = {};
         }
-      } else {
-        // Default page access for users without a subscription - get from settings
-        const pageAccessSetting = await storage.getSetting("default_page_access");
-        effectivePageAccess = pageAccessSetting?.value 
-          ? JSON.parse(pageAccessSetting.value)
-          : {
-              dashboard: true,
-              channels: false,
-              safetyMeter: false,
-              send: false,
-              templates: false,
-              workflows: false,
-              outbox: false,
-              logs: false,
-              bulkLogs: false,
-              pricing: true,
-              phonebooks: false,
-              settings: false,
-              balances: false,
-              whapiSettings: false,
-              bookingScheduler: false,
-              labelLogs: false,
-            };
+      } else if (!subscription) {
+        defaultPageAccess = {
+          dashboard: true,
+          channels: false,
+          safetyMeter: false,
+          send: false,
+          templates: false,
+          workflows: false,
+          outbox: false,
+          logs: false,
+          bulkLogs: false,
+          pricing: true,
+          phonebooks: false,
+          settings: false,
+          balances: false,
+          whapiSettings: false,
+          bookingScheduler: false,
+          labelLogs: false,
+        };
       }
 
-      // If user has safetyMeterAllowed override, force safetyMeter page access on
-      if (user.safetyMeterAllowed && effectivePageAccess) {
-        (effectivePageAccess as any).safetyMeter = true;
-      }
-      // If user has labelManagementAllowed override, force labelLogs page access on
-      if (user.labelManagementAllowed && effectivePageAccess) {
-        (effectivePageAccess as any).labelLogs = true;
-      }
-
-      // Plan-gated Inbox: expose as a synthetic page key so the sidebar and
-      // route guard can use the same access map.
-      if (effectivePageAccess) {
-        (effectivePageAccess as any).inbox = !!currentPlan?.inboxAccess;
-        // Plan-gated WhatsApp Channels (newsletters) — same synthetic-key trick.
-        (effectivePageAccess as any).newsletters = !!currentPlan?.newsletterAccess;
-      }
+      // plan matrix ← legacy subscription overrides ← per-user overrides.
+      // Per-user overrides win, including an explicit `false`.
+      const { effectivePageAccess, overrides: pageAccessOverrides, hasOverrides } =
+        computePageAccess({
+          plan: currentPlan ?? null,
+          subscription,
+          user,
+          fallback: defaultPageAccess,
+        });
 
       // Get channels count for the effective user
       const channels = await storage.getChannelsForUser(user.id);
@@ -949,6 +931,8 @@ export function registerRoutes(app: Express) {
         currentSubscription: subscription,
         currentPlan,
         effectivePageAccess,
+        pageAccessOverrides,
+        hasPageAccessOverrides: hasOverrides,
         channelsUsed,
         channelsLimit,
         allowedChannelTypes: normalizeAllowedChannelTypes(currentPlan?.allowedChannelTypes),
@@ -10327,6 +10311,17 @@ export function registerRoutes(app: Express) {
     try {
       const users = await storage.getAllUsers();
 
+      // Base matrix for accounts without a subscription, read once.
+      const defaultPageAccessSetting = await storage.getSetting("default_page_access");
+      let defaultPageAccess: unknown = {};
+      if (defaultPageAccessSetting?.value) {
+        try {
+          defaultPageAccess = JSON.parse(defaultPageAccessSetting.value);
+        } catch {
+          defaultPageAccess = {};
+        }
+      }
+
       // Enrich with subscription and channel data
       const enrichedUsers = await Promise.all(
         users.map(async (user) => {
@@ -10363,12 +10358,26 @@ export function registerRoutes(app: Express) {
           if (calculatedStatus === "suspended") return null;
 
           const { passwordHash: _, ...userWithoutPassword } = user;
+          // What the drawer should paint as the starting matrix. Admins see
+          // every page until they are given explicit overrides, so an empty
+          // matrix would be a lie that the next save would then enforce.
+          const { effectivePageAccess, hasOverrides } = computePageAccess({
+            plan: currentPlan ?? null,
+            subscription,
+            user,
+            fallback: defaultPageAccess,
+          });
+          const drawerPageAccess =
+            user.role === "admin" && !hasOverrides ? allPagesAllowed() : effectivePageAccess;
+
           return {
             ...userWithoutPassword,
             daysBalance: totalChannelDays, // Override deprecated field with calculated channel days
             status: calculatedStatus, // Override active/expired based on channels, preserve manual overrides
             currentPlan,
             activeSubscription: subscription, // Include subscription for page access overrides
+            effectivePageAccess: drawerPageAccess,
+            hasPageAccessOverrides: hasOverrides,
             channelsUsed: channels.length,
             channelsLimit: currentPlan?.channelsLimit || 0,
           };
@@ -10898,15 +10907,28 @@ export function registerRoutes(app: Express) {
         return res.status(404).json({ error: "User not found" });
       }
 
+      // Page access is a user-level override: accounts without an active
+      // subscription (admins included) must still be able to save it. A legacy
+      // copy is mirrored onto the subscription when one exists so older readers
+      // keep agreeing.
+      const hasPageAccessOverride = pageAccess !== undefined;
+      let normalizedPageAccess: Record<string, boolean> | null | undefined;
+      if (hasPageAccessOverride) {
+        if (pageAccess !== null && (typeof pageAccess !== "object" || Array.isArray(pageAccess))) {
+          return res.status(400).json({ error: "pageAccess must be an object of booleans or null" });
+        }
+        normalizedPageAccess = pageAccess === null ? null : sanitizePageAccessOverrides(pageAccess);
+      }
+
       // Split overrides into subscription-backed vs user-table flags. A user with
       // no active subscription can still receive user-level overrides (e.g.
-      // customFieldsLimit, labelManagementAllowed), but subscription-based limits
-      // require an active subscription to write into.
-      const hasSubscriptionOverrides = [dailyMessagesLimit, bulkMessagesLimit, channelsLimit, chatbotsLimit, phonebookLimit, captureSequenceLimit, pageAccess, autoExtendEnabled, skipFriday, skipSaturday].some((v) => v !== undefined);
-      const hasUserOverrides = [customFieldsLimit, labelManagementAllowed, contactExportAllowed, safetyMeterAllowed, features].some((v) => v !== undefined);
+      // pageAccess, customFieldsLimit, labelManagementAllowed), but
+      // subscription-based limits require an active subscription to write into.
+      const hasSubscriptionOverrides = [dailyMessagesLimit, bulkMessagesLimit, channelsLimit, chatbotsLimit, phonebookLimit, captureSequenceLimit, autoExtendEnabled, skipFriday, skipSaturday].some((v) => v !== undefined);
+      const hasUserOverrides = [customFieldsLimit, labelManagementAllowed, contactExportAllowed, safetyMeterAllowed, features].some((v) => v !== undefined) || hasPageAccessOverride;
 
       // Get active subscription (only required when subscription-backed overrides are present)
-      const subscription = hasSubscriptionOverrides ? await storage.getActiveSubscriptionForUser(userId) : null;
+      const subscription = await storage.getActiveSubscriptionForUser(userId);
       if (hasSubscriptionOverrides && !subscription) {
         return res.status(404).json({ error: "No active subscription found" });
       }
@@ -10919,21 +10941,23 @@ export function registerRoutes(app: Express) {
       if (chatbotsLimit !== undefined) overrides.chatbotsLimit = chatbotsLimit;
       if (phonebookLimit !== undefined) overrides.phonebookLimit = phonebookLimit;
       if (captureSequenceLimit !== undefined) overrides.captureSequenceLimit = captureSequenceLimit;
-      if (pageAccess !== undefined) overrides.pageAccess = pageAccess;
+      if (hasPageAccessOverride) overrides.pageAccess = normalizedPageAccess;
       if (autoExtendEnabled !== undefined) overrides.autoExtendEnabled = autoExtendEnabled;
       if (skipFriday !== undefined) overrides.skipFriday = skipFriday;
       if (skipSaturday !== undefined) overrides.skipSaturday = skipSaturday;
 
-      console.log(`[/api/admin/users/:id/overrides] Saving pageAccess for user ${userId}:`, JSON.stringify(pageAccess));
-      console.log(`[/api/admin/users/:id/overrides] Full overrides object:`, JSON.stringify(overrides));
+      console.log(`[/api/admin/users/:id/overrides] Saving pageAccess for user ${userId}:`, JSON.stringify(normalizedPageAccess));
 
       // Update subscription with overrides (only when subscription-backed overrides present)
-      if (subscription) {
+      if (subscription && Object.keys(overrides).length > 0) {
         await storage.updateSubscription(subscription.id, overrides);
       }
       
-      // Update user-level settings (customFieldsLimit + boolean flags on users table)
+      // Update user-level settings (pageAccess + customFieldsLimit + boolean flags)
       const userUpdates: any = {};
+      if (hasPageAccessOverride) {
+        userUpdates.pageAccessOverrides = normalizedPageAccess;
+      }
       if (customFieldsLimit !== undefined) {
         if (customFieldsLimit === null || customFieldsLimit === "") {
           userUpdates.customFieldsLimit = null;
@@ -11068,20 +11092,29 @@ export function registerRoutes(app: Express) {
     try {
       const userId = parseInt(req.params.id);
 
+      const user = await storage.getUser(userId);
+      if (!user) {
+        return res.status(404).json({ error: "User not found" });
+      }
+
       const subscription = await storage.getActiveSubscriptionForUser(userId);
-      if (!subscription) {
+      const plan = subscription ? await storage.getPlan(subscription.planId) : undefined;
+
+      const { effectivePageAccess } = computePageAccess({
+        plan: plan ?? null,
+        subscription,
+        user,
+        fallback: {},
+      });
+
+      if (!subscription || !plan) {
         return res.json({ 
           dailyMessagesLimit: 0,
           bulkMessagesLimit: 0,
           channelsLimit: 0,
           chatbotsLimit: 0,
-          pageAccess: {}
+          pageAccess: effectivePageAccess
         });
-      }
-
-      const plan = await storage.getPlan(subscription.planId);
-      if (!plan) {
-        return res.status(404).json({ error: "Plan not found" });
       }
 
       // Merge plan limits with subscription overrides
@@ -11090,10 +11123,7 @@ export function registerRoutes(app: Express) {
         bulkMessagesLimit: subscription.bulkMessagesLimit ?? plan.bulkMessagesLimit,
         channelsLimit: subscription.channelsLimit ?? plan.channelsLimit,
         chatbotsLimit: subscription.chatbotsLimit ?? plan.chatbotsLimit,
-        pageAccess: {
-          ...(typeof plan.pageAccess === 'object' && plan.pageAccess !== null ? plan.pageAccess : {}),
-          ...(typeof subscription.pageAccess === 'object' && subscription.pageAccess !== null ? subscription.pageAccess : {})
-        }
+        pageAccess: effectivePageAccess
       };
 
       res.json(effectiveLimits);
