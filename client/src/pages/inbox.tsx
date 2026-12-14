@@ -4,6 +4,7 @@ import { format, isToday, isYesterday } from "date-fns";
 import {
   AlertCircle,
   AtSign,
+  BarChart3,
   BellOff,
   Bold,
   CalendarDays,
@@ -12,6 +13,8 @@ import {
   CheckCheck,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Code,
   FileText,
   Forward,
@@ -584,11 +587,25 @@ function AttachMenuItem({
   );
 }
 
+/** Below-`lg` (1024px) viewport detection for the Inbox's list/chat switching. */
+function useIsBelowLg() {
+  const [below, setBelow] = useState(false);
+  useEffect(() => {
+    const mql = window.matchMedia("(max-width: 1023px)");
+    const onChange = () => setBelow(mql.matches);
+    onChange();
+    mql.addEventListener("change", onChange);
+    return () => mql.removeEventListener("change", onChange);
+  }, []);
+  return below;
+}
+
 export default function Inbox() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { user } = useEffectiveUser();
   const { setActiveChat } = useInboxPresence();
+  const isBelowLg = useIsBelowLg();
   const [selectedChannelId, setSelectedChannelId] = useState<number | null>(null);
   const [selectedPhone, setSelectedPhone] = useState<string | null>(null);
   const [quickRepliesOpen, setQuickRepliesOpen] = useState(false);
@@ -664,6 +681,12 @@ export default function Inbox() {
   const [catalogForm, setCatalogForm] = useState({ url: "", message: "" });
   const [contactNotes, setContactNotes] = useState("");
   const [contactTags, setContactTags] = useState<string[]>([]);
+  // Collapsible contact-panel sections. `null` = use the data-driven default
+  // (expanded when the contact has notes/polls/events, collapsed otherwise);
+  // any explicit value is the user's toggle. Reset on contact change.
+  const [notesManual, setNotesManual] = useState<boolean | null>(null);
+  const [pollsManual, setPollsManual] = useState<boolean | null>(null);
+  const [eventsManual, setEventsManual] = useState<boolean | null>(null);
   const [syncProgress, setSyncProgress] = useState<{
     done: number;
     total: number;
@@ -985,6 +1008,14 @@ export default function Inbox() {
     setHighlightMessageId(null);
   }, [selectedPhone, selectedConversation?.notes, selectedConversation?.tags]);
 
+  // Reset the collapsible-section toggles when switching contacts, so each
+  // contact gets the data-driven default (expanded when it has content).
+  useEffect(() => {
+    setNotesManual(null);
+    setPollsManual(null);
+    setEventsManual(null);
+  }, [selectedPhone]);
+
   const messagesKey = [
     "/api/chats",
     selectedPhone,
@@ -1006,6 +1037,33 @@ export default function Inbox() {
 
   const messages = messagesData?.messages ?? [];
   const newestMessageId = messages.length > 0 ? messages[messages.length - 1].id : null;
+
+  // Polls and events in this chat, newest first, for the contact panel sections.
+  const pollMessages = useMemo(
+    () =>
+      messages
+        .filter(
+          (message) =>
+            (message.messageType || "").toLowerCase() === "poll" && message.payload?.poll
+        )
+        .reverse(),
+    [messages]
+  );
+  const eventMessages = useMemo(
+    () =>
+      messages
+        .filter(
+          (message) =>
+            (message.messageType || "").toLowerCase() === "event" && message.payload?.event
+        )
+        .reverse(),
+    [messages]
+  );
+
+  // Data-driven defaults: a section is open by default only when it has content.
+  const notesOpen = notesManual ?? Boolean((selectedConversation?.notes ?? "").trim());
+  const pollsOpen = pollsManual ?? pollMessages.length > 0;
+  const eventsOpen = eventsManual ?? eventMessages.length > 0;
 
   // Collapse consecutive live-location updates (WhatsApp ships one per ping)
   // into a single moving card. Only messages from the same sender within a
@@ -2648,13 +2706,18 @@ export default function Inbox() {
   };
 
   return (
-    <div className="grid h-[calc(100vh-7rem)] min-h-[520px] grid-cols-[320px_minmax(0,1fr)] gap-4 lg:grid-cols-[320px_minmax(0,1fr)_288px]">
+    <div className={cn(
+      "grid h-[calc(100vh-7rem)] min-h-[520px] gap-4",
+      isBelowLg
+        ? "grid-cols-1"
+        : "grid-cols-[320px_minmax(0,1fr)] lg:grid-cols-[320px_minmax(0,1fr)_288px]"
+    )}>
       {/*
         Left rail. The "Manage groups" action lives in its own card ABOVE the
         conversation list — it is never nested inside the list header, so it
         cannot be compressed into, or paint over, the chat header.
       */}
-      <div className="flex min-h-0 flex-col gap-3">
+      <div className={cn("flex min-h-0 flex-col gap-3", isBelowLg && selectedPhone && "hidden")}>
         {filter === "groups" && (
           <Card className="shrink-0 p-2" data-testid="manage-groups-bar">
             <Button
@@ -3098,7 +3161,10 @@ export default function Inbox() {
       </div>
 
       {/* Chat window */}
-      <Card className="flex min-h-0 min-w-0 flex-col overflow-hidden">
+      <Card className={cn(
+        "flex min-h-0 min-w-0 flex-col overflow-hidden",
+        isBelowLg && !selectedPhone && "hidden"
+      )}>
         {!selectedPhone ? (
           <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-muted-foreground">
             <MessageSquare className="h-10 w-10" />
@@ -3107,6 +3173,17 @@ export default function Inbox() {
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-x-2 gap-y-3 border-b p-3">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8 shrink-0 lg:hidden"
+                onClick={() => setSelectedPhone(null)}
+                title="Back to conversations"
+                aria-label="Back to conversations"
+                data-testid="button-inbox-back"
+              >
+                <ChevronLeft className="h-4 w-4" />
+              </Button>
               <ContactAvatar
                 name={selectedConversation?.contactName ?? null}
                 phone={selectedPhone}
@@ -4333,11 +4410,6 @@ export default function Inbox() {
               <p className="flex items-center gap-1 text-xs text-muted-foreground">
                 <Phone className="h-3 w-3" />+{selectedPhone}
               </p>
-              <p className="text-xs text-muted-foreground">
-                {selectedConversation?.assignedToName
-                  ? `Assigned to ${selectedConversation.assignedToName}`
-                  : "Unassigned"}
-              </p>
               <p className="max-w-full whitespace-pre-wrap break-words text-xs text-muted-foreground">
                 {selectedConversation?.about ?? "No About set."}
               </p>
@@ -4360,20 +4432,7 @@ export default function Inbox() {
 
             <ScrollArea className="flex-1">
               <div className="space-y-5 p-4">
-                <div>
-                  <p className="mb-2 flex items-center gap-1 text-xs font-medium text-muted-foreground">
-                    <StickyNote className="h-3.5 w-3.5" />
-                    Notes
-                  </p>
-                  <Textarea
-                    value={contactNotes}
-                    onChange={(event) => setContactNotes(event.target.value)}
-                    onBlur={() => saveContact(contactNotes, contactTags)}
-                    placeholder="Add a note about this contact…"
-                    rows={6}
-                    className="text-sm"
-                  />
-                </div>
+                {/* Information — immediately after the profile header */}
                 <div>
                   <p className="mb-2 flex items-center gap-1 text-xs font-medium text-muted-foreground">
                     <Info className="h-3.5 w-3.5" />
@@ -4419,6 +4478,142 @@ export default function Inbox() {
                       </dd>
                     </div>
                   </dl>
+                </div>
+
+                {/* Notes — collapsible */}
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setNotesManual(!notesOpen)}
+                    className="mb-2 flex w-full items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    data-testid="contact-section-notes"
+                  >
+                    {notesOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    <StickyNote className="h-3.5 w-3.5" />
+                    Notes
+                  </button>
+                  {notesOpen && (
+                    <Textarea
+                      value={contactNotes}
+                      onChange={(event) => setContactNotes(event.target.value)}
+                      onBlur={() => saveContact(contactNotes, contactTags)}
+                      placeholder="Add a note about this contact…"
+                      rows={6}
+                      className="text-sm"
+                    />
+                  )}
+                </div>
+
+                {/* Polls — collapsible */}
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setPollsManual(!pollsOpen)}
+                    className="mb-2 flex w-full items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    data-testid="contact-section-polls"
+                  >
+                    {pollsOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    Polls
+                  </button>
+                  {pollsOpen && (
+                    pollMessages.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">No polls with this contact.</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {pollMessages.map((message) => {
+                          const poll = message.payload!.poll!;
+                          const counts = poll.counts ?? [];
+                          const total = poll.total ?? 0;
+                          return (
+                            <button
+                              key={message.id}
+                              type="button"
+                              onClick={() => scrollToMessage(message.id)}
+                              className="w-full rounded-md border p-2 text-left transition-colors hover:bg-accent"
+                              data-testid={`contact-poll-${message.id}`}
+                            >
+                              <p className="text-xs font-medium">{poll.question}</p>
+                              <ul className="mt-1 space-y-0.5 text-[11px] text-muted-foreground">
+                                {poll.options.map((option, index) => (
+                                  <li
+                                    key={`${message.id}-${index}`}
+                                    className="flex items-center justify-between gap-2"
+                                  >
+                                    <span className="min-w-0 truncate">{option}</span>
+                                    <span className="shrink-0 font-medium">
+                                      {counts[index] ?? 0}
+                                    </span>
+                                  </li>
+                                ))}
+                              </ul>
+                              <p className="mt-1 text-[10px] text-muted-foreground">
+                                {total} vote{total === 1 ? "" : "s"}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )
+                  )}
+                </div>
+
+                {/* Events — collapsible */}
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setEventsManual(!eventsOpen)}
+                    className="mb-2 flex w-full items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                    data-testid="contact-section-events"
+                  >
+                    {eventsOpen ? (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    )}
+                    <CalendarDays className="h-3.5 w-3.5" />
+                    Events
+                  </button>
+                  {eventsOpen && (
+                    eventMessages.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">No events with this contact.</p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {eventMessages.map((message) => {
+                          const event = message.payload!.event!;
+                          const going = (event.responses ?? []).filter(
+                            (response) => response.response === "GOING"
+                          ).length;
+                          const start = event.startTime ? new Date(event.startTime * 1000) : null;
+                          return (
+                            <button
+                              key={message.id}
+                              type="button"
+                              onClick={() => scrollToMessage(message.id)}
+                              className="w-full rounded-md border p-2 text-left transition-colors hover:bg-accent"
+                              data-testid={`contact-event-${message.id}`}
+                            >
+                              <p className="text-xs font-medium">{event.title}</p>
+                              <p className="mt-0.5 text-[11px] text-muted-foreground">
+                                {start ? format(start, "MMM d, yyyy · h:mm a") : "Date not set"}
+                              </p>
+                              <p className="mt-0.5 text-[10px] text-muted-foreground">
+                                {going} going
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )
+                  )}
                 </div>
               </div>
             </ScrollArea>
