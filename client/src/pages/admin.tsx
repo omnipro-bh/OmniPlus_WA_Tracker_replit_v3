@@ -5046,10 +5046,13 @@ export default function Admin() {
                         id={`page-${page.key}`}
                         checked={!!access[page.key]}
                         onCheckedChange={(checked) =>
-                          setPlanForm({
-                            ...planForm,
-                            pageAccess: { ...access, [page.key]: !!checked } as any,
-                          })
+                          setPlanForm((prev) => ({
+                            ...prev,
+                            pageAccess: {
+                              ...(prev.pageAccess as Record<string, boolean>),
+                              [page.key]: !!checked,
+                            } as any,
+                          }))
                         }
                         data-testid={`checkbox-page-${page.key}`}
                       />
@@ -5456,10 +5459,10 @@ export default function Admin() {
                         id={`page-${key}`}
                         checked={userOverrides.pageAccess[key] || false}
                         onCheckedChange={(checked) => {
-                          setUserOverrides({
-                            ...userOverrides,
-                            pageAccess: { ...userOverrides.pageAccess, [key]: !!checked },
-                          });
+                          setUserOverrides((prev) => ({
+                            ...prev,
+                            pageAccess: { ...prev.pageAccess, [key]: !!checked },
+                          }));
                         }}
                         data-testid={`checkbox-page-${key}`}
                       />
