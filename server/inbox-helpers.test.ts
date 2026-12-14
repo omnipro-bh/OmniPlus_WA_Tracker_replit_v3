@@ -9,7 +9,9 @@ import {
   extractInboxEventResponse,
   extractInboxEventUpdate,
   extractInboxPayload,
+  extractInboxPollUpdate,
   extractInboxReaction,
+  normalizePollPayload,
   groupChatPhone,
   groupMemberPhone,
   hasInboxSearch,
@@ -828,6 +830,58 @@ test("extractInboxPayload keeps poll options and result counts", () => {
     closed: false,
     correctAnswer: "4",
   });
+});
+
+test("extractInboxPollUpdate reads the updated result counts from a messages.patch entry", () => {
+  assert.deepEqual(
+    extractInboxPollUpdate({
+      id: "patch-1",
+      after_update: {
+        id: "POLL_MSG_ID",
+        type: "poll",
+        poll: {
+          title: "Lunch?",
+          options: ["Pizza", "Sushi"],
+          results: [
+            { id: "a", name: "Pizza", count: 3 },
+            { id: "b", name: "Sushi", count: 1 },
+          ],
+          total: 4,
+        },
+      },
+    }),
+    {
+      targetId: "POLL_MSG_ID",
+      poll: {
+        question: "Lunch?",
+        options: ["Pizza", "Sushi"],
+        counts: [3, 1],
+        total: 4,
+        endTime: null,
+        multiSelect: false,
+        closed: false,
+        correctAnswer: null,
+      },
+    }
+  );
+});
+
+test("extractInboxPollUpdate ignores non-poll updates and polls without options", () => {
+  // A reaction/event patch must not be misread as a poll update.
+  assert.equal(
+    extractInboxPollUpdate({ id: "x", after_update: { type: "action" } }),
+    null
+  );
+  assert.equal(
+    extractInboxPollUpdate({ id: "x", after_update: { type: "poll", poll: { title: "No opts" } } }),
+    null
+  );
+});
+
+test("normalizePollPayload returns null for a malformed poll", () => {
+  assert.equal(normalizePollPayload(null), null);
+  assert.equal(normalizePollPayload(undefined), null);
+  assert.equal(normalizePollPayload({ options: [] }), null);
 });
 
 test("extractInboxPayload parses contact and contact-list cards", () => {

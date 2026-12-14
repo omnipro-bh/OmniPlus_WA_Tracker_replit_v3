@@ -45,6 +45,7 @@ import {
   extractInboxEventEdit,
   extractInboxEventResponse,
   extractInboxEventUpdate,
+  extractInboxPollUpdate,
   extractInboxReaction,
   normalizeDeviceType,
   normalizeInboxPhone,
@@ -55,6 +56,7 @@ import {
   toIsoTimestamp,
   type ChatFilter,
   type InboxConversation,
+  type InboxPollUpdate,
   type InboxSearch,
   type WhapiInboxMessage,
 } from "./inbox-helpers";
@@ -523,7 +525,8 @@ export async function processWhapiInboxPayload(
   }
 
   // `messages.patch` updates carry the full RSVP list for events (with the
-  // GOING / NOT_GOING value), which the `action.event_response` trigger omits.
+  // GOING / NOT_GOING value), which the `action.event_response` trigger omits,
+  // and the updated result counts for polls after each vote.
   for (const update of messageUpdates) {
     const eventUpdate = extractInboxEventUpdate(update);
     if (eventUpdate && eventUpdate.responses.length > 0) {
@@ -533,6 +536,13 @@ export async function processWhapiInboxPayload(
         eventUpdate.chatId,
         eventUpdate.responses
       );
+    }
+
+    const pollUpdate = extractInboxPollUpdate(update);
+    if (pollUpdate && pollUpdate.targetId && pollUpdate.poll) {
+      if (await applyInboxPollUpdate(channel.id, pollUpdate.targetId, pollUpdate.poll)) {
+        reactions += 1;
+      }
     }
   }
 
@@ -556,6 +566,52 @@ async function applyInboxReaction(
     )
     .returning({ id: chatMessages.id });
   return Boolean(updated);
+}
+
+/** Merge a poll's updated result counts into the target message's `payload.poll`. */
+async function applyInboxPollUpdate(
+  channelId: number,
+  targetId: string,
+  poll: NonNullable<InboxPollUpdate["poll"]>
+): Promise<boolean> {
+  const [row] = await db
+    .select({ id: chatMessages.id, payload: chatMessages.payload })
+    .from(chatMessages)
+    .where(
+      and(
+        eq(chatMessages.channelId, channelId),
+        eq(chatMessages.providerMessageId, targetId)
+      )
+    )
+    .limit(1);
+
+  if (!row) return false;
+
+  const currentPayload = messagePayloadObject(row);
+  const currentPoll = (currentPayload.poll ?? {}) as Record<string, any>;
+  // Preserve the stored question/options when a patch omits them, but always
+  // overwrite the counts/total — that is the whole point of the vote update.
+  const nextPoll = {
+    ...currentPoll,
+    question: poll.question ?? currentPoll.question ?? "Poll",
+    options:
+      Array.isArray(poll.options) && poll.options.length > 0
+        ? poll.options
+        : currentPoll.options ?? [],
+    counts: poll.counts,
+    total: poll.total,
+    endTime: poll.endTime,
+    multiSelect: poll.multiSelect,
+    closed: poll.closed,
+    correctAnswer: poll.correctAnswer ?? currentPoll.correctAnswer ?? null,
+  };
+
+  await db
+    .update(chatMessages)
+    .set({ payload: { ...currentPayload, poll: nextPoll }, updatedAt: new Date() })
+    .where(eq(chatMessages.id, row.id));
+
+  return true;
 }
 
 /** Read a message's payload as a plain object (jsonb may arrive parsed or string). */

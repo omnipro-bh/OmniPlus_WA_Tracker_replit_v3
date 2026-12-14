@@ -1109,6 +1109,67 @@ function quotedPayload(message: WhapiInboxMessage): InboxPayload["quoted"] {
 }
 
 /**
+ * Normalize a WHAPI poll/quiz object into the `payload.poll` card shape. Used
+ * for both the initial inbound message and `messages.patch` poll-vote updates,
+ * so the two can never drift apart.
+ */
+export function normalizePollPayload(poll: unknown): InboxPayload["poll"] {
+  if (!poll || typeof poll !== "object") return null;
+  const source = poll as WhapiPoll;
+  if (!Array.isArray(source.options) || source.options.length === 0) return null;
+
+  const options = source.options.map((option) => String(option));
+  const results = Array.isArray(source.results) ? source.results : [];
+  const counts = options.map((option, index) => {
+    const byName = results.find((result) => String(result?.name ?? "") === option);
+    if (byName && Number.isFinite(Number(byName.count))) return Number(byName.count);
+    const byIndex = results[index];
+    return byIndex && Number.isFinite(Number(byIndex.count)) ? Number(byIndex.count) : 0;
+  });
+  const computedTotal = counts.reduce((sum, value) => sum + value, 0);
+  const total = Number.isFinite(Number(source.total)) ? Number(source.total) : computedTotal;
+  const rawEnd = Number(source.end_time);
+  const endTime = Number.isFinite(rawEnd) && rawEnd > 0 ? rawEnd : null;
+  return {
+    question: firstText(source.title) || "Poll",
+    options,
+    counts,
+    total,
+    endTime,
+    multiSelect: Number(source.vote_limit) === 0,
+    closed: endTime !== null && endTime * 1000 < Date.now(),
+    correctAnswer: firstText(source.correct_answer) || null,
+  };
+}
+
+/** A `messages.patch` poll-vote update (carries the updated result counts). */
+export interface InboxPollUpdate {
+  targetId: string | null;
+  poll: InboxPayload["poll"];
+}
+
+/**
+ * Extract a poll's updated result counts from a `messages_updates` entry
+ * (WHAPI's `messages.patch` webhook). The `after_update` is the poll message
+ * itself and carries the full `poll.results` counts keyed by option name.
+ */
+export function extractInboxPollUpdate(update: unknown): InboxPollUpdate | null {
+  if (!update || typeof update !== "object") return null;
+  const record = update as Record<string, any>;
+  const after = record.after_update ?? record.after;
+  if (!after || typeof after !== "object") return null;
+  const type = String(after.type ?? "").toLowerCase();
+  if (type !== "poll" && type !== "quiz") return null;
+
+  const poll = normalizePollPayload(after.poll ?? after.quiz);
+  if (!poll) return null;
+
+  const targetId =
+    firstText(after.id, record.id, record.trigger?.action?.target) || null;
+  return { targetId, poll };
+}
+
+/**
  * Extract the structured payload for a message: header/footer/buttons/sections,
  * the quoted reply, and the rich cards for location, live location, poll,
  * contact, event, catalog, product and order. Null when there is nothing
@@ -1179,31 +1240,8 @@ export function extractInboxPayload(message: WhapiInboxMessage): InboxPayload | 
   }
 
   // Poll / quiz, with result counts when the provider includes them.
-  const poll = message.poll ?? message.quiz;
-  if (poll && Array.isArray(poll.options) && poll.options.length > 0) {
-    const options = poll.options.map((option) => String(option));
-    const results = Array.isArray(poll.results) ? poll.results : [];
-    const counts = options.map((option, index) => {
-      const byName = results.find((result) => String(result?.name ?? "") === option);
-      if (byName && Number.isFinite(Number(byName.count))) return Number(byName.count);
-      const byIndex = results[index];
-      return byIndex && Number.isFinite(Number(byIndex.count)) ? Number(byIndex.count) : 0;
-    });
-    const computedTotal = counts.reduce((sum, value) => sum + value, 0);
-    const total = Number.isFinite(Number(poll.total)) ? Number(poll.total) : computedTotal;
-    const rawEnd = Number(poll.end_time);
-    const endTime = Number.isFinite(rawEnd) && rawEnd > 0 ? rawEnd : null;
-    payload.poll = {
-      question: firstText(poll.title) || "Poll",
-      options,
-      counts,
-      total,
-      endTime,
-      multiSelect: Number(poll.vote_limit) === 0,
-      closed: endTime !== null && endTime * 1000 < Date.now(),
-      correctAnswer: firstText(poll.correct_answer) || null,
-    };
-  }
+  const poll = normalizePollPayload(message.poll ?? message.quiz);
+  if (poll) payload.poll = poll;
 
   // Contact card(s). The number only exists inside the vCard.
   const single = parseVcard(message.contact?.vcard);

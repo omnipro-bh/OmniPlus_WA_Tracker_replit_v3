@@ -617,6 +617,7 @@ export default function Inbox() {
   const [selectedChatIds, setSelectedChatIds] = useState<Set<number>>(new Set());
   const selectionMode = selectedChatIds.size > 0;
   const [templatesOpen, setTemplatesOpen] = useState(false);
+  const [previewTemplate, setPreviewTemplate] = useState<WhapiTemplate | null>(null);
   const [editingMessage, setEditingMessage] = useState<InboxMessage | null>(null);
   const [attachment, setAttachment] = useState<{
     dataUrl: string;
@@ -1997,6 +1998,7 @@ export default function Inbox() {
       }
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
       setTemplatesOpen(false);
+      setPreviewTemplate(null);
       toast({
         title: "Template sent",
         description: "It was delivered with its buttons.",
@@ -5119,7 +5121,7 @@ export default function Inbox() {
           <DialogHeader>
             <DialogTitle>Templates</DialogTitle>
             <DialogDescription>
-              Select a template to send it right away, with its buttons.
+              Pick a template to preview it before sending.
             </DialogDescription>
           </DialogHeader>
           {templatesLoading ? (
@@ -5135,20 +5137,15 @@ export default function Inbox() {
             <ScrollArea className="max-h-96">
               <div className="space-y-2 pr-2">
                 {whapiTemplates.map((template) => {
-                  const sending =
-                    sendTemplateMutation.isPending &&
-                    sendTemplateMutation.variables?.id === template.id;
                   return (
                     <button
                       key={template.id}
                       type="button"
-                      onClick={() => sendTemplateMutation.mutate(template)}
-                      disabled={sendTemplateMutation.isPending}
-                      className="w-full rounded-md border p-2.5 text-left transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60"
+                      onClick={() => setPreviewTemplate(template)}
+                      className="w-full rounded-md border p-2.5 text-left transition-colors hover:bg-accent"
                       data-testid="template-row"
                     >
                       <p className="flex items-center gap-1.5 truncate text-sm font-medium">
-                        {sending && <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />}
                         {template.title}
                       </p>
                       {template.header && (
@@ -5181,6 +5178,88 @@ export default function Inbox() {
               </div>
             </ScrollArea>
           )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Template preview — review before sending (Templates tab). */}
+      <Dialog
+        open={previewTemplate !== null}
+        onOpenChange={(open) => {
+          if (!open) setPreviewTemplate(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Send template?</DialogTitle>
+            <DialogDescription>
+              Review the message below before it is sent to the customer.
+            </DialogDescription>
+          </DialogHeader>
+          {previewTemplate && (
+            <div className="space-y-3 rounded-md border bg-muted/40 p-3 text-sm">
+              {previewTemplate.header && (
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    Header
+                  </p>
+                  <p className="font-medium">{previewTemplate.header}</p>
+                </div>
+              )}
+              <div>
+                <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                  Body
+                </p>
+                <p className="whitespace-pre-wrap">{previewTemplate.body}</p>
+              </div>
+              {previewTemplate.footer && (
+                <div>
+                  <p className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    Footer
+                  </p>
+                  <p className="text-xs text-muted-foreground">{previewTemplate.footer}</p>
+                </div>
+              )}
+              {(previewTemplate.buttons?.length ?? 0) > 0 && (
+                <div>
+                  <p className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    Buttons
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {previewTemplate.buttons!.map((button, index) => {
+                      const label = button?.text ?? button?.title;
+                      return label ? (
+                        <Badge key={`${previewTemplate.id}-${index}`} variant="secondary">
+                          {label}
+                        </Badge>
+                      ) : null;
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setPreviewTemplate(null)}
+              disabled={sendTemplateMutation.isPending}
+              data-testid="template-preview-cancel"
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => previewTemplate && sendTemplateMutation.mutate(previewTemplate)}
+              disabled={sendTemplateMutation.isPending || !previewTemplate}
+              data-testid="template-preview-send"
+            >
+              {sendTemplateMutation.isPending && (
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+              )}
+              Send
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
 
