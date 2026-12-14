@@ -92,6 +92,16 @@ sudo systemctl restart app.service
   uploads older than 30 days. Deleted attachments are **not** recoverable and the database
   keeps pointing at them.
 
+## Page Access
+
+`users.page_access_overrides` (jsonb) is the per-user matrix written by Admin → User Details &
+Overrides. It layers over `plans.page_access` and the legacy
+`subscriptions.page_access_override`, and only those three sources may feed the nav:
+resolve them through `server/page-access.ts` (`computePageAccess`), which `/api/me`, the admin
+user list, `/api/admin/users/:id/effective-limits` and the sidebar all share. An admin bypasses
+the matrix until they have overrides of their own; the `/admin` console stays visible so a
+mistake can always be undone. Page keys live in `shared/page-access.ts`.
+
 ## Important Paths
 
 - systemd unit: `app.service` (`/etc/systemd/system/app.service`)
