@@ -9132,6 +9132,8 @@ export function registerRoutes(app: Express) {
         maxSteps: body.maxSteps,
         lastText: body.input.text,
         definition,
+        // AI Agent nodes are plan-gated even in the Live Chat test panel.
+        aiStudioAllowed: () => resolveAiStudioAccess(effectiveUserId),
       });
 
       // Increment E — optionally persist this tick's AI trace to
@@ -13234,6 +13236,11 @@ export function registerRoutes(app: Express) {
                 errorPolicy: 'throw',
                 maxSteps: FLOW_STEP_LIMITS.live,
 
+                // AI Agent nodes are plan-gated: a revoked tenant's workflow
+                // stops here with AI_STUDIO_REQUIRED_MESSAGE instead of calling
+                // the model (throw policy still fails cleanly via the runner).
+                checkAiStudioAccess: async () => resolveAiStudioAccess(activeWorkflow.userId),
+
                 sendMessage: async (node, nodeId) => {
                   const response = await sendNodeMessage(phone, node, activeWorkflow.userId, activeWorkflow.id, state.context, inboundChannelId);
                   executionLog.responsesSent.push(response);
@@ -14690,6 +14697,8 @@ export function registerRoutes(app: Express) {
     const liveHost: FlowHost = {
       errorPolicy: 'stop',
       maxSteps: FLOW_STEP_LIMITS.textResume,
+
+      checkAiStudioAccess: async () => resolveAiStudioAccess(activeWorkflow.userId),
 
       sendMessage: async (node, nodeId) => {
         const response = await sendNodeMessage(

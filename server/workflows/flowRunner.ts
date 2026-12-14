@@ -55,6 +55,9 @@ export const FLOW_STEP_LIMITS = {
 
 export type RunStatus = 'awaiting_input' | 'done' | 'stopped';
 
+/** Error message surfaced when a tenant without AI Studio runs an AI Agent node. */
+export const AI_STUDIO_REQUIRED_MESSAGE = 'AI Studio access is required for this workflow.';
+
 export type StopReason =
   | 'no_next_node'
   | 'node_not_found'
@@ -146,6 +149,14 @@ export interface FlowHost {
     context: any,
     userMessage?: string
   ): Promise<HttpRunResult>;
+
+  /**
+   * Optional AI Studio capability check. Hosts that support AI supply a
+   * resolver backed by the tenant's plan / page-access; returning `false`
+   * stops the run at the AI node with `AI_STUDIO_REQUIRED_MESSAGE`. Omitting
+   * it keeps the runner permissive (used by hosts without a tenant context).
+   */
+  checkAiStudioAccess?(): Promise<boolean>;
 
   /**
    * Execute a Handover node (`action.handover`): apply a label / assign an
@@ -615,6 +626,37 @@ export async function runFlow(options: RunOptions): Promise<RunResult> {
 
       // ── AI Agent ───────────────────────────────────────────────────────
       if (nodeType === 'action.ai_agent') {
+        if (host.runAi && host.checkAiStudioAccess) {
+          let allowed = false;
+          try {
+            allowed = await host.checkAiStudioAccess();
+          } catch (accessError: any) {
+            console.error(
+              `[Flow] AI Studio access check failed for ${nodeId}: ${
+                accessError?.message || accessError
+              } — treating as denied`
+            );
+            allowed = false;
+          }
+          if (!allowed) {
+            console.warn(
+              `[Flow] ${AI_STUDIO_REQUIRED_MESSAGE} (node ${nodeId})`
+            );
+            emit({
+              nodeId,
+              nodeType,
+              outcome: 'error',
+              ms: Date.now() - startedAt,
+              detail: { message: AI_STUDIO_REQUIRED_MESSAGE },
+            });
+            status = 'stopped';
+            stopReason = 'error';
+            error = { message: AI_STUDIO_REQUIRED_MESSAGE, nodeId };
+            cursor = nodeId;
+            break;
+          }
+        }
+
         if (!host.runAi) {
           emit({
             nodeId,

@@ -34,6 +34,7 @@ import { db } from "../db";
 import { conversationStates } from "@shared/schema";
 import type { WebChatMessage, WebChatSession } from "@shared/schema";
 import { storage } from "../storage";
+import { resolveAiStudioAccess } from "../plan-access";
 import { executeHttpNode } from "./httpNodeExecutor";
 import { executeGoogleSheetsWorkflowNode } from "./googleSheetsExecutor";
 import { executeAiAgentWorkflowNode, type AiTrace } from "./aiAgentExecutor";
@@ -272,6 +273,10 @@ export function buildChatHost(opts: {
   const host: FlowHost = {
     errorPolicy: "stop",
     maxSteps: CHAT_MAX_STEPS,
+
+    // AI Agent nodes are plan-gated: a revoked tenant's workflow stops here
+    // with AI_STUDIO_REQUIRED_MESSAGE instead of calling the model.
+    checkAiStudioAccess: async () => resolveAiStudioAccess(opts.linkUserId),
 
     sendMessage: async (node, nodeId, context) => {
       const bubble = buildSandboxMessage(node, nodeId, context);

@@ -25,3 +25,20 @@ export function bypassesPageAccess(user: PageAccessUser): boolean {
 export function isAdminConsoleAlwaysVisible(user: PageAccessUser): boolean {
   return !!user && user.role === "admin" && !user.impersonation?.isImpersonating;
 }
+
+/**
+ * Whether the user may use AI Studio (and therefore the Workflow Builder's
+ * AI Agent node).
+ *
+ * Same precedence as the sidebar and the route guard: an admin bypasses the
+ * matrix until they have overrides of their own, otherwise the server-resolved
+ * `effectivePageAccess.aiStudio` wins. The legacy top-level `aiStudioAccess`
+ * flag is only a fallback for payloads served by an older build.
+ */
+export function hasAiStudioPageAccess(user: PageAccessUser): boolean {
+  if (!user) return false;
+  if (bypassesPageAccess(user)) return true;
+  const effective = user.effectivePageAccess?.aiStudio;
+  if (typeof effective === "boolean") return effective;
+  return (user as { aiStudioAccess?: boolean }).aiStudioAccess === true;
+}

@@ -42,6 +42,7 @@ import {
 } from '@/components/ui/sheet';
 import { NodeConfigPanel } from '@/components/WorkflowNodeConfig';
 import { NodeConfigErrorBoundary } from '@/components/NodeConfigErrorBoundary';
+import { hasAiStudioPageAccess, bypassesPageAccess } from '@/lib/page-access';
 import { CustomWorkflowNode } from '@/components/CustomWorkflowNode';
 import WorkflowTestPanel from '@/components/WorkflowTestPanel';
 import {
@@ -82,6 +83,7 @@ import {
   FileSpreadsheet,
   Sparkles,
   Hand,
+  Lock,
 } from 'lucide-react';
 
 /** A single draggable entry in the node palette. */
@@ -91,6 +93,8 @@ interface PaletteNode {
   icon: React.ComponentType<{ className?: string }>;
   cost: number;
   description: string;
+  /** Hidden unless the tenant's AI Studio page access is enabled. */
+  requiresAiStudioAccess?: boolean;
 }
 
 // Node type definitions for WHAPI Interactive Messages
@@ -191,7 +195,8 @@ export const nodeTypes = {
       label: 'AI Agent',
       icon: Sparkles,
       cost: 0,
-      description: 'Reply with an AI model (DeepSeek or Groq) and store the answer in a variable'
+      description: 'Reply with an AI model (DeepSeek or Groq) and store the answer in a variable',
+      requiresAiStudioAccess: true
     },
     {
       id: 'action.handover',
@@ -269,10 +274,12 @@ const CATEGORY_ORDER: PaletteCategory[] = [
  */
 function NodePalette({
   hasBookingAccess,
+  hasAiStudioAccess,
   onDragStart,
   onAddNode,
 }: {
   hasBookingAccess: boolean;
+  hasAiStudioAccess: boolean;
   onDragStart: (event: React.DragEvent, nodeType: string, label: string) => void;
   onAddNode: (nodeType: string, label: string) => void;
 }) {
@@ -283,7 +290,10 @@ function NodePalette({
     return CATEGORY_ORDER
       .filter((c) => !c.requiresBookingAccess || hasBookingAccess)
       .map((c) => {
-        const allNodes = nodeTypes[c.key] as PaletteNode[];
+        const allNodes = (nodeTypes[c.key] as PaletteNode[])
+          // AI Agent is the only per-node gate today: it lives in the shared
+          // Actions category next to HTTP Request / Google Sheets / Handover.
+          .filter((n) => !n.requiresAiStudioAccess || hasAiStudioAccess);
         const nodes = q
           ? allNodes.filter(
               (n) =>
@@ -295,7 +305,7 @@ function NodePalette({
         return { ...c, nodes };
       })
       .filter((s) => s.nodes.length > 0);
-  }, [query, hasBookingAccess]);
+  }, [query, hasBookingAccess, hasAiStudioAccess]);
 
   return (
     <div className="flex flex-col h-full min-h-0">
@@ -445,12 +455,14 @@ export default function WorkflowBuilder({
   // Check if user has access to booking scheduler
   const hasBookingAccess = useMemo(() => {
     if (!user) return false;
-    // Admins always have access (unless impersonating)
-    const isImpersonating = (user as any)?.impersonation?.isImpersonating;
-    if (user.role === 'admin' && !isImpersonating) return true;
-    // Check effective page access
-    const effectivePageAccess = (user as any)?.effectivePageAccess || {};
-    return !!effectivePageAccess.bookingScheduler;
+    if (bypassesPageAccess(user)) return true;
+    return (user as any)?.effectivePageAccess?.bookingScheduler === true;
+  }, [user]);
+
+  // Check if user has access to AI Studio (gates the AI Agent node).
+  const hasAiStudioAccess = useMemo(() => {
+    if (!user) return false;
+    return hasAiStudioPageAccess(user);
   }, [user]);
   
   // Convert all nodes to use custom type for multi-handle support
@@ -506,13 +518,21 @@ export default function WorkflowBuilder({
   
   // In fullscreen mode, show config sheet when node is selected
   useEffect(() => {
-    if (isFullscreen && selectedNodeId) {
-      setShowConfigSheet(true);
-    }
-  }, [isFullscreen, selectedNodeId]);
-  
+    if (!isFullscreen || !selectedNodeId) return;
+    const node = nodes.find((n) => n.id === selectedNodeId);
+    const locked =
+      !!node && (node.data as any)?.type === 'action.ai_agent' && !hasAiStudioAccess;
+    if (!locked) setShowConfigSheet(true);
+  }, [isFullscreen, selectedNodeId, nodes, hasAiStudioAccess]);
+
   // Derive selectedNode from nodes array to always have latest data
   const selectedNode = selectedNodeId ? nodes.find(n => n.id === selectedNodeId) || null : null;
+  // Locked AI Agent node: the tenant's AI Studio access was revoked, so the
+  // config panel is replaced by a lock notice (see the panel / sheet below).
+  const selectedNodeIsLocked =
+    !!selectedNode &&
+    (selectedNode.data as any)?.type === 'action.ai_agent' &&
+    !hasAiStudioAccess;
   const reactFlowWrapper = useRef<HTMLDivElement>(null);
   const [reactFlowInstance, setReactFlowInstance] = useState<any>(null);
   
@@ -526,9 +546,16 @@ export default function WorkflowBuilder({
   const nodesWithEntryData = useMemo(() => 
     nodes.map(node => ({
       ...node,
-      data: { ...node.data, entryNodeId }
+      data: {
+        ...node.data,
+        entryNodeId,
+        // Locked AI Agent nodes when access has been revoked: the canvas shows
+        // a lock instead of the config panel, but the node/edges stay intact.
+        aiStudioLocked:
+          (node.data as any)?.type === 'action.ai_agent' && !hasAiStudioAccess,
+      }
     })),
-    [nodes, entryNodeId]
+    [nodes, entryNodeId, hasAiStudioAccess]
   );
 
   // Toggle fullscreen mode
@@ -659,6 +686,12 @@ export default function WorkflowBuilder({
         return;
       }
 
+      // Defense in depth: a stale drag (or an import) must not place an
+      // AI Agent node the tenant can't use.
+      if (type === 'action.ai_agent' && !hasAiStudioAccess) {
+        return;
+      }
+
       const bounds = reactFlowWrapper.current.getBoundingClientRect();
       const position = reactFlowInstance.screenToFlowPosition({
         x: event.clientX - bounds.left,
@@ -679,7 +712,7 @@ export default function WorkflowBuilder({
       // @ts-ignore - type is guaranteed to be 'custom'
       setNodes((nds) => nds.concat(newNode));
     },
-    [reactFlowInstance, setNodes]
+    [reactFlowInstance, setNodes, hasAiStudioAccess]
   );
 
   const onDragStart = (event: React.DragEvent, nodeType: string, label: string) => {
@@ -689,6 +722,12 @@ export default function WorkflowBuilder({
   };
 
   const addNodeToCanvas = useCallback((nodeType: string, label: string) => {
+    // Defense in depth: the palette hides the node, but an import or stale UI
+    // must not add an AI Agent node the tenant can't use.
+    if (nodeType === 'action.ai_agent' && !hasAiStudioAccess) {
+      return;
+    }
+
     // Horizontal layout: position nodes in a left-to-right flow
     // Calculate position based on existing nodes for horizontal arrangement
     const existingNodes = nodes.filter(n => n.data.type === nodeType);
@@ -713,7 +752,7 @@ export default function WorkflowBuilder({
 
     // @ts-ignore - type is guaranteed to be 'custom'
     setNodes((nds) => nds.concat(newNode));
-  }, [setNodes, nodes]);
+  }, [setNodes, nodes, hasAiStudioAccess]);
 
   const handleSave = () => {
     if (onSave) {
@@ -837,10 +876,12 @@ export default function WorkflowBuilder({
 
   const onNodeClick = useCallback((_event: React.MouseEvent, node: Node) => {
     setSelectedNodeId(node.id);
-    if (isFullscreen) {
+    const locked =
+      (node.data as any)?.type === 'action.ai_agent' && !hasAiStudioAccess;
+    if (isFullscreen && !locked) {
       setShowConfigSheet(true);
     }
-  }, [isFullscreen]);
+  }, [isFullscreen, hasAiStudioAccess]);
 
   // Programmatic selection (used by the test-panel trace rows). Sets both our
   // selectedNodeId and ReactFlow's `selected` flag, then zooms to the node when
@@ -902,6 +943,7 @@ export default function WorkflowBuilder({
                 <div className="flex-1 min-h-0">
                   <NodePalette
                     hasBookingAccess={hasBookingAccess}
+                    hasAiStudioAccess={hasAiStudioAccess}
                     onDragStart={onDragStart}
                     onAddNode={addNodeToCanvas}
                   />
@@ -1171,7 +1213,7 @@ export default function WorkflowBuilder({
                       <ChevronRight className="h-4 w-4" />
                     </Button>
                   </div>
-                  {selectedNode ? (
+                  {selectedNode && !selectedNodeIsLocked ? (
                     <div className="flex-1 min-h-0">
                       <ScrollArea className="h-full">
                         <div className="p-4 space-y-4">
@@ -1218,6 +1260,23 @@ export default function WorkflowBuilder({
                       </div>
                     </ScrollArea>
                   </div>
+                  ) : selectedNodeIsLocked ? (
+                    <div className="flex-1 min-h-0 overflow-y-auto">
+                      <div className="p-4">
+                        <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+                          <Lock className="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
+                          <div data-testid="ai-node-locked-panel">
+                            <p className="font-medium text-amber-700 dark:text-amber-400">
+                              AI Studio access required
+                            </p>
+                            <p className="text-muted-foreground mt-1">
+                              This node is locked because AI Studio is not enabled for this
+                              account. Enable it in Page Access to edit or run this node.
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
                   ) : (
                     <div className="flex-1 flex items-center justify-center p-8">
                       <div className="text-center text-muted-foreground">
@@ -1262,6 +1321,7 @@ export default function WorkflowBuilder({
           <div className="flex-1 min-h-0 mt-6">
             <NodePalette
               hasBookingAccess={hasBookingAccess}
+              hasAiStudioAccess={hasAiStudioAccess}
               onDragStart={onDragStart}
               onAddNode={addNodeToCanvas}
             />
@@ -1278,7 +1338,7 @@ export default function WorkflowBuilder({
               Node Configuration
             </SheetTitle>
           </SheetHeader>
-          {selectedNode && (
+          {selectedNode && !selectedNodeIsLocked ? (
             <div className="flex-1 min-h-0 mt-6">
               <ScrollArea className="h-full">
                 <div className="space-y-4 pr-4">
@@ -1325,7 +1385,24 @@ export default function WorkflowBuilder({
                 </div>
               </ScrollArea>
             </div>
-          )}
+          ) : selectedNodeIsLocked ? (
+            <div className="flex-1 min-h-0 mt-6 overflow-y-auto">
+              <div className="pr-4">
+                <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-sm">
+                  <Lock className="h-4 w-4 text-amber-600 mt-0.5 flex-shrink-0" />
+                  <div data-testid="ai-node-locked-sheet">
+                    <p className="font-medium text-amber-700 dark:text-amber-400">
+                      AI Studio access required
+                    </p>
+                    <p className="text-muted-foreground mt-1">
+                      This node is locked because AI Studio is not enabled for this
+                      account. Enable it in Page Access to edit or run this node.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ) : null}
         </SheetContent>
       </Sheet>
 

@@ -345,6 +345,11 @@ export function buildSandboxHost(opts: {
   lastText?: string;
   /** Draft graph — only the edges are used, for the `booked` / `no_slots` lookups. */
   definition?: { nodes?: any[]; edges?: any[] };
+  /**
+   * Injected by the caller (routes.ts) so this module stays DB-free. Resolves
+   * whether the tenant may run an AI Agent node; omitted ⇒ no gate (legacy).
+   */
+  aiStudioAllowed?: () => Promise<boolean>;
 }): SandboxHostBundle {
   const messages: SandboxMessage[] = [];
   const bookingTrace: MockBookingTraceEntry[] = [];
@@ -355,6 +360,8 @@ export function buildSandboxHost(opts: {
   const host: FlowHost = {
     errorPolicy: "stop",
     maxSteps: opts.maxSteps ?? FLOW_STEP_LIMITS.sandbox,
+
+    checkAiStudioAccess: opts.aiStudioAllowed,
 
     sendMessage: async (node, nodeId, ctx) => {
       const msg = buildSandboxMessage(node, nodeId, ctx);

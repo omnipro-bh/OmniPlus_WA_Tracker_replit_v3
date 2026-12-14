@@ -1,7 +1,7 @@
 import { memo } from 'react';
 import { Handle, Position, NodeProps } from '@xyflow/react';
 import { Badge } from '@/components/ui/badge';
-import { X, Star } from 'lucide-react';
+import { X, Star, Lock } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 
 export const CustomWorkflowNode = memo(({ data, selected, id }: NodeProps) => {
@@ -23,6 +23,10 @@ export const CustomWorkflowNode = memo(({ data, selected, id }: NodeProps) => {
 
   // Check if this is an AI Agent node (Phase 1: success and error outputs)
   const isAiNode = nodeType === 'action.ai_agent';
+
+  // Locked AI Agent node: the tenant's AI Studio access was revoked. The node
+  // stays in the graph but can no longer be configured (see WorkflowBuilder).
+  const isAiLocked = isAiNode && (data as any).aiStudioLocked === true;
 
   // Handover node — a single success output (hands off to a human).
   const isHandoverNode = nodeType === 'action.handover';
@@ -94,7 +98,7 @@ export const CustomWorkflowNode = memo(({ data, selected, id }: NodeProps) => {
     <div
       className={`relative px-4 py-3 shadow-md rounded-lg border-2 min-w-[200px] ${
         selected ? 'border-primary' : isEntryNode ? 'border-amber-500' : 'border-border'
-      }`}
+      } ${isAiLocked ? 'opacity-90' : ''}`}
       style={{
         backgroundColor: (data.type as string)?.includes('Trigger') 
           ? 'hsl(var(--primary))' 
@@ -106,7 +110,11 @@ export const CustomWorkflowNode = memo(({ data, selected, id }: NodeProps) => {
           : isBookingNode
             ? 'hsl(0 0% 100%)' // White text for booking nodes
             : 'hsl(var(--card-foreground))',
-        borderColor: isBookingNode && selected ? '#00C4FF' : undefined,
+        borderColor: isAiLocked
+          ? 'hsl(var(--amber-500))'
+          : isBookingNode && selected
+            ? '#00C4FF'
+            : undefined,
       }}
     >
       {/* Entry node badge - top center */}
@@ -154,12 +162,22 @@ export const CustomWorkflowNode = memo(({ data, selected, id }: NodeProps) => {
           SET
         </Badge>
       )}
-      {isAiNode && (
+      {isAiNode && !isAiLocked && (
         <Badge
           className="absolute -top-2 right-2 bg-indigo-600 text-white text-[10px] px-1.5 pointer-events-none"
           style={{ zIndex: 1 }}
         >
           AI
+        </Badge>
+      )}
+      {isAiLocked && (
+        <Badge
+          className="absolute -top-2 right-2 bg-amber-600 text-white text-[10px] px-1.5 pointer-events-none gap-1"
+          style={{ zIndex: 1 }}
+          data-testid={`badge-ai-locked-${id}`}
+        >
+          <Lock className="h-2.5 w-2.5" />
+          LOCKED
         </Badge>
       )}
       
@@ -208,7 +226,22 @@ export const CustomWorkflowNode = memo(({ data, selected, id }: NodeProps) => {
       />
       
       {/* Node Label */}
-      <div className="font-medium text-sm mb-2">{String(data.label || 'Node')}</div>
+      <div className="font-medium text-sm mb-2 flex items-center gap-1.5">
+        {isAiLocked && (
+          <Lock
+            className="h-3.5 w-3.5 text-amber-600 dark:text-amber-400 flex-shrink-0"
+            data-testid={`ai-node-lock-icon-${id}`}
+          />
+        )}
+        {String(data.label || 'Node')}
+      </div>
+
+      {/* Locked AI Agent notice */}
+      {isAiLocked && (
+        <div className="text-xs text-amber-600 dark:text-amber-400 mb-2">
+          AI Studio access required
+        </div>
+      )}
       
       {/* Show button/option count if multiple outputs exist */}
       {hasMultipleOutputs && totalOutputs > 0 && (
