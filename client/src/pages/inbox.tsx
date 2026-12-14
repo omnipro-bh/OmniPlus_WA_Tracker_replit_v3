@@ -3529,6 +3529,7 @@ export default function Inbox() {
                     const outbound = message.direction === "out";
                     const isPrivate = message.isPrivate === true;
                     const isCall = (message.messageType || "").toLowerCase() === "call";
+                    const isSystem = (message.messageType || "").toLowerCase() === "system";
                     const isSticker =
                       (message.mediaType || message.messageType || "").toLowerCase() === "sticker";
                     const isMedia = Boolean(
@@ -3563,6 +3564,30 @@ export default function Inbox() {
                             video={message.payload?.call?.videoCall}
                             at={messageTime(message.createdAt)}
                           />
+                        </div>
+                      );
+                    }
+
+                    // Poll-vote / event-RSVP notifications render as a centered
+                    // system pill (the actual poll/event card stays where it was).
+                    if (isSystem) {
+                      return (
+                        <div
+                          key={message.id}
+                          className="flex justify-center"
+                          data-testid={`chat-message-${message.id}`}
+                        >
+                          <div
+                            className="inline-flex max-w-[90%] items-center gap-2 rounded-full border bg-muted/60 px-3 py-1 text-xs text-muted-foreground"
+                            data-testid="system-message-row"
+                          >
+                            <span className="break-words text-center font-medium">
+                              {message.content}
+                            </span>
+                            <span className="text-[10px] tabular-nums opacity-70">
+                              {messageTime(message.createdAt)}
+                            </span>
+                          </div>
                         </div>
                       );
                     }

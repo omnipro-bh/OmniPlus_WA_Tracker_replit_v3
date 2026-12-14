@@ -9,7 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
-import { Shield, Plus, Minus, CheckCircle, XCircle, ChevronDown, ChevronRight, Zap, Copy, Pencil, Trash2, Eye, EyeOff, Upload, MessageSquare, RotateCcw, Search } from "lucide-react";
+import { Shield, Plus, Minus, CheckCircle, XCircle, ChevronDown, ChevronRight, ArrowUp, ArrowDown, Zap, Copy, Pencil, Trash2, Eye, EyeOff, Upload, MessageSquare, RotateCcw, Search } from "lucide-react";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -2751,6 +2751,15 @@ export default function Admin() {
     });
   };
 
+  // Move a feature in the Features List up (-1) or down (+1).
+  const moveFeature = (index: number, direction: -1 | 1) => {
+    const target = index + direction;
+    if (target < 0 || target >= planForm.features.length) return;
+    const features = [...planForm.features];
+    [features[index], features[target]] = [features[target], features[index]];
+    setPlanForm({ ...planForm, features });
+  };
+
   const handleSavePlan = () => {
     console.log("[PlanSave] Starting validation with enabled limits:", {
       enableDailyMessages: planForm.enableDailyMessages,
@@ -5081,6 +5090,26 @@ export default function Admin() {
                       placeholder="Enter feature description"
                       data-testid={`input-feature-${index}`}
                     />
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => moveFeature(index, -1)}
+                      disabled={index === 0}
+                      title="Move up"
+                      data-testid={`button-move-feature-up-${index}`}
+                    >
+                      <ArrowUp className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => moveFeature(index, 1)}
+                      disabled={index === planForm.features.length - 1}
+                      title="Move down"
+                      data-testid={`button-move-feature-down-${index}`}
+                    >
+                      <ArrowDown className="h-4 w-4" />
+                    </Button>
                     <Button
                       variant="outline"
                       size="sm"

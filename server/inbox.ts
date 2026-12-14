@@ -413,7 +413,7 @@ export async function processWhapiInboxPayload(
     // Event RSVPs and edits patch the existing event row.
     const eventResponse = extractInboxEventResponse(message);
     if (eventResponse) {
-      if (await applyInboxEventResponse(channel.id, eventResponse)) {
+      if (await applyInboxEventResponse(channel, eventResponse)) {
         reactions += 1;
       }
       continue;
@@ -540,7 +540,7 @@ export async function processWhapiInboxPayload(
 
     const pollUpdate = extractInboxPollUpdate(update);
     if (pollUpdate && pollUpdate.targetId && pollUpdate.poll) {
-      if (await applyInboxPollUpdate(channel.id, pollUpdate.targetId, pollUpdate.poll)) {
+      if (await applyInboxPollUpdate(channel, pollUpdate.targetId, pollUpdate.poll)) {
         reactions += 1;
       }
     }
@@ -568,18 +568,55 @@ async function applyInboxReaction(
   return Boolean(updated);
 }
 
+/** Insert a centered system notification (poll vote / event RSVP) into the chat. */
+async function insertInboxSystemMessage(
+  channel: Channel,
+  phone: string,
+  content: string,
+  dedupeKey: string
+): Promise<void> {
+  const inserted = await db
+    .insert(chatMessages)
+    .values({
+      userId: channel.userId,
+      channelId: channel.id,
+      provider: "whapi",
+      providerMessageId: dedupeKey,
+      contactPhone: phone,
+      contactName: null,
+      direction: "in",
+      sender: "system",
+      content,
+      messageType: "system",
+      payload: {},
+      readAt: null,
+    })
+    .onConflictDoNothing({
+      target: [chatMessages.channelId, chatMessages.providerMessageId],
+    })
+    .returning({ id: chatMessages.id });
+
+  if (inserted.length > 0) {
+    await touchChatContact(channel, phone, { lastMessageAt: new Date() });
+  }
+}
+
 /** Merge a poll's updated result counts into the target message's `payload.poll`. */
 async function applyInboxPollUpdate(
-  channelId: number,
+  channel: Channel,
   targetId: string,
   poll: NonNullable<InboxPollUpdate["poll"]>
 ): Promise<boolean> {
   const [row] = await db
-    .select({ id: chatMessages.id, payload: chatMessages.payload })
+    .select({
+      id: chatMessages.id,
+      payload: chatMessages.payload,
+      contactPhone: chatMessages.contactPhone,
+    })
     .from(chatMessages)
     .where(
       and(
-        eq(chatMessages.channelId, channelId),
+        eq(chatMessages.channelId, channel.id),
         eq(chatMessages.providerMessageId, targetId)
       )
     )
@@ -589,6 +626,9 @@ async function applyInboxPollUpdate(
 
   const currentPayload = messagePayloadObject(row);
   const currentPoll = (currentPayload.poll ?? {}) as Record<string, any>;
+  const currentCounts = Array.isArray(currentPoll.counts)
+    ? (currentPoll.counts as number[])
+    : [];
   // Preserve the stored question/options when a patch omits them, but always
   // overwrite the counts/total — that is the whole point of the vote update.
   const nextPoll = {
@@ -610,6 +650,23 @@ async function applyInboxPollUpdate(
     .update(chatMessages)
     .set({ payload: { ...currentPayload, poll: nextPoll }, updatedAt: new Date() })
     .where(eq(chatMessages.id, row.id));
+
+  // Notify the agent only when the vote actually changed the counts (a
+  // re-delivered patch carries the same numbers and must not re-notify).
+  const countsChanged =
+    currentCounts.length !== poll.counts.length ||
+    currentCounts.some((count, index) => count !== poll.counts[index]);
+  if (countsChanged) {
+    const breakdown = poll.options
+      .map((option, index) => `${option} ${poll.counts[index] ?? 0}`)
+      .join(" / ");
+    await insertInboxSystemMessage(
+      channel,
+      row.contactPhone,
+      `📊 Poll vote received: ${breakdown}`,
+      `system-poll-vote-${targetId}-${Date.now()}`
+    );
+  }
 
   return true;
 }
@@ -637,7 +694,7 @@ function messageIdStub(messageId: string): string {
 
 /** Merge one RSVP into the target event's `payload.event.responses` list. */
 async function applyInboxEventResponse(
-  channelId: number,
+  channel: Channel,
   eventResponse: {
     targetId: string | null;
     chatId: string | null;
@@ -649,7 +706,7 @@ async function applyInboxEventResponse(
 ): Promise<boolean> {
   // Row-lock + merge in one transaction so concurrent RSVPs (or an RSVP racing
   // an edit) can never clobber each other's read-modify-write on the payload.
-  return db.transaction(async (tx) => {
+  const result = await db.transaction(async (tx) => {
     let row: any = null;
 
     // 1. Exact target id, then the device-stable stub (the webhook references
@@ -657,8 +714,8 @@ async function applyInboxEventResponse(
     if (eventResponse.targetId) {
       const stub = messageIdStub(eventResponse.targetId);
       const locked = await tx.execute(sql`
-        SELECT id, payload FROM chat_messages
-        WHERE channel_id = ${channelId}
+        SELECT id, payload, contact_phone FROM chat_messages
+        WHERE channel_id = ${channel.id}
           AND message_type = 'event'
           AND (
             provider_message_id = ${eventResponse.targetId}
@@ -676,8 +733,8 @@ async function applyInboxEventResponse(
       const phone = normalizeInboxPhone(eventResponse.chatId);
       if (phone) {
         const locked = await tx.execute(sql`
-          SELECT id, payload FROM chat_messages
-          WHERE channel_id = ${channelId}
+          SELECT id, payload, contact_phone FROM chat_messages
+          WHERE channel_id = ${channel.id}
             AND contact_phone = ${phone}
             AND message_type = 'event'
           ORDER BY created_at DESC
@@ -688,11 +745,15 @@ async function applyInboxEventResponse(
       }
     }
 
-    if (!row) return false;
+    if (!row) return { changed: false, phone: null as string | null };
 
     const payload = messagePayloadObject(row);
     const event = (payload.event ?? {}) as Record<string, any>;
     const existing = Array.isArray(event.responses) ? (event.responses as any[]) : [];
+    const oldEntry = existing.find(
+      (item) => item?.participant === eventResponse.participant
+    );
+    const oldResponse = oldEntry?.response;
     const next = existing.filter(
       (item) => item?.participant !== eventResponse.participant
     );
@@ -707,8 +768,30 @@ async function applyInboxEventResponse(
       .update(chatMessages)
       .set({ payload: { ...payload, event: { ...event, responses: next } }, updatedAt: new Date() })
       .where(eq(chatMessages.id, Number(row.id)));
-    return true;
+    return {
+      changed: oldResponse !== eventResponse.response,
+      phone: String(row.contact_phone || ""),
+    };
   });
+
+  // Notify the agent on a new or changed RSVP (re-delivery is a no-op).
+  if (result.changed && result.phone) {
+    const label =
+      eventResponse.response === "GOING"
+        ? "Going"
+        : eventResponse.response === "NOT_GOING"
+          ? "Not going"
+          : "Maybe";
+    const who = eventResponse.name ? ` (${eventResponse.name})` : "";
+    await insertInboxSystemMessage(
+      channel,
+      result.phone,
+      `📅 Event RSVP: ${label}${who}`,
+      `system-event-rsvp-${eventResponse.targetId ?? "chat"}-${eventResponse.participant}-${Date.now()}`
+    );
+  }
+
+  return result.changed;
 }
 
 /**
