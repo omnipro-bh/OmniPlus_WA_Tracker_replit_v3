@@ -4589,8 +4589,16 @@ export default function Inbox() {
                       <div className="space-y-1.5">
                         {eventMessages.map((message) => {
                           const event = message.payload!.event!;
-                          const going = (event.responses ?? []).filter(
+                          const responses = event.responses ?? [];
+                          const going = responses.filter(
                             (response) => response.response === "GOING"
+                          ).length;
+                          const notGoing = responses.filter(
+                            (response) => response.response === "NOT_GOING"
+                          ).length;
+                          const maybe = responses.filter(
+                            (response) =>
+                              response.response !== "GOING" && response.response !== "NOT_GOING"
                           ).length;
                           const start = event.startTime ? new Date(event.startTime * 1000) : null;
                           return (
@@ -4605,9 +4613,17 @@ export default function Inbox() {
                               <p className="mt-0.5 text-[11px] text-muted-foreground">
                                 {start ? format(start, "MMM d, yyyy · h:mm a") : "Date not set"}
                               </p>
-                              <p className="mt-0.5 text-[10px] text-muted-foreground">
-                                {going} going
-                              </p>
+                              {responses.length === 0 ? (
+                                <p className="mt-0.5 text-[10px] text-muted-foreground">
+                                  No responses yet
+                                </p>
+                              ) : (
+                                <div className="mt-0.5 space-y-0.5 text-[10px] text-muted-foreground">
+                                  {going > 0 && <p>✅ {going} going</p>}
+                                  {notGoing > 0 && <p>❌ {notGoing} not going</p>}
+                                  {maybe > 0 && <p>🤔 {maybe} maybe</p>}
+                                </div>
+                              )}
                             </button>
                           );
                         })}
