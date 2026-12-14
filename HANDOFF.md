@@ -1991,7 +1991,7 @@ Working name for the phase that adds workflow primitives (Webhook/HTTP, Conditio
 - No `GET /api/workflows/:id` — builder seeds from list query cache. Add when 4A-2 needs it.
 - No structural validation of `definitionJson` on save (`z.record(z.any())`), no `schemaVersion` persisted.
 - `sent_messages` ownership check keys on Whapi's `message_id` — no equivalent for non-Whapi channels yet.
-- `first_message_flags` keyed by phone only, not scoped to workflow/user.
+- ~~`first_message_flags` keyed by phone only, not scoped to workflow/user.~~ **Fixed** — keyed on `(workflow_id, phone, date_local)`, so each workflow greets on its own first contact of the day.
 
 **Next session: Phase 4A-3a-3 — public UI.** 4A-1, 4A-1.5 and 4A-2 (a/b/c/d) are closed and deployed, **4A-3a-1 is complete** (`6cbc749`, 10/10 curl-verified) and **4A-3a-2 is complete** (`8df98a8`, 14/14 curl-verified incl. safety gate #10). a-3 is client-side only — it consumes the a-2 endpoints; design §3 (bubble shapes), §4 (polling shapes) and §6 (rate limits) plus the a-2 section at the top are the reference. See "Next session — start here: 4A-3a-3 (public UI)" at the top.
 

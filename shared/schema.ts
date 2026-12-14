@@ -991,14 +991,23 @@ export const conversationStates = pgTable("conversation_states", {
   workflowPhoneIdx: uniqueIndex("conversation_states_workflow_phone_idx").on(table.workflowId, table.phone),
 }));
 
-// First Message Flags - minimal state for "first message of day" trigger
+// First Message Flags - minimal state for "first message of day" trigger.
+// Scoped per workflow: two workflows can share a customer (and even a channel),
+// and each one greets on its own first contact of the day. Rows written before
+// per-workflow scoping carry a NULL `workflow_id`; they are never consulted
+// again (the lookup always inserts today's date) and never conflict.
 export const firstMessageFlags = pgTable("first_message_flags", {
   phone: varchar("phone", { length: 32 }).notNull(),
+  workflowId: integer("workflow_id").references(() => workflows.id, { onDelete: "cascade" }),
   dateLocal: text("date_local").notNull(), // YYYY-MM-DD in Asia/Bahrain timezone
   firstMsgTs: timestamp("first_msg_ts", { withTimezone: true }).notNull(),
   createdAt: timestamp("created_at").notNull().defaultNow(),
 }, (table) => ({
-  pk: uniqueIndex("first_message_flags_phone_date_idx").on(table.phone, table.dateLocal),
+  pk: uniqueIndex("first_message_flags_workflow_phone_date_idx").on(
+    table.workflowId,
+    table.phone,
+    table.dateLocal
+  ),
 }));
 
 export const conversationStatesRelations = relations(conversationStates, ({ one }) => ({
@@ -1991,6 +2000,7 @@ export const insertConversationStateSchema = createInsertSchema(conversationStat
 
 export const insertFirstMessageFlagSchema = createInsertSchema(firstMessageFlags, {
   phone: z.string().min(1),
+  workflowId: z.number().int().positive(),
   dateLocal: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
 });
 

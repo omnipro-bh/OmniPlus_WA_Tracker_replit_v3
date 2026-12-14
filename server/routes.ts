@@ -12748,22 +12748,24 @@ export function registerRoutes(app: Express) {
           const msgTimeInBahrain = msgTimestamp.tz("Asia/Bahrain");
           const dateLocal = msgTimeInBahrain.format("YYYY-MM-DD");
           
-          // Try to insert into firstMessageFlags
-          // If successful (no conflict), this is the first message of the day
+          // Try to insert into firstMessageFlags, scoped to this workflow.
+          // If successful (no conflict), this is the workflow's first message of
+          // the day for this phone, so its entry node may greet.
           let isFirstMessageToday = false;
           try {
             await db.insert(firstMessageFlags).values({
               phone,
+              workflowId: activeWorkflow.id,
               dateLocal,
               firstMsgTs: new Date(),
             });
             isFirstMessageToday = true;
-            console.log(`First message of day for ${phone} on ${dateLocal}`);
+            console.log(`First message of day for ${phone} on ${dateLocal} (workflow ${activeWorkflow.id})`);
           } catch (error: any) {
             // Conflict - not first message of day
-            if (error.code === '23505' || error.constraint?.includes('first_message_flags_phone_date_idx')) {
+            if (error.code === '23505' || error.constraint?.includes('first_message_flags_workflow_phone_date_idx')) {
               isFirstMessageToday = false;
-              console.log(`Not first message of day for ${phone} on ${dateLocal}`);
+              console.log(`Not first message of day for ${phone} on ${dateLocal} (workflow ${activeWorkflow.id})`);
             } else {
               // Re-throw unexpected errors
               throw error;
@@ -12810,12 +12812,12 @@ export function registerRoutes(app: Express) {
                 try {
                   // Send the entry node's message
                   const response = await sendNodeMessage(phone, entryNode, workflow.userId, workflow.id, nameCheckContext, inboundChannelId);
-                  
-                  // Only add to execution log if this is the current workflow
-                  if (workflow.id === activeWorkflow.id) {
-                    executionLog.responsesSent.push(response);
-                  }
-                  
+
+                  // The handler's `executionLog` insert at the end of the request
+                  // is the single record of this run — do not insert a second row
+                  // for the same execution here.
+                  executionLog.responsesSent.push(response);
+
                   console.log(`[Workflow ${workflow.id}: ${workflow.name}] Sent welcome message to ${phone} from entry node ${entryNodeId}`);
                   
                   // Fire-and-forget: assign "Chatbot" label since chatbot sent a message
@@ -12836,38 +12838,12 @@ export function registerRoutes(app: Express) {
                       // Ignore label errors silently
                     }
                   })();
-                  
-                  // Log execution for this workflow
-                  await db.insert(workflowExecutions).values({
-                    workflowId: workflow.id,
-                    phone,
-                    messageType: "text",
-                    triggerData: { trigger: "first_message_of_day", phone, dateLocal },
-                    responsesSent: [response],
-                    status: "SUCCESS",
-                    errorMessage: null,
-                  });
                 } catch (sendError: any) {
-                  // Log the error but don't fail the whole process
                   const errorMsg = sendError.message || String(sendError);
                   console.error(`[Workflow ${workflow.id}: ${workflow.name}] Failed to send entry node message: ${errorMsg}`);
-                  
-                  // Log failed execution
-                  await db.insert(workflowExecutions).values({
-                    workflowId: workflow.id,
-                    phone,
-                    messageType: "text",
-                    triggerData: { trigger: "first_message_of_day", phone, dateLocal },
-                    responsesSent: [],
-                    status: "ERROR",
-                    errorMessage: `Failed to send welcome message: ${errorMsg}`,
-                  });
-                  
-                  // Only set execution log error if this is the current workflow
-                  if (workflow.id === activeWorkflow.id) {
-                    executionLog.errorMessage = `Failed to send welcome message: ${errorMsg}`;
-                    executionLog.status = "ERROR";
-                  }
+
+                  executionLog.errorMessage = `Failed to send welcome message: ${errorMsg}`;
+                  executionLog.status = "ERROR";
                 }
                 
                 // Update conversation state for tracking
@@ -12906,27 +12882,9 @@ export function registerRoutes(app: Express) {
                 // Isolated error handling - one workflow's failure won't break the others
                 const errorMsg = workflowError.message || String(workflowError);
                 console.error(`[Workflow ${workflow.id}: ${workflow.name}] Critical error during first message processing: ${errorMsg}`);
-                
-                // Try to log the error, but don't let logging failures break the loop
-                try {
-                  await db.insert(workflowExecutions).values({
-                    workflowId: workflow.id,
-                    phone,
-                    messageType: "text",
-                    triggerData: { trigger: "first_message_of_day", phone, dateLocal },
-                    responsesSent: [],
-                    status: "ERROR",
-                    errorMessage: `Critical workflow error: ${errorMsg}`,
-                  });
-                } catch (logError) {
-                  console.error(`[Workflow ${workflow.id}: ${workflow.name}] Failed to log error: ${logError}`);
-                }
-                
-                // Only set execution log error if this is the current workflow
-                if (workflow.id === activeWorkflow.id) {
-                  executionLog.errorMessage = `Critical workflow error: ${errorMsg}`;
-                  executionLog.status = "ERROR";
-                }
+
+                executionLog.errorMessage = `Critical workflow error: ${errorMsg}`;
+                executionLog.status = "ERROR";
               }
             }
           } else {
