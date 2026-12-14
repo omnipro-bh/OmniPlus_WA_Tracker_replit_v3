@@ -12771,25 +12771,22 @@ export function registerRoutes(app: Express) {
           }
 
           if (isFirstMessageToday) {
-            // CRITICAL FIX: Trigger entry nodes for ALL active workflows with entry nodes configured
-            // Find all active workflows for this user that have entry nodes
-            const allActiveWorkflows = await db
-              .select()
-              .from(workflows)
-              .where(
-                and(
-                  eq(workflows.userId, activeWorkflow.userId),
-                  eq(workflows.isActive, true)
-                )
-              );
-            
-            const workflowsWithEntryNodes = allActiveWorkflows.filter(wf => wf.entryNodeId !== null);
-            
-            console.log(`[First Message of Day] Found ${workflowsWithEntryNodes.length} active workflows with entry nodes for user ${activeWorkflow.userId}`);
-            
-            // Send welcome message from entry node for ALL workflows that have it configured
-            // Each workflow executes independently - one failure won't affect others
-            for (const workflow of workflowsWithEntryNodes) {
+            // Only the workflow whose webhook token received this message may
+            // answer. A channel can be connected to several workflows (each with
+            // its own webhook URL), so triggering every active workflow that has
+            // an entry node would send the customer several different greetings
+            // for one message.
+            const triggeringWorkflows = activeWorkflow.entryNodeId ? [activeWorkflow] : [];
+
+            console.log(
+              `[First Message of Day] Workflow ${activeWorkflow.id} ` +
+                (activeWorkflow.entryNodeId
+                  ? `has entry node ${activeWorkflow.entryNodeId}`
+                  : "has no entry node - nothing to send")
+            );
+
+            // Send the welcome message from the triggering workflow's entry node.
+            for (const workflow of triggeringWorkflows) {
               try {
                 const definition = workflow.definitionJson as { nodes: any[], edges: any[] };
                 const entryNodeId = workflow.entryNodeId;
@@ -12931,10 +12928,6 @@ export function registerRoutes(app: Express) {
                   executionLog.status = "ERROR";
                 }
               }
-            }
-            
-            if (workflowsWithEntryNodes.length === 0) {
-              console.log(`[First Message of Day] No active workflows with entry nodes found for user ${activeWorkflow.userId}`);
             }
           } else {
             // Not first message of day - this is an inquiry (customer sending text without chatbot response)
