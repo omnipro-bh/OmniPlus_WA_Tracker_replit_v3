@@ -94,6 +94,7 @@ import { buildSandboxHost, resolveSandboxStartNode, captureSandboxText, assemble
 import { checkSandboxThrottled, recordSandboxTick } from "./workflows/sandbox-rate-limit";
 import { dispatchSandboxBookingTick } from "./workflows/sandbox-booking";
 import { runBookingNode, runBookingStep, isBookingTextStep, type BookingEngine } from "./workflows/booking-engine";
+import { pickSendChannel } from "./workflows/send-channel";
 import { checkIpSessionThrottled, recordIpSession, checkMessageThrottled, recordMessage, checkPollThrottled, recordPoll, checkRestartThrottled, recordRestart } from "./chat-rate-limit";
 import { bootstrapSession, handleChatMessage, getChatMessages, getRecentMessages, restartChatSession, endChatSession } from "./workflows/chat-tick";
 import { applyHandover, setChatBotActive, HandoverError } from "./workflows/handover";
@@ -12386,6 +12387,25 @@ export function registerRoutes(app: Express) {
       // Example: "97339116526@s.whatsapp.net" -> "97339116526"
       const chatId = incomingMessage.chat_id || "";
       const phone = chatId.split('@')[0]; // Extract phone number before @
+
+      // Resolve the channel that actually received this message from the WHAPI
+      // `channel_id`, so outbound replies go out on the number the customer
+      // messaged (not just the user's first active channel).
+      const whapiChannelId = String(webhookPayload.channel_id ?? "").trim();
+      let inboundChannelId: number | null = null;
+      if (whapiChannelId) {
+        const matched = await db
+          .select({ id: schema.channels.id })
+          .from(schema.channels)
+          .where(
+            and(
+              eq(schema.channels.whapiChannelId, whapiChannelId),
+              eq(schema.channels.userId, activeWorkflow.userId)
+            )
+          )
+          .limit(1);
+        inboundChannelId = matched[0]?.id ?? null;
+      }
       
       // CRITICAL: Detect and filter group messages
       // Private chats: xxxx@s.whatsapp.net
@@ -12512,11 +12532,8 @@ export function registerRoutes(app: Express) {
             bookingContext &&
             (bookingContext.bookingState || bookingContext.checkBookingsState)
           ) {
-            // Get active channel for sending messages.
-            const userChannels = await storage.getChannelsForUser(activeWorkflow.userId);
-            const activeChannel = userChannels.find(
-              (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED"
-            );
+            // Get the channel that received this message for sending replies.
+            const activeChannel = await resolveSendChannel(activeWorkflow.userId, inboundChannelId);
 
             if (!activeChannel?.whapiChannelToken) {
               console.error(`[Booking] No active channel for user ${activeWorkflow.userId}`);
@@ -12625,9 +12642,8 @@ export function registerRoutes(app: Express) {
                       : `Please enter no more than ${maxLength} characters.`);
 
               try {
-                const userChannelsForInput = await storage.getChannelsForUser(activeWorkflow.userId);
-                const activeChannelForInput = userChannelsForInput.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
-                if (activeChannelForInput && (activeChannelForInput.whapiChannelToken || activeChannelForInput.waiaConnectionId)) {
+                const activeChannelForInput = await resolveSendChannel(activeWorkflow.userId, inboundChannelId);
+                if (activeChannelForInput) {
                   const invalidResponse = await messaging.sendMessage(activeChannelForInput, phone, {
                     kind: "text",
                     body: invalidMessage,
@@ -12685,7 +12701,8 @@ export function registerRoutes(app: Express) {
               nextContext,
               nextNodeId,
               incomingMessage,
-              executionLog
+              executionLog,
+              inboundChannelId
             );
 
             if (executionLog.responsesSent.length === 0) {
@@ -12699,10 +12716,7 @@ export function registerRoutes(app: Express) {
           // Phase 4A-3b-1: delegated to ./workflows/booking-engine. A missing
           // channel keeps the historical silent 200 (no state change).
           if (isBookingTextStep(nameCheckBookingState?.step)) {
-            const userChannelsForBooking = await storage.getChannelsForUser(activeWorkflow.userId);
-            const activeChannelForBooking = userChannelsForBooking.find(
-              (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED"
-            );
+            const activeChannelForBooking = await resolveSendChannel(activeWorkflow.userId, inboundChannelId);
 
             if (!activeChannelForBooking?.whapiChannelToken) {
               console.error(
@@ -12798,7 +12812,7 @@ export function registerRoutes(app: Express) {
                 
                 try {
                   // Send the entry node's message
-                  const response = await sendNodeMessage(phone, entryNode, workflow.userId, workflow.id, nameCheckContext);
+                  const response = await sendNodeMessage(phone, entryNode, workflow.userId, workflow.id, nameCheckContext, inboundChannelId);
                   
                   // Only add to execution log if this is the current workflow
                   if (workflow.id === activeWorkflow.id) {
@@ -12810,8 +12824,7 @@ export function registerRoutes(app: Express) {
                   // Fire-and-forget: assign "Chatbot" label since chatbot sent a message
                   (async () => {
                     try {
-                      const userChannelsForLabel = await storage.getChannelsForUser(workflow.userId);
-                      const activeChannelForLabel = userChannelsForLabel.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
+                      const activeChannelForLabel = await resolveSendChannel(workflow.userId, inboundChannelId);
                       if (activeChannelForLabel?.whapiChannelToken) {
                         const chatId = `${phone}@s.whatsapp.net`;
                         await handleChatLabelAsync(
@@ -12930,8 +12943,7 @@ export function registerRoutes(app: Express) {
             // Fire-and-forget: assign "Inquiry" label since customer is sending unprompted text
             (async () => {
               try {
-                const userChannelsForLabel = await storage.getChannelsForUser(activeWorkflow.userId);
-                const activeChannelForLabel = userChannelsForLabel.find((ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED");
+                const activeChannelForLabel = await resolveSendChannel(activeWorkflow.userId, inboundChannelId);
                 if (activeChannelForLabel?.whapiChannelToken) {
                   const chatId = `${phone}@s.whatsapp.net`;
                   await handleChatLabelAsync(
@@ -13218,10 +13230,7 @@ export function registerRoutes(app: Express) {
                 currentNodeId: string,
                 ctx: any
               ): Promise<{ nextNodeId: string | null; context: any } | null> => {
-                const userChannels = await storage.getChannelsForUser(activeWorkflow.userId);
-                const activeChannel = userChannels.find(
-                  (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED"
-                );
+                const activeChannel = await resolveSendChannel(activeWorkflow.userId, inboundChannelId);
 
                 return runBookingNode(
                   buildWhatsAppBookingEngine({
@@ -13245,7 +13254,7 @@ export function registerRoutes(app: Express) {
                 maxSteps: FLOW_STEP_LIMITS.live,
 
                 sendMessage: async (node, nodeId) => {
-                  const response = await sendNodeMessage(phone, node, activeWorkflow.userId, activeWorkflow.id, state.context);
+                  const response = await sendNodeMessage(phone, node, activeWorkflow.userId, activeWorkflow.id, state.context, inboundChannelId);
                   executionLog.responsesSent.push(response);
                   return { ok: true, payload: response };
                 },
@@ -13344,7 +13353,8 @@ export function registerRoutes(app: Express) {
                           buttonText,
                           selectedButtons,
                           activeWorkflow.userId,
-                          activeWorkflow.id
+                          activeWorkflow.id,
+                          inboundChannelId
                         );
                         executionLog.responsesSent.push({
                           nodeId,
@@ -13378,7 +13388,8 @@ export function registerRoutes(app: Express) {
                           listTitle,
                           rows,
                           activeWorkflow.userId,
-                          activeWorkflow.id
+                          activeWorkflow.id,
+                          inboundChannelId
                         );
                         executionLog.responsesSent.push({
                           nodeId,
@@ -14216,6 +14227,30 @@ export function registerRoutes(app: Express) {
     }
   }
 
+  // Resolve the channel that should send a workflow reply. When the inbound
+  // webhook carried a `channel_id` we prefer that exact channel (so replies go
+  // out on the number the customer messaged); otherwise fall back to the user's
+  // first active/authorized channel (sandbox/test and legacy paths).
+  async function resolveSendChannel(
+    workflowUserId: number,
+    preferredChannelId?: number | null
+  ): Promise<any> {
+    const userChannels = await storage.getChannelsForUser(workflowUserId);
+    const chosen = pickSendChannel(userChannels as any[], preferredChannelId);
+
+    // Silent in the normal case (inbound channel reused). A warning here means a
+    // reply is about to leave on a number the customer did not message, so it is
+    // worth surfacing exactly once per send.
+    if (preferredChannelId != null && chosen?.id !== preferredChannelId) {
+      console.warn(
+        `[SendChannel] Inbound channel ${preferredChannelId} is not sendable for user ${workflowUserId}; ` +
+          `falling back to channel ${chosen?.id ?? "none"}.`
+      );
+    }
+
+    return chosen;
+  }
+
   // Helper to send an AI Agent `send_buttons` bubble as a WhatsApp interactive
   // button message (Phase 2). Mirrors the quickReply payload: a single button
   // body with up to 3 quick_reply buttons, each id being an AI node handle id.
@@ -14224,13 +14259,11 @@ export function registerRoutes(app: Express) {
     bodyText: string,
     buttons: { id: string; title: string }[],
     workflowUserId: number,
-    workflowId?: number
+    workflowId?: number,
+    preferredChannelId?: number | null
   ): Promise<any> {
-    const userChannels = await storage.getChannelsForUser(workflowUserId);
-    const activeChannel = userChannels.find(
-      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.waiaConnectionId)
-    );
-    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.waiaConnectionId)) {
+    const activeChannel = await resolveSendChannel(workflowUserId, preferredChannelId);
+    if (!activeChannel) {
       throw new Error("No active authorized channel found for user");
     }
 
@@ -14261,13 +14294,11 @@ export function registerRoutes(app: Express) {
     bodyText: string,
     rows: { id: string; title: string; description?: string }[],
     workflowUserId: number,
-    workflowId?: number
+    workflowId?: number,
+    preferredChannelId?: number | null
   ): Promise<any> {
-    const userChannels = await storage.getChannelsForUser(workflowUserId);
-    const activeChannel = userChannels.find(
-      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.waiaConnectionId)
-    );
-    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.waiaConnectionId)) {
+    const activeChannel = await resolveSendChannel(workflowUserId, preferredChannelId);
+    if (!activeChannel) {
       throw new Error("No active authorized channel found for user");
     }
 
@@ -14299,7 +14330,7 @@ export function registerRoutes(app: Express) {
   }
 
   // Helper function to send node message via WHAPI
-  async function sendNodeMessageInner(phone: string, node: any, workflowUserId: number, workflowId?: number, context?: any): Promise<any> {
+  async function sendNodeMessageInner(phone: string, node: any, workflowUserId: number, workflowId?: number, context?: any, preferredChannelId?: number | null): Promise<any> {
     const nodeType = node.data?.type || node.data?.nodeType;
 
     // Resolve {{variable}} placeholders in message text using the current
@@ -14319,13 +14350,11 @@ export function registerRoutes(app: Express) {
     };
     const config = resolve(node.data?.config || {});
 
-    // Get user's first active and authorized channel
-    const userChannels = await storage.getChannelsForUser(workflowUserId);
-    const activeChannel = userChannels.find(
-      (ch: any) => ch.status === "ACTIVE" && ch.authStatus === "AUTHORIZED" && (ch.whapiChannelToken || ch.waiaConnectionId)
-    );
+    // Resolve the channel that received the inbound message (when known), else
+    // fall back to the user's first active/authorized channel.
+    const activeChannel = await resolveSendChannel(workflowUserId, preferredChannelId);
 
-    if (!activeChannel || (!activeChannel.whapiChannelToken && !activeChannel.waiaConnectionId)) {
+    if (!activeChannel) {
       throw new Error("No active authorized channel found for user");
     }
 
@@ -14639,8 +14668,8 @@ export function registerRoutes(app: Express) {
    * `sender = 'bot'` (the "Chatbot" filter depends on it). A human reply is
    * never tagged and lands as `agent`.
    */
-  async function sendNodeMessage(phone: string, node: any, workflowUserId: number, workflowId?: number, context?: any): Promise<any> {
-    const response = await sendNodeMessageInner(phone, node, workflowUserId, workflowId, context);
+  async function sendNodeMessage(phone: string, node: any, workflowUserId: number, workflowId?: number, context?: any, preferredChannelId?: number | null): Promise<any> {
+    const response = await sendNodeMessageInner(phone, node, workflowUserId, workflowId, context, preferredChannelId);
     markBotSend(response);
     return response;
   }
@@ -14672,7 +14701,8 @@ export function registerRoutes(app: Express) {
     context: any,
     startNodeId: string | null,
     incomingMessage: any,
-    executionLog: any
+    executionLog: any,
+    preferredChannelId?: number | null
   ): Promise<void> {
     const definition = (activeWorkflow.definitionJson || {}) as { nodes?: any[]; edges?: any[] };
 
@@ -14681,7 +14711,14 @@ export function registerRoutes(app: Express) {
       maxSteps: FLOW_STEP_LIMITS.textResume,
 
       sendMessage: async (node, nodeId) => {
-        const response = await sendNodeMessage(phone, node, activeWorkflow.userId, activeWorkflow.id, state.context);
+        const response = await sendNodeMessage(
+          phone,
+          node,
+          activeWorkflow.userId,
+          activeWorkflow.id,
+          state.context,
+          preferredChannelId
+        );
         executionLog.responsesSent.push(response);
         return { ok: true, payload: response };
       },
@@ -14777,7 +14814,8 @@ export function registerRoutes(app: Express) {
                 buttonText,
                 selectedButtons,
                 activeWorkflow.userId,
-                activeWorkflow.id
+                activeWorkflow.id,
+                preferredChannelId
               );
               executionLog.responsesSent.push({
                 nodeId,
@@ -14811,7 +14849,8 @@ export function registerRoutes(app: Express) {
                 listTitle,
                 rows,
                 activeWorkflow.userId,
-                activeWorkflow.id
+                activeWorkflow.id,
+                preferredChannelId
               );
               executionLog.responsesSent.push({
                 nodeId,
