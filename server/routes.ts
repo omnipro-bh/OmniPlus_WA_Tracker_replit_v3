@@ -11543,15 +11543,34 @@ export function registerRoutes(app: Express) {
       }
 
       // Hard delete. All child rows cascade (or set null) via their FKs, except
-      // two we resolve explicitly first so nothing is left pointing at the row:
-      //   1. sub-agents' parent_user_id has no FK — orphan them to top-level.
-      //   2. chat_contacts.assigned_to is SET NULL, but clearing it explicitly
-      //      keeps the intent obvious and avoids relying on the FK alone.
-      await db.update(users).set({ parentUserId: null }).where(eq(users.parentUserId, userId));
+      // sub-agents, whose `parent_user_id` has no FK — so delete them explicitly
+      // first. Deleting the owner then cascades its channels (and their chats).
+      const agentRows = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(eq(users.parentUserId, userId));
+      for (const agent of agentRows) {
+        await db
+          .update(schema.chatContacts)
+          .set({ assignedTo: null, lastAssignedTo: null })
+          .where(eq(schema.chatContacts.assignedTo, agent.id));
+        await db
+          .update(schema.chatContacts)
+          .set({ lastAssignedTo: null })
+          .where(eq(schema.chatContacts.lastAssignedTo, agent.id));
+        await db.delete(users).where(eq(users.id, agent.id));
+      }
+
+      // chat_contacts.assigned_to is SET NULL, but clearing it explicitly keeps
+      // the intent obvious and avoids relying on the FK alone.
       await db
         .update(schema.chatContacts)
-        .set({ assignedTo: null })
+        .set({ assignedTo: null, lastAssignedTo: null })
         .where(eq(schema.chatContacts.assignedTo, userId));
+      await db
+        .update(schema.chatContacts)
+        .set({ lastAssignedTo: null })
+        .where(eq(schema.chatContacts.lastAssignedTo, userId));
 
       await storage.createAuditLog({
         actorUserId: req.userId!,
@@ -11562,6 +11581,7 @@ export function registerRoutes(app: Express) {
           email: user.email,
           name: user.name,
           adminId: req.userId,
+          cascadeDeletedAgents: agentRows.length,
         },
       });
 

@@ -5,11 +5,13 @@ import {
   Building2,
   Check,
   Crown,
+  KeyRound,
   Loader2,
   Pencil,
   Plus,
   RotateCcw,
   Trash2,
+  UserMinus,
   UserPlus,
   Users,
 } from "lucide-react";
@@ -499,6 +501,9 @@ export default function SettingsTeam() {
   const [removeTarget, setRemoveTarget] = useState<Agent | null>(null);
   const [accessTarget, setAccessTarget] = useState<Agent | null>(null);
   const [accessIds, setAccessIds] = useState<number[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
+  const [resetTarget, setResetTarget] = useState<Agent | null>(null);
+  const [resetPassword, setResetPassword] = useState("");
 
   const { data, isLoading } = useQuery<AgentsResponse>({
     queryKey: AGENTS_KEY,
@@ -610,6 +615,47 @@ export default function SettingsTeam() {
     onError: (error: any) => {
       toast({
         title: "Could not update channel access",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteAgentMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const res = await apiRequest("DELETE", `/api/agents/${id}/permanent`);
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      setDeleteTarget(null);
+      queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
+      toast({ title: "Agent deleted", description: "Their account was permanently removed." });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not delete agent",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const resetPasswordMutation = useMutation({
+    mutationFn: async ({ id, password }: { id: number; password: string }) => {
+      const res = await apiRequest("POST", `/api/agents/${id}/reset-password`, { password });
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      setResetTarget(null);
+      setResetPassword("");
+      toast({
+        title: "Password reset",
+        description: "The agent is signed out and must log in with the new password.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not reset password",
         description: error?.error || error?.message || "Please try again.",
         variant: "destructive",
       });
@@ -824,9 +870,30 @@ export default function SettingsTeam() {
                       size="icon"
                       className="h-8 w-8 text-muted-foreground hover:text-destructive"
                       onClick={() => setRemoveTarget(agent)}
-                      aria-label={`Remove ${agent.name}`}
+                      aria-label={`Suspend ${agent.name}`}
                     >
                       <Trash2 className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-muted-foreground"
+                      onClick={() => {
+                        setResetTarget(agent);
+                        setResetPassword("");
+                      }}
+                      aria-label={`Reset password for ${agent.name}`}
+                    >
+                      <KeyRound className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      onClick={() => setDeleteTarget(agent)}
+                      aria-label={`Delete ${agent.name}`}
+                    >
+                      <UserMinus className="h-4 w-4" />
                     </Button>
                   </div>
                 </div>
@@ -862,6 +929,15 @@ export default function SettingsTeam() {
                             disabled={atLimit || reactivateMutation.isPending}
                           >
                             <RotateCcw className="h-3.5 w-3.5" /> Restore
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                            onClick={() => setDeleteTarget(agent)}
+                            aria-label={`Delete ${agent.name}`}
+                          >
+                            <UserMinus className="h-4 w-4" />
                           </Button>
                         </div>
                       </div>
@@ -968,6 +1044,86 @@ export default function SettingsTeam() {
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               Remove agent
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => !open && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete {deleteTarget?.name}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This permanently removes their account and frees their seat. Their chat
+              history stays in your inbox, but this cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => deleteTarget && deleteAgentMutation.mutate(deleteTarget.id)}
+              disabled={deleteAgentMutation.isPending}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              {deleteAgentMutation.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+              Delete agent
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={resetTarget !== null}
+        onOpenChange={(open) => !open && setResetTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Reset password for {resetTarget?.name}</AlertDialogTitle>
+            <AlertDialogDescription>
+              Set a new password. The agent is signed out and must log in again with it.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-2 py-2">
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <Input
+                type="text"
+                value={resetPassword}
+                onChange={(event) => setResetPassword(event.target.value)}
+                placeholder="New password (min 8 characters)"
+                minLength={8}
+                className="flex-1"
+                data-testid="input-agent-reset-password"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => {
+                  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+                  let pw = "";
+                  for (let i = 0; i < 12; i++) pw += chars[Math.floor(Math.random() * chars.length)];
+                  setResetPassword(pw);
+                }}
+                data-testid="button-agent-generate-password"
+              >
+                Generate
+              </Button>
+            </div>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() =>
+                resetTarget &&
+                resetPassword.length >= 8 &&
+                resetPasswordMutation.mutate({ id: resetTarget.id, password: resetPassword })
+              }
+              disabled={resetPassword.length < 8 || resetPasswordMutation.isPending}
+            >
+              {resetPasswordMutation.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+              Save
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

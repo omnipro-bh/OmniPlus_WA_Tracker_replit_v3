@@ -2418,6 +2418,25 @@ export default function Admin() {
     },
   });
 
+  const deleteUserMutation = useMutation({
+    mutationFn: async (userId: number) => {
+      return await apiRequest("DELETE", `/api/admin/users/${userId}`);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users/suspended"] });
+      toast({ title: "User deleted", description: "The account was permanently removed." });
+      setIsUserDrawerOpen(false);
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to delete user",
+        description: error.error || "Could not delete user",
+        variant: "destructive",
+      });
+    },
+  });
+
   // User overrides mutation
   const updateOverridesMutation = useMutation({
     mutationFn: async ({ userId, overrides }: { userId: number; overrides: any }) => {
@@ -5766,6 +5785,19 @@ export default function Admin() {
                   >
                     <Trash2 className="h-3 w-3 mr-1" />
                     Suspend User
+                  </Button>
+                  <Button
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => {
+                      if (confirm(`Permanently delete ${selectedUserForDrawer.email}? This removes the account${selectedUserForDrawer.parentUserId ? "" : " and its agents and channels"}. This cannot be undone.`)) {
+                        deleteUserMutation.mutate(selectedUserForDrawer.id);
+                      }
+                    }}
+                    data-testid="button-delete-user"
+                  >
+                    <Trash2 className="h-3 w-3 mr-1" />
+                    Delete User
                   </Button>
                 </div>
               </div>

@@ -1,7 +1,7 @@
 import type { Express, Response } from "express";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./db";
-import { channels, departments, users } from "@shared/schema";
+import { channels, chatContacts, departments, users } from "@shared/schema";
 import { storage } from "./storage";
 import {
   effectiveUserId,
@@ -296,6 +296,99 @@ export function registerAgentRoutes(app: Express) {
       } catch (error: any) {
         console.error("[Agents] Reactivate error:", error);
         res.status(500).json({ error: "Failed to reactivate agent" });
+      }
+    }
+  );
+
+  // Reset an agent's password (owner only). Rehashes and bumps sessionVersion so
+  // the agent is signed out and must log in with the new password.
+  app.post(
+    "/api/agents/:id/reset-password",
+    requireAuth,
+    requireOwner,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const ownerId = effectiveUserId(req);
+        const agentId = parseInt(String(req.params.id ?? ""), 10);
+        if (!Number.isFinite(agentId) || agentId <= 0) {
+          return res.status(400).json({ error: "Invalid agent id" });
+        }
+
+        const password = String(req.body?.password ?? "");
+        if (password.length < MIN_PASSWORD_LENGTH) {
+          return res
+            .status(400)
+            .json({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+        }
+
+        const [agent] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.id, agentId), eq(users.parentUserId, ownerId)))
+          .limit(1);
+        if (!agent) {
+          return res.status(404).json({ error: "Agent not found" });
+        }
+
+        const passwordHash = await hashPassword(password);
+        await db
+          .update(users)
+          .set({
+            passwordHash,
+            sessionVersion: sql`${users.sessionVersion} + 1`,
+            updatedAt: new Date(),
+          })
+          .where(eq(users.id, agentId));
+
+        res.json({ success: true });
+      } catch (error: any) {
+        console.error("[Agents] Reset password error:", error);
+        res.status(500).json({ error: "Failed to reset agent password" });
+      }
+    }
+  );
+
+  // Permanently delete an agent (owner only). Unlike `DELETE /api/agents/:id`
+  // (soft-disable), this removes the row, freeing a seat and unassigning their
+  // chats via the `assigned_to` SET NULL foreign key — chat history stays intact.
+  app.delete(
+    "/api/agents/:id/permanent",
+    requireAuth,
+    requireOwner,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const ownerId = effectiveUserId(req);
+        const agentId = parseInt(String(req.params.id ?? ""), 10);
+        if (!Number.isFinite(agentId) || agentId <= 0) {
+          return res.status(400).json({ error: "Invalid agent id" });
+        }
+
+        const [agent] = await db
+          .select({ id: users.id })
+          .from(users)
+          .where(and(eq(users.id, agentId), eq(users.parentUserId, ownerId)))
+          .limit(1);
+        if (!agent) {
+          return res.status(404).json({ error: "Agent not found" });
+        }
+
+        // Unassign their chats explicitly (the FK is SET NULL too; this keeps the
+        // intent obvious and leaves nothing pointing at the soon-deleted row).
+        await db
+          .update(chatContacts)
+          .set({ assignedTo: null, lastAssignedTo: null })
+          .where(eq(chatContacts.assignedTo, agentId));
+        await db
+          .update(chatContacts)
+          .set({ lastAssignedTo: null })
+          .where(eq(chatContacts.lastAssignedTo, agentId));
+
+        await db.delete(users).where(eq(users.id, agentId));
+
+        res.json({ success: true });
+      } catch (error: any) {
+        console.error("[Agents] Permanent delete error:", error);
+        res.status(500).json({ error: "Failed to delete agent" });
       }
     }
   );
