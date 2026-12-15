@@ -82,6 +82,11 @@ export function verifyToken(
 }
 
 export async function requireAuth(req: AuthRequest, res: Response, next: NextFunction) {
+  // Idempotent: a route may sit behind a mounted guard that already ran this
+  // middleware for the same request. Re-running it would only repeat the user
+  // lookup, so short-circuit instead.
+  if (req.user) return next();
+
   const token = req.cookies?.token;
 
   if (!token) {

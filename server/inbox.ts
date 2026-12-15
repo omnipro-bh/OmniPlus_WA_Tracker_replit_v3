@@ -1,4 +1,4 @@
-import type { Express, Request, Response } from "express";
+import type { Express, NextFunction, Request, Response } from "express";
 import { Readable } from "node:stream";
 import fs from "fs";
 import path from "path";
@@ -63,6 +63,7 @@ import {
 import { applyNewsletterPollUpdates, ingestNewsletterPayload } from "./newsletters";
 import { resolveAllowedChannelIds } from "./channel-access";
 import { shedWhenSaturated } from "./health";
+import { resolveInboxAccess } from "./plan-access";
 
 /**
  * WHAPI inbox: webhook ingestion + conversation APIs.
@@ -398,6 +399,16 @@ export async function processWhapiInboxPayload(
     }
   } catch (error: any) {
     console.error("[Inbox] Channel post ingestion failed:", error?.message || error);
+  }
+
+  // The Inbox is plan-gated: a tenant without `inboxAccess` must not have chat
+  // rows written for it. WhatsApp Channels posts above are a separate feature
+  // (`newsletterAccess`), which is why this check comes after them.
+  if (messages.length > 0 && !(await resolveInboxAccess(channel.userId))) {
+    console.log(
+      `[Inbox] Skipped ${messages.length} message(s) for channel ${channel.id}: the plan does not include the Inbox.`
+    );
+    return { stored: 0, statuses: 0, reactions: 0, reason: "inbox_access_denied" };
   }
 
   for (const message of messages) {
@@ -1301,7 +1312,44 @@ function channelSendError(channel: Channel, userEmail?: string | null): string |
   return null;
 }
 
+/**
+ * Plan gate for the whole conversation API.
+ *
+ * The sidebar already hides the Inbox, but hiding a link is not access control:
+ * a tenant without `inboxAccess` could still call `/api/chats` directly and read
+ * every stored conversation. Mounted on the `/api/chats` prefix before the
+ * routes below, so every endpoint in this module (and the later-registered
+ * `/api/chats/:phone/labels`) answers 403 instead. `/api/inbox/activity` uses it
+ * inline, because its load-shed check must stay ahead of any database access.
+ */
+async function requireInboxPlanAccess(
+  req: AuthRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    // `/api/chats/assignees` is team metadata (the assignment picker and the
+    // Handover node's assignee list), not conversation data, so it stays open
+    // to tenants whose plan has Workflows but no Inbox.
+    if (req.path === "/assignees") {
+      next();
+      return;
+    }
+    if (!(await resolveInboxAccess(effectiveUserId(req)))) {
+      res.status(403).json({ error: "Your plan does not include the Inbox." });
+      return;
+    }
+    next();
+  } catch (error) {
+    next(error);
+  }
+}
+
 export function registerInboxRoutes(app: Express) {
+  // Plan gate first: every conversation endpoint below (and the labels route
+  // registered afterwards) is closed to tenants without Inbox access.
+  app.use("/api/chats", requireAuth, requireInboxPlanAccess);
+
   // ---------------------------------------------------------------------------
   // WHAPI webhook receiver (account-wide; routed by the payload's channel_id)
   // ---------------------------------------------------------------------------
@@ -1332,6 +1380,9 @@ export function registerInboxRoutes(app: Express) {
     "/api/inbox/activity",
     shedWhenSaturated,
     requireAuth,
+    // Gated inline (not via `app.use`) so the shed check above still runs before
+    // any database access, which is the whole point of `shedWhenSaturated`.
+    requireInboxPlanAccess,
     async (req: AuthRequest, res: Response) => {
     try {
       const userId = effectiveUserId(req);

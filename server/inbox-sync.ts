@@ -23,6 +23,7 @@ import {
   type WhapiInboxMessage,
 } from "./inbox-helpers";
 import { isBotMessage } from "./bot-marker";
+import { resolveInboxAccess } from "./plan-access";
 
 /**
  * WHAPI history sync.
@@ -695,6 +696,17 @@ export async function syncChannelHistory(
     errors: 0,
     empty: 0,
   };
+
+  // The Inbox is a plan-gated feature: a channel whose owner has no Inbox
+  // access must not be synced at all. Returning before `ensureWhapiInboxWebhook`
+  // is deliberate — the whole point is to stop calling the provider, not just
+  // to stop writing rows.
+  if (!(await resolveInboxAccess(channel.userId))) {
+    console.log(
+      `[InboxSync] Skipped channel ${channel.id} (${channel.label}): the plan does not include the Inbox.`
+    );
+    return result;
+  }
 
   // Live delivery depends on the provider calling `/webhooks/whapi`. Re-assert
   // it every cycle: a fresh channel starts with no hooks, and a reconnect can

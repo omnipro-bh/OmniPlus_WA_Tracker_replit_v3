@@ -130,3 +130,29 @@ export function computePageAccess(input: PageAccessInput): PageAccessResult {
 export function allPagesAllowed(): PageAccessMap {
   return Object.fromEntries(PAGE_ACCESS_KEYS.map((key) => [key, true]));
 }
+
+/** True when the user carries any explicit Page Access override at all. */
+export function hasPageAccessOverrides(user: unknown): boolean {
+  const map = (user as { pageAccessOverrides?: unknown } | null | undefined)?.pageAccessOverrides;
+  if (!map || typeof map !== "object" || Array.isArray(map)) return false;
+  return Object.keys(map as Record<string, unknown>).length > 0;
+}
+
+/**
+ * Decide one plan-gated page from the three inputs the API guard gathers.
+ *
+ * Same precedence as `computePageAccess` and the client sidebar: an explicit
+ * per-user override wins, then a platform admin with no overrides of their own
+ * bypasses the matrix, then the plan flag decides. No active subscription (or no
+ * plan) means "not included".
+ */
+export function decideGatedPage(input: {
+  override?: boolean;
+  role?: string | null;
+  hasOverrides?: boolean;
+  planFlag?: boolean | null;
+}): boolean {
+  if (input.override !== undefined) return input.override;
+  if (input.role === "admin" && input.hasOverrides !== true) return true;
+  return input.planFlag === true;
+}

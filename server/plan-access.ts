@@ -1,4 +1,5 @@
 import { storage } from "./storage";
+import { decideGatedPage, hasPageAccessOverrides } from "./page-access";
 
 /**
  * Read one page's explicit per-user override, if any.
@@ -21,13 +22,23 @@ async function resolveGatedPage(
   planValue: (plan: any) => boolean,
 ): Promise<boolean> {
   const user = await storage.getUser(ownerId);
+  const role = (user as { role?: string } | null)?.role ?? null;
+  const hasOverrides = hasPageAccessOverrides(user);
+
+  // An explicit answer (or the admin bypass) settles it without touching the
+  // subscription tables.
   const override = pageAccessOverride(user, key);
-  if (override !== undefined) return override;
+  if (override !== undefined) return decideGatedPage({ override, role, hasOverrides });
+  if (role === "admin" && !hasOverrides) return decideGatedPage({ role, hasOverrides });
 
   const subscription = await storage.getActiveSubscriptionForUser(ownerId);
-  if (!subscription) return false;
+  if (!subscription) return decideGatedPage({ role, hasOverrides, planFlag: false });
   const plan = await storage.getPlan(subscription.planId);
-  return !!plan && planValue(plan);
+  return decideGatedPage({
+    role,
+    hasOverrides,
+    planFlag: plan ? planValue(plan) : false,
+  });
 }
 
 /**

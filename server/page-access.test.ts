@@ -12,6 +12,8 @@ import assert from 'node:assert/strict';
 import {
   allPagesAllowed,
   computePageAccess,
+  decideGatedPage,
+  hasPageAccessOverrides,
   sanitizePageAccessOverrides,
   toPageAccessMap,
 } from './page-access';
@@ -111,4 +113,39 @@ test('toPageAccessMap coerces non-booleans and rejects junk', () => {
 test('sanitizePageAccessOverrides drops unknown keys', () => {
   const clean = sanitizePageAccessOverrides({ inbox: false, notAPage: true });
   assert.deepEqual(clean, { inbox: false });
+});
+
+// ---------------------------------------------------------------------------
+// API gate resolution (`decideGatedPage`) — the server-side twin of the sidebar
+// ---------------------------------------------------------------------------
+
+test('decideGatedPage: no plan and no override denies the page', () => {
+  assert.equal(decideGatedPage({ role: 'user', hasOverrides: false, planFlag: false }), false);
+  assert.equal(decideGatedPage({ role: 'user', planFlag: null }), false);
+});
+
+test('decideGatedPage: the plan flag decides when nothing else applies', () => {
+  assert.equal(decideGatedPage({ role: 'user', planFlag: true }), true);
+  assert.equal(decideGatedPage({ role: 'agent', planFlag: false }), false);
+});
+
+test('decideGatedPage: an explicit override wins in both directions', () => {
+  assert.equal(decideGatedPage({ override: false, role: 'user', planFlag: true }), false);
+  assert.equal(decideGatedPage({ override: true, role: 'user', planFlag: false }), true);
+  // …even for an admin, which is what makes the drawer stick after re-login.
+  assert.equal(decideGatedPage({ override: false, role: 'admin', planFlag: true }), false);
+});
+
+test('decideGatedPage: an admin without overrides bypasses the plan', () => {
+  assert.equal(decideGatedPage({ role: 'admin', hasOverrides: false, planFlag: false }), true);
+  // Once an admin has overrides the matrix applies again.
+  assert.equal(decideGatedPage({ role: 'admin', hasOverrides: true, planFlag: false }), false);
+});
+
+test('hasPageAccessOverrides detects a non-empty override map only', () => {
+  assert.equal(hasPageAccessOverrides({ pageAccessOverrides: { inbox: false } }), true);
+  assert.equal(hasPageAccessOverrides({ pageAccessOverrides: {} }), false);
+  assert.equal(hasPageAccessOverrides({ pageAccessOverrides: null }), false);
+  assert.equal(hasPageAccessOverrides({ pageAccessOverrides: ['inbox'] }), false);
+  assert.equal(hasPageAccessOverrides(null), false);
 });
