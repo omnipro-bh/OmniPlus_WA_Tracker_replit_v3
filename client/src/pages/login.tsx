@@ -6,6 +6,7 @@ import { z } from "zod";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Form, FormControl, FormField, FormItem, FormLabel, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
@@ -16,6 +17,9 @@ import { Link } from "wouter";
 const loginSchema = z.object({
   email: z.string().email("Invalid email address"),
   password: z.string().min(6, "Password must be at least 6 characters"),
+  // Opt-in longer session: the server turns this into a 30-day cookie (1 day
+  // when unchecked) and carries the same flag in the JWT.
+  rememberMe: z.boolean(),
 });
 
 type LoginForm = z.infer<typeof loginSchema>;
@@ -34,6 +38,7 @@ export default function Login() {
     defaultValues: {
       email: "",
       password: "",
+      rememberMe: false,
     },
   });
 
@@ -123,6 +128,29 @@ export default function Login() {
                       />
                     </FormControl>
                     <FormMessage />
+                  </FormItem>
+                )}
+              />
+              <FormField
+                control={form.control}
+                name="rememberMe"
+                render={({ field }) => (
+                  <FormItem className="flex flex-row items-center justify-between gap-2 space-y-0">
+                    <div className="flex items-center gap-2">
+                      <FormControl>
+                        <Checkbox
+                          checked={field.value === true}
+                          onCheckedChange={(checked) => field.onChange(checked === true)}
+                          data-testid="checkbox-remember-me"
+                        />
+                      </FormControl>
+                      <FormLabel className="cursor-pointer text-sm font-normal">
+                        Remember me
+                      </FormLabel>
+                    </div>
+                    <span className="hidden text-xs text-muted-foreground sm:inline">
+                      Stay signed in for 30 days
+                    </span>
                   </FormItem>
                 )}
               />

@@ -4,7 +4,7 @@ import { db } from "./db";
 import { eq, and, inArray, desc, asc, gte, sql } from "drizzle-orm";
 import { workflows, conversationStates, workflowExecutions, firstMessageFlags, users, messages, jobs, termsDocuments, sentMessages, CUSTOM_FIELDS_DEFAULT_LIMIT, CUSTOM_FIELDS_MAX_LIMIT } from "@shared/schema";
 import * as schema from "@shared/schema";
-import { hashPassword, comparePassword, generateToken, requireAuth, requireAdmin, requireOwner, signShareSession, requireShareSession, signChatSession, verifyChatSession, requireChatSession, clearChatSessionCookie, chatSessionCookieOptions, CHAT_SESSION_COOKIE, type AuthRequest, type ShareRequest, type ChatRequest } from "./auth";
+import { hashPassword, comparePassword, generateToken, sessionCookieMaxAgeMs, requireAuth, requireAdmin, requireOwner, signShareSession, requireShareSession, signChatSession, verifyChatSession, requireChatSession, clearChatSessionCookie, chatSessionCookieOptions, CHAT_SESSION_COOKIE, type AuthRequest, type ShareRequest, type ChatRequest } from "./auth";
 import { generateToken as generateShareToken, hashToken as hashShareToken, assignSlot, serializeShareLink, timingEqualizeCompare, projectBooking, filterBookingsByConfig, buildCsvHeader, buildCsvRow, getShareBookingsForLink, enrichBookingsForUser } from "./share-links";
 import { createWebChatLink, rotateWebChatLink, serializeWebChatLink } from "./chat-links";
 import { registerApiV1Routes } from "./api-v1";
@@ -784,12 +784,17 @@ export function registerRoutes(app: Express) {
       const sessionVersion = (user.sessionVersion ?? 0) + 1;
       await storage.updateUser(user.id, { sessionVersion });
 
-      const token = generateToken(user.id, { sessionVersion });
+      // "Remember me" decides the session length: 30 days when checked, one day
+      // otherwise. The JWT payload carries the choice so the token and the
+      // cookie always expire together.
+      const rememberMe = req.body?.rememberMe === true || req.body?.rememberMe === "true";
+
+      const token = generateToken(user.id, { sessionVersion, rememberMe });
       res.cookie("token", token, {
         httpOnly: true,
         secure: process.env.NODE_ENV === "production",
         sameSite: "lax",
-        maxAge: 7 * 24 * 60 * 60 * 1000,
+        maxAge: sessionCookieMaxAgeMs(rememberMe),
       });
 
       const { passwordHash: _, ...userWithoutPassword } = user;

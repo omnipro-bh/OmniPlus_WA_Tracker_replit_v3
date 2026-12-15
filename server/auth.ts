@@ -4,6 +4,7 @@ import crypto from "crypto";
 import type { Request, Response, NextFunction } from "express";
 import type { BookingShareLink, WebChatLink, WebChatSession, Workflow } from "@shared/schema";
 import { storage } from "./storage";
+import { tokenLifetime } from "./session-ttl";
 
 const JWT_SECRET = process.env.SESSION_SECRET || "change_me_in_production";
 
@@ -55,26 +56,49 @@ export async function comparePassword(password: string, hash: string): Promise<b
 
 export function generateToken(
   userId: number,
-  options: { impersonatedUserId?: number; sessionVersion?: number } = {}
+  options: {
+    impersonatedUserId?: number;
+    sessionVersion?: number;
+    /**
+     * Login "Remember me" choice. `true` → 30 days, `false` → 1 day.
+     * Left undefined by the register / impersonation flows, which keep the
+     * original 7-day session.
+     */
+    rememberMe?: boolean;
+  } = {}
 ): string {
-  const payload: { userId: number; impersonatedUserId?: number; sessionVersion: number } = {
+  const payload: {
+    userId: number;
+    impersonatedUserId?: number;
+    sessionVersion: number;
+    rememberMe?: boolean;
+  } = {
     userId,
     sessionVersion: options.sessionVersion ?? 0,
   };
   if (options.impersonatedUserId) {
     payload.impersonatedUserId = options.impersonatedUserId;
   }
-  return jwt.sign(payload, JWT_SECRET, { expiresIn: "7d" });
+  if (options.rememberMe !== undefined) {
+    payload.rememberMe = options.rememberMe;
+  }
+  return jwt.sign(payload, JWT_SECRET, {
+    expiresIn: tokenLifetime(options.rememberMe),
+  });
 }
+
+/** Session lengths in milliseconds, shared by the JWT and the cookie. */
+export { SESSION_COOKIE_MAX_AGE, sessionCookieMaxAgeMs } from "./session-ttl";
 
 export function verifyToken(
   token: string
-): { userId: number; impersonatedUserId?: number; sessionVersion?: number } | null {
+): { userId: number; impersonatedUserId?: number; sessionVersion?: number; rememberMe?: boolean } | null {
   try {
     return jwt.verify(token, JWT_SECRET) as {
       userId: number;
       impersonatedUserId?: number;
       sessionVersion?: number;
+      rememberMe?: boolean;
     };
   } catch {
     return null;
