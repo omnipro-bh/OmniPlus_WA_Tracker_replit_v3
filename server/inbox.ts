@@ -1533,8 +1533,11 @@ export function registerInboxRoutes(app: Express) {
           name: users.name,
           email: users.email,
           role: users.role,
+          departmentId: users.departmentId,
+          departmentName: departments.name,
         })
         .from(users)
+        .leftJoin(departments, eq(departments.id, users.departmentId))
         .where(
           and(
             // An agent stuck "expired" (a legacy side-effect of the daily worker)
@@ -1553,6 +1556,8 @@ export function registerInboxRoutes(app: Express) {
           email: row.email,
           role: row.role,
           isOwner: row.id === userId,
+          departmentId: row.departmentId ?? null,
+          departmentName: row.departmentName ?? null,
         })),
       });
     } catch (error: any) {
@@ -1903,6 +1908,11 @@ export function registerInboxRoutes(app: Express) {
         const body = req.body ?? {};
         const now = new Date();
 
+        // Who is performing this action (the owner or an agent on their behalf),
+        // for the audit system message.
+        const actor = await storage.getUser(identityUserId(req));
+        const actorName = actor?.name?.trim() || "System";
+
         // Read the current routing so a partial update (only assignee, or only
         // department) never clears the other side.
         const [current] = await db
@@ -1956,6 +1966,7 @@ export function registerInboxRoutes(app: Express) {
         // sends the key, so the existing assignee-only calls are unaffected.
         const hasDepartment = Object.prototype.hasOwnProperty.call(body, "departmentId");
         let departmentId: number | null = current?.departmentId ?? null;
+        let departmentName: string | null = null;
         if (hasDepartment) {
           const rawDepartment = body.departmentId;
           if (rawDepartment !== null && rawDepartment !== undefined && rawDepartment !== "") {
@@ -1964,7 +1975,7 @@ export function registerInboxRoutes(app: Express) {
               return res.status(400).json({ error: "Invalid department" });
             }
             const [department] = await db
-              .select({ id: departments.id, channelId: departments.channelId })
+              .select({ id: departments.id, channelId: departments.channelId, name: departments.name })
               .from(departments)
               .where(and(eq(departments.id, departmentId), eq(departments.userId, userId)))
               .limit(1);
@@ -1974,6 +1985,7 @@ export function registerInboxRoutes(app: Express) {
             if (department.channelId != null && department.channelId !== channel.id) {
               return res.status(400).json({ error: "This department is scoped to a different channel" });
             }
+            departmentName = department.name;
           } else {
             departmentId = null;
           }
@@ -2019,6 +2031,33 @@ export function registerInboxRoutes(app: Express) {
               updatedAt: now,
             },
           });
+
+        // Audit trail: when the routing actually changes, leave a centered system
+        // message so every reassignment is visible in the thread. Only assignment
+        // (to a user or a department) is logged, per product requirement; clearing
+        // stays silent.
+        const assignedChanged =
+          hasAssignee && assignedTo !== null && assignedTo !== (current?.assignedTo ?? null);
+        const departmentChanged =
+          hasDepartment && departmentId !== null && departmentId !== (current?.departmentId ?? null);
+        if (assignedChanged || departmentChanged) {
+          const targetName = assignedTo != null ? assignedToName : departmentName;
+          const label = targetName ?? (assignedTo != null ? "a teammate" : "a department");
+          await db.insert(chatMessages).values({
+            userId,
+            channelId: channel.id,
+            provider: "whapi",
+            providerMessageId: `assign-${channel.id}-${phone}-${now.getTime()}-${Math.floor(Math.random() * 1e6)}`,
+            contactPhone: phone,
+            contactName: null,
+            direction: "in",
+            sender: "system",
+            content: `📋 Assigned to ${label} by ${actorName}`,
+            messageType: "system",
+            payload: {},
+            readAt: now,
+          });
+        }
 
         res.json({
           success: true,
@@ -2251,6 +2290,9 @@ export function registerInboxRoutes(app: Express) {
     async (req: AuthRequest, res: Response) => {
       try {
         const userId = effectiveUserId(req);
+        // Attribution: record who actually typed this (owner or an agent).
+        const sender = await storage.getUser(identityUserId(req));
+        const senderName = sender?.name?.trim() || null;
         const phone = normalizeInboxPhone(req.params.contactPhone);
         if (!phone) {
           return res.status(400).json({ error: "Invalid contact phone number" });
@@ -2431,6 +2473,7 @@ export function registerInboxRoutes(app: Express) {
               content: body,
               messageType: "note",
               sender: "agent",
+              senderName,
               isPrivate: true,
               status: null,
               readAt: now,
@@ -2704,6 +2747,7 @@ export function registerInboxRoutes(app: Express) {
 
         // Every row here is an agent's own outbound message.
         row.sender = "agent";
+        row.senderName = senderName;
 
         let saved: any;
         if (editMessageId) {
@@ -2824,6 +2868,9 @@ export function registerInboxRoutes(app: Express) {
     async (req: AuthRequest, res: Response) => {
       try {
         const userId = effectiveUserId(req);
+        // Attribution: record who actually sent this template (owner or an agent).
+        const sender = await storage.getUser(identityUserId(req));
+        const senderName = sender?.name?.trim() || null;
         const phone = normalizeInboxPhone(req.params.contactPhone);
         if (!phone) {
           return res.status(400).json({ error: "Invalid contact phone number" });
@@ -2987,6 +3034,7 @@ export function registerInboxRoutes(app: Express) {
 
         // Template sends are agent-initiated.
         row.sender = "agent";
+        row.senderName = senderName;
 
         const [saved] = await db
           .insert(chatMessages)

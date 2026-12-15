@@ -73,6 +73,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
@@ -296,6 +297,8 @@ type InboxMessage = {
   direction: "in" | "out";
   content: string;
   messageType: string;
+  sender: string | null;
+  senderName: string | null;
   mediaId: string | null;
   mediaUrl: string | null;
   mediaType: string | null;
@@ -1302,6 +1305,8 @@ export default function Inbox() {
           direction: "out",
           content: payload.body,
           messageType: "note",
+          sender: "agent",
+          senderName: user?.name ?? null,
           mediaId: null,
           mediaUrl: null,
           mediaType: null,
@@ -1334,6 +1339,8 @@ export default function Inbox() {
         direction: "out",
         content: isMedia ? payload.caption ?? "" : payload.body,
         messageType: isMedia ? payload.mediaType! : "text",
+        sender: "agent",
+        senderName: user?.name ?? null,
         mediaId: null,
         mediaUrl: isMedia && payload.mediaType === "image" ? payload.media ?? null : null,
         mediaType: isMedia ? payload.mediaType! : null,
@@ -1647,57 +1654,42 @@ export default function Inbox() {
   };
 
   const assignMutation = useMutation({
-    mutationFn: async (assignedTo: number | null) => {
+    mutationFn: async (payload: { assignedTo?: number | null; departmentId?: number | null }) => {
       const res = await apiRequest(
         "PATCH",
         `/api/chats/${encodeURIComponent(selectedPhone!)}/assign`,
-        { channelId: selectedChannelId, assignedTo }
+        { channelId: selectedChannelId, ...payload }
       );
       return (await res.json()) as {
         success: boolean;
         assignedTo: number | null;
         assignedToName: string | null;
-      };
-    },
-    onSuccess: (result) => {
-      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
-      toast({
-        title: result.assignedTo ? "Conversation assigned" : "Conversation unassigned",
-        description: result.assignedToName ?? "The chat is now in the unassigned queue.",
-      });
-    },
-    onError: (error: any) => {
-      toast({
-        title: "Failed to assign",
-        description: error?.error || error?.message || "Please try again.",
-        variant: "destructive",
-      });
-    },
-  });
-
-  const departmentMutation = useMutation({
-    mutationFn: async (departmentId: number | null) => {
-      const res = await apiRequest(
-        "PATCH",
-        `/api/chats/${encodeURIComponent(selectedPhone!)}/assign`,
-        { channelId: selectedChannelId, departmentId }
-      );
-      return (await res.json()) as {
-        success: boolean;
         departmentId: number | null;
       };
     },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
-      const name = departments.find((d) => d.id === result.departmentId)?.name;
-      toast({
-        title: result.departmentId ? "Department updated" : "Department cleared",
-        description: name ? name : "This chat is no longer routed to a department.",
-      });
+      const departmentName = departments.find((d) => d.id === result.departmentId)?.name;
+      if (result.assignedTo) {
+        toast({
+          title: "Conversation assigned",
+          description: result.assignedToName ?? "Assigned.",
+        });
+      } else if (result.departmentId) {
+        toast({
+          title: "Routed to department",
+          description: departmentName ?? "Department.",
+        });
+      } else {
+        toast({
+          title: "Conversation unassigned",
+          description: "The chat is now in the unassigned queue.",
+        });
+      }
     },
     onError: (error: any) => {
       toast({
-        title: "Failed to update department",
+        title: "Failed to update assignment",
         description: error?.error || error?.message || "Please try again.",
         variant: "destructive",
       });
@@ -3340,73 +3332,87 @@ export default function Inbox() {
                     </div>
                   </PopoverContent>
                 </Popover>
-                <Select
-                  value={
-                    selectedConversation?.assignedTo != null
-                      ? String(selectedConversation.assignedTo)
-                      : "unassigned"
-                  }
-                  onValueChange={(value) =>
-                    assignMutation.mutate(value === "unassigned" ? null : Number(value))
-                  }
-                  disabled={assignMutation.isPending}
-                >
-                  <SelectTrigger
-                    className="h-8 w-[150px] text-xs"
-                    data-testid="select-chat-assignee"
-                  >
-                    <SelectValue placeholder="Assign to…" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="unassigned">Unassigned</SelectItem>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-8 max-w-[190px] gap-1 px-2 text-xs"
+                      disabled={assignMutation.isPending || !selectedConversation}
+                      data-testid="select-chat-assignee"
+                    >
+                      <UserRound className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                      <span className="truncate">
+                        {selectedConversation?.assignedToName ??
+                          selectedConversation?.departmentName ??
+                          "Unassigned"}
+                      </span>
+                      <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="max-h-80 w-60 overflow-y-auto">
+                    <DropdownMenuLabel className="text-xs text-muted-foreground">
+                      Agents
+                    </DropdownMenuLabel>
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        assignMutation.mutate({ assignedTo: null, departmentId: null })
+                      }
+                    >
+                      <span className="text-muted-foreground">Unassigned</span>
+                    </DropdownMenuItem>
                     {selectedConversation?.assignedTo != null &&
                       !assigneeIds.has(selectedConversation.assignedTo) && (
-                        <SelectItem value={String(selectedConversation.assignedTo)}>
-                          {selectedConversation.assignedToName ?? "Former agent"}
-                        </SelectItem>
+                        <DropdownMenuItem disabled>
+                          <span className="text-muted-foreground">
+                            {selectedConversation.assignedToName ?? "Former agent"} (former)
+                          </span>
+                        </DropdownMenuItem>
                       )}
                     {assignees.map((assignee) => (
-                      <SelectItem key={assignee.id} value={String(assignee.id)}>
-                        {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-                {departmentsEnabled && (
-                  <Select
-                    value={
-                      selectedConversation?.departmentId != null
-                        ? String(selectedConversation.departmentId)
-                        : "none"
-                    }
-                    onValueChange={(value) =>
-                      departmentMutation.mutate(value === "none" ? null : Number(value))
-                    }
-                    disabled={departmentMutation.isPending || !selectedConversation || selectedConversation.isGroup}
-                  >
-                    <SelectTrigger
-                      className="h-8 w-[150px] text-xs"
-                      title="Route this chat to a department"
-                      data-testid="select-chat-department"
-                    >
-                      <SelectValue placeholder="Department…" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="none">No department</SelectItem>
-                      {selectedConversation?.departmentId != null &&
-                        !departments.some((d) => d.id === selectedConversation.departmentId) && (
-                          <SelectItem value={String(selectedConversation.departmentId)}>
-                            {selectedConversation.departmentName ?? "Former department"}
-                          </SelectItem>
+                      <DropdownMenuItem
+                        key={assignee.id}
+                        onSelect={() =>
+                          assignMutation.mutate({
+                            assignedTo: assignee.id,
+                            departmentId: assignee.departmentId ?? null,
+                          })
+                        }
+                      >
+                        <span className="min-w-0 flex-1 truncate">
+                          {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
+                        </span>
+                        {assignee.departmentName && (
+                          <span className="ml-2 shrink-0 text-[10px] text-muted-foreground">
+                            {assignee.departmentName}
+                          </span>
                         )}
-                      {departmentsForSelectedChannel.map((department) => (
-                        <SelectItem key={department.id} value={String(department.id)}>
-                          {department.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                )}
+                      </DropdownMenuItem>
+                    ))}
+                    {departmentsEnabled && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel className="text-xs text-muted-foreground">
+                          Departments
+                        </DropdownMenuLabel>
+                        {departmentsForSelectedChannel.map((department) => (
+                          <DropdownMenuItem
+                            key={department.id}
+                            disabled={selectedConversation?.isGroup}
+                            onSelect={() =>
+                              assignMutation.mutate({
+                                departmentId: department.id,
+                                assignedTo: null,
+                              })
+                            }
+                          >
+                            {department.name}
+                          </DropdownMenuItem>
+                        ))}
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
                 {selectedConversation?.status === "resolved" ? (
                   <Button
                     variant="outline"
@@ -3646,6 +3652,15 @@ export default function Inbox() {
                                 (message.payload?.sender?.phone
                                   ? `+${message.payload.sender.phone}`
                                   : "Unknown")}
+                            </p>
+                          )}
+                          {outbound && !isPrivate && message.sender !== "bot" && message.senderName && (
+                            <p
+                              className="mb-0.5 flex items-center justify-end gap-1 text-[10px] font-medium text-primary-foreground/70"
+                              data-testid={`message-sender-name-${message.id}`}
+                            >
+                              <UserRound className="h-3 w-3 shrink-0 opacity-70" />
+                              {message.senderName}
                             </p>
                           )}
                           {message.id > 0 && (

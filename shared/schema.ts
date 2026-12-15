@@ -646,6 +646,9 @@ export const chatMessages = pgTable("chat_messages", {
   // `system` is reserved for automated/system events. Nullable because rows
   // written before the column existed are backfilled after `db:push`.
   sender: varchar("sender", { length: 16 }),
+  // Display name of the human who sent an outbound message (owner or agent), for
+  // attribution in the thread. Denormalized so it survives renames/deletes.
+  senderName: text("sender_name"),
   content: text("content").notNull().default(""),
   messageType: varchar("message_type", { length: 50 }).notNull().default("text"),
   // Media attachment (image/video/audio/voice/document/sticker). WHAPI sends a
