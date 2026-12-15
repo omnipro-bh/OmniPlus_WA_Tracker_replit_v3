@@ -4,7 +4,7 @@ import { db } from "./db";
 import { eq, and, inArray, desc, asc, gte, sql } from "drizzle-orm";
 import { workflows, conversationStates, workflowExecutions, firstMessageFlags, users, messages, jobs, termsDocuments, sentMessages, CUSTOM_FIELDS_DEFAULT_LIMIT, CUSTOM_FIELDS_MAX_LIMIT } from "@shared/schema";
 import * as schema from "@shared/schema";
-import { hashPassword, comparePassword, generateToken, sessionCookieMaxAgeMs, requireAuth, requireAdmin, requireOwner, signShareSession, requireShareSession, signChatSession, verifyChatSession, requireChatSession, clearChatSessionCookie, chatSessionCookieOptions, CHAT_SESSION_COOKIE, type AuthRequest, type ShareRequest, type ChatRequest } from "./auth";
+import { hashPassword, comparePassword, generateToken, sessionCookieMaxAgeMs, requireAuth, requireAdmin, requireOwner, effectiveUserId, signShareSession, requireShareSession, signChatSession, verifyChatSession, requireChatSession, clearChatSessionCookie, chatSessionCookieOptions, CHAT_SESSION_COOKIE, type AuthRequest, type ShareRequest, type ChatRequest } from "./auth";
 import { generateToken as generateShareToken, hashToken as hashShareToken, assignSlot, serializeShareLink, timingEqualizeCompare, projectBooking, filterBookingsByConfig, buildCsvHeader, buildCsvRow, getShareBookingsForLink, enrichBookingsForUser } from "./share-links";
 import { createWebChatLink, rotateWebChatLink, serializeWebChatLink } from "./chat-links";
 import { registerApiV1Routes } from "./api-v1";
@@ -19,6 +19,8 @@ import { registerGroupRoutes } from "./groups";
 import { registerNewsletterRoutes } from "./newsletters";
 import { resolveAiStudioAccess } from "./plan-access";
 import { isTenantBlocked, resolveAccountBlock, revokeAccountSessions } from "./account-guard";
+import { accountBlockReason } from "./account-status";
+import { notifyTenant, saveSubscription, deleteSubscription, vapidPublicKey, isPushConfigured } from "./push";
 import { computePageAccess, sanitizePageAccessOverrides, allPagesAllowed } from "./page-access";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
@@ -816,6 +818,59 @@ export function registerRoutes(app: Express) {
   app.post("/api/auth/logout", (req: Request, res: Response) => {
     res.clearCookie("token");
     res.json({ success: true });
+  });
+
+  // ---- PWA push notifications ---------------------------------------------
+
+  // The VAPID public key is not secret; the browser needs it to subscribe.
+  app.get("/api/push/vapid-public-key", (_req: Request, res: Response) => {
+    const publicKey = vapidPublicKey();
+    if (!publicKey || !isPushConfigured()) {
+      return res.status(503).json({ error: "Push notifications are not configured" });
+    }
+    res.json({ publicKey });
+  });
+
+  // Store a device subscription for the signed-in tenant. `effectiveUserId`
+  // tags the subscription to the account, so an inbound message reaches every
+  // device on the account (owner and agents).
+  app.post("/api/push/subscribe", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const sub = req.body?.subscription ?? req.body;
+      const endpoint = typeof sub?.endpoint === "string" ? sub.endpoint : "";
+      const p256dh = sub?.keys?.p256dh;
+      const auth = sub?.keys?.auth;
+
+      if (!endpoint || typeof p256dh !== "string" || typeof auth !== "string") {
+        return res.status(400).json({ error: "Invalid push subscription" });
+      }
+
+      await saveSubscription(
+        effectiveUserId(req),
+        endpoint,
+        { p256dh, auth },
+        req.headers["user-agent"]
+      );
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("Push subscribe error:", error);
+      res.status(500).json({ error: "Failed to save push subscription" });
+    }
+  });
+
+  // Remove a device subscription (opt-out).
+  app.post("/api/push/unsubscribe", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const endpoint = typeof req.body?.endpoint === "string" ? req.body.endpoint : "";
+      if (!endpoint) {
+        return res.status(400).json({ error: "Missing endpoint" });
+      }
+      await deleteSubscription(endpoint);
+      res.json({ success: true });
+    } catch (error: any) {
+      console.error("Push unsubscribe error:", error);
+      res.status(500).json({ error: "Failed to remove push subscription" });
+    }
   });
 
   // Get current user with enriched data
@@ -10337,6 +10392,7 @@ export function registerRoutes(app: Express) {
       }
 
       // Enrich with subscription and channel data
+      const userById = new Map(users.map((u) => [u.id, u]));
       const enrichedUsers = await Promise.all(
         users.map(async (user) => {
           const subscription = await storage.getActiveSubscriptionForUser(user.id);
@@ -10368,6 +10424,12 @@ export function registerRoutes(app: Express) {
           }
           // Preserve banned, disabled, pending, and other manual statuses as-is
 
+          // An agent's own status can't see its owner's suspension: the agent
+          // still reads "active" even though it cannot log in. Surface that here.
+          const suspendedByOwner =
+            isAgent &&
+            accountBlockReason(user, userById.get(user.parentUserId!) ?? null) === "owner";
+
           // Suspended users belong in the Suspended Users tab, not the main list.
           if (calculatedStatus === "suspended") return null;
 
@@ -10388,6 +10450,7 @@ export function registerRoutes(app: Express) {
             ...userWithoutPassword,
             daysBalance: totalChannelDays, // Override deprecated field with calculated channel days
             status: calculatedStatus, // Override active/expired based on channels, preserve manual overrides
+            suspendedByOwner,
             currentPlan,
             activeSubscription: subscription, // Include subscription for page access overrides
             effectivePageAccess: drawerPageAccess,
@@ -10773,6 +10836,44 @@ export function registerRoutes(app: Express) {
     } catch (error: any) {
       console.error("Restore user error:", error);
       res.status(500).json({ error: "Failed to restore user" });
+    }
+  });
+
+  // Reset a user's password (admin only). The admin supplies a new password; the
+  // hash is replaced and every session on the account is revoked so the user is
+  // forced to log in again. The current password is never read or returned.
+  app.post("/api/admin/users/:id/reset-password", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = parseInt(req.params.id);
+      const password = typeof req.body?.password === "string" ? req.body.password : "";
+
+      if (password.length < 6) {
+        return res.status(400).json({ error: "Password must be at least 6 characters" });
+      }
+
+      const user = await storage.getUser(userId);
+      if (!user) {
+        return res.status(404).json({ error: "User not found" });
+      }
+
+      const passwordHash = await hashPassword(password);
+      await storage.updateUser(userId, { passwordHash });
+
+      // Invalidate the account's sessions (the user and any agents under it).
+      const revokedSessions = await revokeAccountSessions(userId);
+
+      await storage.createAuditLog({
+        actorUserId: req.userId!,
+        targetType: "user",
+        targetId: userId,
+        action: "RESET_PASSWORD",
+        meta: { email: user.email, adminId: req.userId, revokedSessions },
+      });
+
+      res.json({ success: true, revokedSessions });
+    } catch (error: any) {
+      console.error("Reset password error:", error);
+      res.status(500).json({ error: "Failed to reset password" });
     }
   });
 

@@ -45,3 +45,60 @@ self.addEventListener("fetch", (event) => {
     })
   );
 });
+
+/*
+ * Push notifications. The server sends a JSON payload
+ * `{ title, body, url, tag, icon }`. When the app is open and focused, the
+ * in-app toast already shows the message, so the system notification is
+ * suppressed to avoid a duplicate.
+ */
+self.addEventListener("push", (event) => {
+  let data = { title: "OmniPlus", body: "", url: "/inbox", tag: undefined, icon: "/icon-192.png" };
+  try {
+    if (event.data) data = { ...data, ...event.data.json() };
+  } catch {
+    // Non-JSON payloads fall back to the defaults.
+  }
+
+  event.waitUntil(
+    (async () => {
+      const visible = await isAppFocused();
+      if (visible) return;
+
+      return self.registration.showNotification(data.title || "OmniPlus", {
+        body: data.body || undefined,
+        icon: data.icon || "/icon-192.png",
+        badge: "/icon-192.png",
+        tag: data.tag || undefined,
+        data: { url: data.url || "/inbox" },
+      });
+    })()
+  );
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || "/inbox";
+
+  event.waitUntil(
+    (async () => {
+      const all = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+      for (const client of all) {
+        if ("focus" in client) {
+          client.navigate(url);
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) return self.clients.openWindow(url);
+    })()
+  );
+});
+
+async function isAppFocused() {
+  try {
+    const clients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    return clients.some((client) => client.focused);
+  } catch {
+    return false;
+  }
+}

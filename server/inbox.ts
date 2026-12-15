@@ -65,6 +65,7 @@ import { resolveAllowedChannelIds } from "./channel-access";
 import { shedWhenSaturated } from "./health";
 import { resolveInboxAccess } from "./plan-access";
 import { isTenantBlocked } from "./account-guard";
+import { notifyTenant } from "./push";
 
 /**
  * WHAPI inbox: webhook ingestion + conversation APIs.
@@ -396,6 +397,8 @@ export async function processWhapiInboxPayload(
 
   let stored = 0;
   let reactions = 0;
+  // Snapshot of the most recent inbound customer message, for the push summary.
+  let lastInbound: { name: string; phone: string; snippet: string } | null = null;
 
   // WhatsApp Channels (newsletters) are broadcast-only: `normalizeInboxPhone`
   // rejects their `@newsletter` chat ids below, so they are ingested first.
@@ -498,6 +501,11 @@ export async function processWhapiInboxPayload(
       // echoes are our own agent (or the phone owner) and never reopen it.
       if (!fromMe) {
         await reopenResolvedChat(channel.id, phone);
+        lastInbound = {
+          name: row.contactName?.trim() || (isGroup ? (message.chat_name?.trim() || "Group") : `+${phone}`),
+          phone,
+          snippet: (row.content ?? "").trim().slice(0, 160),
+        };
       }
     }
   }
@@ -567,6 +575,18 @@ export async function processWhapiInboxPayload(
         reactions += 1;
       }
     }
+  }
+
+  if (stored > 0 && lastInbound) {
+    // Fire-and-forget: a push failure must never fail the webhook ack.
+    notifyTenant(channel.userId, {
+      title: `New message from ${lastInbound.name}`,
+      body: lastInbound.snippet || undefined,
+      url: "/inbox",
+      tag: `inbox-${channel.id}-${lastInbound.phone}`,
+    }).catch((error: any) => {
+      console.error("[Inbox] Push notify failed:", error?.message || error);
+    });
   }
 
   return { stored, statuses: statusUpdates, reactions };

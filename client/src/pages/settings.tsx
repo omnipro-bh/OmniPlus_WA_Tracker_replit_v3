@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -17,7 +17,8 @@ import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { Lock, XCircle, Calendar, Clock, KeyRound, Copy, Check, ShieldAlert, ExternalLink } from "lucide-react";
+import { pushSupported, permissionState, isSubscribed, enablePush, disablePush, type PushState } from "@/lib/push";
+import { Lock, XCircle, Calendar, Clock, KeyRound, Copy, Check, ShieldAlert, ExternalLink, Bell } from "lucide-react";
 import { format } from "date-fns";
 import { Link } from "wouter";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -57,6 +58,53 @@ export default function Settings() {
   const [generatedKey, setGeneratedKey] = useState<string | null>(null);
   const [keyCopied, setKeyCopied] = useState(false);
   const [revokeKeyId, setRevokeKeyId] = useState<number | null>(null);
+
+  // PWA push notifications state.
+  const [pushState, setPushState] = useState<PushState>("unsupported");
+  const [pushBusy, setPushBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function refresh() {
+      if (!pushSupported()) {
+        setPushState("unsupported");
+        return;
+      }
+      const perm = permissionState();
+      if (perm !== "granted") {
+        setPushState(perm);
+        return;
+      }
+      const subscribed = await isSubscribed();
+      if (!cancelled) setPushState(subscribed ? "subscribed" : "granted");
+    }
+    refresh();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const handleTogglePush = async () => {
+    if (pushBusy) return;
+    setPushBusy(true);
+    try {
+      if (pushState === "subscribed") {
+        await disablePush();
+        setPushState("granted");
+        toast({ title: "Notifications disabled", description: "You will no longer receive push notifications." });
+      } else {
+        const next = await enablePush();
+        setPushState(next);
+        if (next === "subscribed") {
+          toast({ title: "Notifications enabled", description: "You'll get notified when a new WhatsApp message arrives." });
+        } else if (next === "denied") {
+          toast({ title: "Notifications blocked", description: "Enable notifications in your browser settings and try again.", variant: "destructive" });
+        }
+      }
+    } finally {
+      setPushBusy(false);
+    }
+  };
 
   const { data: apiKeysData } = useQuery<ApiKeysResponse>({
     queryKey: ["/api/api-keys"],
@@ -418,6 +466,47 @@ export default function Settings() {
                   project repository.
                 </p>
               </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Bell className="h-5 w-5" />
+            Notifications
+          </CardTitle>
+          <CardDescription>
+            Get a push notification when a new WhatsApp message arrives, even when
+            the app is closed.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {pushState === "unsupported" ? (
+            <p className="text-sm text-muted-foreground">
+              Push notifications are not supported by this browser.
+            </p>
+          ) : (
+            <>
+              <p className="text-sm text-muted-foreground">
+                {pushState === "subscribed"
+                  ? "This device is subscribed. You'll be notified on new inbox messages."
+                  : pushState === "denied"
+                  ? "Notifications are blocked in this browser. Allow them in your browser settings, then try again."
+                  : "Turn on notifications to be alerted when a customer replies."}
+              </p>
+              <Button
+                onClick={handleTogglePush}
+                disabled={pushBusy || pushState === "denied"}
+                data-testid="button-toggle-push"
+              >
+                {pushBusy
+                  ? "Please wait…"
+                  : pushState === "subscribed"
+                  ? "Disable Notifications"
+                  : "Enable Notifications"}
+              </Button>
             </>
           )}
         </CardContent>

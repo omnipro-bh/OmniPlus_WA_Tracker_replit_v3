@@ -1473,6 +1473,38 @@ export const capturedDataRelations = relations(capturedData, ({ one }) => ({
 }));
 
 // ============================================================================
+// PWA PUSH NOTIFICATIONS
+// ============================================================================
+
+// One row per subscribed device/browser. `userId` is the tenant owner id (via
+// effectiveUserId), so a notification for an inbound message reaches every
+// device on the account — the owner's and its agents'.
+export const pushSubscriptions = pgTable(
+  "push_subscriptions",
+  {
+    id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+    userId: integer("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    endpoint: text("endpoint").notNull(),
+    keys: jsonb("keys").$type<{ p256dh: string; auth: string }>().notNull(),
+    userAgent: text("user_agent"),
+    createdAt: timestamp("created_at").notNull().defaultNow(),
+    updatedAt: timestamp("updated_at").notNull().defaultNow(),
+  },
+  (table) => ({
+    endpointUnique: uniqueIndex("push_subscriptions_endpoint_idx").on(table.endpoint),
+  })
+);
+
+export const pushSubscriptionsRelations = relations(pushSubscriptions, ({ one }) => ({
+  user: one(users, {
+    fields: [pushSubscriptions.userId],
+    references: [users.id],
+  }),
+}));
+
+// ============================================================================
 // BOOKING SCHEDULER TABLES
 // ============================================================================
 
@@ -2256,3 +2288,8 @@ export type WebChatSession = typeof webChatSessions.$inferSelect;
 export type InsertWebChatSession = typeof webChatSessions.$inferInsert;
 export type WebChatMessage = typeof webChatMessages.$inferSelect;
 export type InsertWebChatMessage = typeof webChatMessages.$inferInsert;
+
+// PWA Push Notifications
+export type PushSubscription = typeof pushSubscriptions.$inferSelect;
+export type InsertPushSubscription = typeof pushSubscriptions.$inferInsert;
+export type PushSubscriptionKeys = { p256dh: string; auth: string };

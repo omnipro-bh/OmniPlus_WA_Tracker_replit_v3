@@ -1970,6 +1970,7 @@ export default function Admin() {
   // User details drawer state
   const [isUserDrawerOpen, setIsUserDrawerOpen] = useState(false);
   const [selectedUserForDrawer, setSelectedUserForDrawer] = useState<any | null>(null);
+  const [resetPasswordValue, setResetPasswordValue] = useState("");
   const [userOverrides, setUserOverrides] = useState({
     dailyMessagesLimit: "",
     bulkMessagesLimit: "",
@@ -2392,6 +2393,26 @@ export default function Admin() {
       toast({
         title: "Failed to restore user",
         description: error.error || "Could not restore user",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const resetPasswordMutation = useMutation({
+    mutationFn: async ({ userId, password }: { userId: number; password: string }) => {
+      return await apiRequest("POST", `/api/admin/users/${userId}/reset-password`, { password });
+    },
+    onSuccess: () => {
+      setResetPasswordValue("");
+      toast({
+        title: "Password reset",
+        description: "The user must log in again with the new password.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to reset password",
+        description: error.error || "Could not reset password",
         variant: "destructive",
       });
     },
@@ -3166,7 +3187,17 @@ export default function Admin() {
                               )}
                             </td>
                             <td className="px-4 py-3">
-                              <StatusBadge status={user.status.toUpperCase() as any} />
+                              {user.suspendedByOwner ? (
+                                <Badge
+                                  variant="outline"
+                                  className="bg-error/10 text-error border-error/20"
+                                  data-testid={`badge-suspended-by-owner-${user.id}`}
+                                >
+                                  Suspended (by owner)
+                                </Badge>
+                              ) : (
+                                <StatusBadge status={user.status.toUpperCase() as any} />
+                              )}
                             </td>
                             <td className="px-4 py-3 text-right">
                               <div className="flex gap-1 justify-end flex-wrap">
@@ -5215,7 +5246,17 @@ export default function Admin() {
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Status</p>
-                  <StatusBadge status={selectedUserForDrawer.status.toUpperCase() as any} />
+                  {selectedUserForDrawer.suspendedByOwner ? (
+                    <Badge
+                      variant="outline"
+                      className="bg-error/10 text-error border-error/20"
+                      data-testid="badge-drawer-suspended-by-owner"
+                    >
+                      Suspended (by owner)
+                    </Badge>
+                  ) : (
+                    <StatusBadge status={selectedUserForDrawer.status.toUpperCase() as any} />
+                  )}
                 </div>
                 <div>
                   <p className="text-xs text-muted-foreground">Days Balance</p>
@@ -5726,6 +5767,61 @@ export default function Admin() {
                     <Trash2 className="h-3 w-3 mr-1" />
                     Suspend User
                   </Button>
+                </div>
+              </div>
+
+              {/* Account Security — reset the user's password */}
+              <div>
+                <h3 className="text-sm font-semibold mb-3">Account Security</h3>
+                <div className="space-y-3 rounded-md border p-3">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="reset-password">New Password</Label>
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <Input
+                        id="reset-password"
+                        type="text"
+                        value={resetPasswordValue}
+                        onChange={(e) => setResetPasswordValue(e.target.value)}
+                        placeholder="Enter a new password"
+                        minLength={6}
+                        data-testid="input-reset-password"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
+                          let pw = "";
+                          for (let i = 0; i < 12; i++) pw += chars[Math.floor(Math.random() * chars.length)];
+                          setResetPasswordValue(pw);
+                        }}
+                        data-testid="button-generate-password"
+                      >
+                        Generate
+                      </Button>
+                    </div>
+                  </div>
+                  <Button
+                    onClick={() => {
+                      if (resetPasswordValue.length < 6) {
+                        toast({ title: "Password too short", description: "Use at least 6 characters.", variant: "destructive" });
+                        return;
+                      }
+                      resetPasswordMutation.mutate({
+                        userId: selectedUserForDrawer.id,
+                        password: resetPasswordValue,
+                      });
+                    }}
+                    disabled={resetPasswordMutation.isPending}
+                    data-testid="button-reset-user-password"
+                  >
+                    {resetPasswordMutation.isPending ? "Resetting…" : "Reset Password"}
+                  </Button>
+                  <p className="text-xs text-muted-foreground">
+                    The user is signed out everywhere and must log in with the new
+                    password.
+                  </p>
                 </div>
               </div>
             </div>
