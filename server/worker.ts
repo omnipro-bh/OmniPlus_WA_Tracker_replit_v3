@@ -93,6 +93,12 @@ export class BackgroundWorker {
       let expiredCount = 0;
 
       for (const user of users) {
+        // Sub-user agents own no channels (they inherit the owner's), so there is
+        // nothing to expire here. Skipping them also prevents the "all channels
+        // paused → mark expired" branch below from wrongly flipping an agent's
+        // status to "expired", which is a meaningless state for agents.
+        if (user.parentUserId != null) continue;
+
         // Get all channels for this user
         const channels = await storage.getChannelsForUser(user.id);
         

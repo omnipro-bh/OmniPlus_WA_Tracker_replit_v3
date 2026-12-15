@@ -39,12 +39,16 @@ function publicAgent(
   const channelIds = rawChannelIds
     ? rawChannelIds.map(Number).filter((n) => Number.isInteger(n) && n > 0)
     : null;
+  // "expired" is meaningless for an agent (it inherits the owner's plan and owns
+  // no channels): surface it as "active" so the Team page and the Admin panel
+  // agree. Suspended/banned are left untouched.
+  const status = user.status === "expired" ? "active" : user.status;
   return {
     id: user.id,
     name: user.name,
     email: user.email,
     role: user.role,
-    status: user.status,
+    status,
     createdAt: user.createdAt,
     departmentId: user.departmentId ?? null,
     departmentName: departmentName ?? null,
@@ -113,7 +117,7 @@ export function registerAgentRoutes(app: Express) {
           agents: rows.map((row) => publicAgent(row, nameById.get(row.departmentId ?? 0))),
           agentLimit,
           inboxAccess,
-          activeCount: rows.filter((row) => row.status === "active").length,
+          activeCount: rows.filter((row) => row.status === "active" || row.status === "expired").length,
         });
       } catch (error: any) {
         console.error("[Agents] List error:", error);
@@ -156,14 +160,16 @@ export function registerAgentRoutes(app: Express) {
           });
         }
 
-        // Count active agents against the limit (suspended seats are freed).
+        // Count active agents against the limit (suspended seats are freed; an
+        // agent can also be stuck "expired", which we treat as active since it
+        // inherits the owner's plan).
         const [{ count }] = await db
           .select({ count: sql<number>`COUNT(*)::int` })
           .from(users)
           .where(
             and(
               eq(users.parentUserId, ownerId),
-              eq(users.status, "active")
+              inArray(users.status, ["active", "expired"])
             )
           );
         if (Number(count) >= agentLimit) {
@@ -279,7 +285,7 @@ export function registerAgentRoutes(app: Express) {
         const [{ count }] = await db
           .select({ count: sql<number>`COUNT(*)::int` })
           .from(users)
-          .where(and(eq(users.parentUserId, ownerId), eq(users.status, "active")));
+          .where(and(eq(users.parentUserId, ownerId), inArray(users.status, ["active", "expired"])));
         if (Number(count) >= agentLimit) {
           return res.status(403).json({
             error: `Agent limit reached (${agentLimit}).`,
