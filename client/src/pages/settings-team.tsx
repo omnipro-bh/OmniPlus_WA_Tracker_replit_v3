@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import {
   AlertCircle,
+  Ban,
   Building2,
   Check,
   Crown,
@@ -11,7 +12,6 @@ import {
   Plus,
   RotateCcw,
   Trash2,
-  UserMinus,
   UserPlus,
   Users,
 } from "lucide-react";
@@ -868,11 +868,12 @@ export default function SettingsTeam() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      className="h-8 w-8 text-amber-500 hover:text-amber-600"
                       onClick={() => setRemoveTarget(agent)}
                       aria-label={`Suspend ${agent.name}`}
+                      title={`Suspend ${agent.name}`}
                     >
-                      <Trash2 className="h-4 w-4" />
+                      <Ban className="h-4 w-4" />
                     </Button>
                     <Button
                       variant="ghost"
@@ -889,11 +890,12 @@ export default function SettingsTeam() {
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                      className="h-8 w-8 text-destructive hover:text-destructive/80"
                       onClick={() => setDeleteTarget(agent)}
                       aria-label={`Delete ${agent.name}`}
+                      title={`Delete ${agent.name}`}
                     >
-                      <UserMinus className="h-4 w-4" />
+                      <Trash2 className="h-4 w-4" />
                     </Button>
                   </div>
                 </div>
@@ -933,11 +935,12 @@ export default function SettingsTeam() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                            className="h-8 w-8 text-destructive hover:text-destructive/80"
                             onClick={() => setDeleteTarget(agent)}
                             aria-label={`Delete ${agent.name}`}
+                            title={`Delete ${agent.name}`}
                           >
-                            <UserMinus className="h-4 w-4" />
+                            <Trash2 className="h-4 w-4" />
                           </Button>
                         </div>
                       </div>
@@ -1031,19 +1034,18 @@ export default function SettingsTeam() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove {removeTarget?.name}?</AlertDialogTitle>
+            <AlertDialogTitle>Suspend {removeTarget?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
-              They will be signed out and can no longer log in. Their chat history and
-              assignments are kept for auditing, and you can restore them later.
+              They will be signed out and can no longer log in. You can restore them later.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               onClick={() => removeTarget && removeMutation.mutate(removeTarget.id)}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              className="bg-amber-600 text-white hover:bg-amber-700"
             >
-              Remove agent
+              Suspend agent
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

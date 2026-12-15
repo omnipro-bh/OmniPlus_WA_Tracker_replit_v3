@@ -10431,7 +10431,9 @@ export function registerRoutes(app: Express) {
             accountBlockReason(user, userById.get(user.parentUserId!) ?? null) === "owner";
 
           // Suspended users belong in the Suspended Users tab, not the main list.
-          if (calculatedStatus === "suspended") return null;
+          // Same for an agent whose owner is suspended: the account is gone, so
+          // the agent must not show up here indented under a missing owner.
+          if (calculatedStatus === "suspended" || suspendedByOwner) return null;
 
           const { passwordHash: _, ...userWithoutPassword } = user;
           // What the drawer should paint as the starting matrix. Admins see
@@ -10878,14 +10880,20 @@ export function registerRoutes(app: Express) {
   });
 
   // List suspended users (admin only). Mirrors /api/admin/users enrichment but
-  // returns only users with status='suspended'.
+  // returns users with status='suspended' AND agents whose owner is suspended,
+  // so a suspended tenant is fully represented in this tab (owner + its agents).
   app.get("/api/admin/users/suspended", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
       const users = await storage.getAllUsers();
+      const ownerById = new Map(users.map((u) => [u.id, u]));
 
       const suspendedUsers = [];
       for (const user of users) {
-        if (user.status !== "suspended") continue;
+        const isAgent = user.parentUserId != null;
+        const suspendedByOwner =
+          isAgent && accountBlockReason(user, ownerById.get(user.parentUserId!) ?? null) === "owner";
+        const directlySuspended = user.status === "suspended";
+        if (!directlySuspended && !suspendedByOwner) continue;
 
         const subscription = await storage.getActiveSubscriptionForUser(user.id);
         let currentPlan = null;
@@ -10903,7 +10911,9 @@ export function registerRoutes(app: Express) {
         const { passwordHash: _, ...userWithoutPassword } = user;
         suspendedUsers.push({
           ...userWithoutPassword,
-          status: "suspended",
+          // Agents keep their real status ("active") and are flagged instead.
+          status: directlySuspended ? "suspended" : user.status,
+          suspendedByOwner,
           daysBalance: totalChannelDays,
           currentPlan,
           activeSubscription: subscription,
@@ -10911,6 +10921,13 @@ export function registerRoutes(app: Express) {
           channelsLimit: currentPlan?.channelsLimit || 0,
         });
       }
+
+      // Owners first, then their agents, so the tab reads as nested.
+      suspendedUsers.sort((a, b) => {
+        const aOwner = a.suspendedByOwner ? 1 : 0;
+        const bOwner = b.suspendedByOwner ? 1 : 0;
+        return aOwner - bOwner || a.id - b.id;
+      });
 
       res.json(suspendedUsers);
     } catch (error: any) {

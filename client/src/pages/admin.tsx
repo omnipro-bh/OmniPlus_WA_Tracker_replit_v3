@@ -3389,36 +3389,66 @@ export default function Admin() {
                           >
                             <td className="px-4 py-3" />
                             <td className="px-4 py-3 text-sm font-medium">
-                              <span>{user.name}</span>
+                              <div className="flex items-center gap-1.5">
+                                {user.suspendedByOwner && (
+                                  <ChevronRight className="h-3 w-3 shrink-0 text-muted-foreground" />
+                                )}
+                                <span className={user.suspendedByOwner ? "text-muted-foreground" : ""}>
+                                  {user.name}
+                                </span>
+                                {user.suspendedByOwner && (
+                                  <Badge variant="secondary" className="h-4 px-1 text-[9px]">
+                                    Agent
+                                  </Badge>
+                                )}
+                              </div>
                             </td>
                             <td className="px-4 py-3 text-sm">{user.email}</td>
                             <td className="px-4 py-3 text-sm">
-                              {user.currentPlan?.name || "None"}
+                              {user.suspendedByOwner ? "" : user.currentPlan?.name || "None"}
                             </td>
                             <td className="px-4 py-3 text-sm">
-                              {`${user.channelsUsed} / ${user.channelsLimit || 0}`}
+                              {user.suspendedByOwner
+                                ? ""
+                                : `${user.channelsUsed} / ${user.channelsLimit || 0}`}
                             </td>
                             <td className="px-4 py-3">
-                              <StatusBadge status="SUSPENDED" />
+                              {user.suspendedByOwner ? (
+                                <Badge
+                                  variant="outline"
+                                  className="bg-error/10 text-error border-error/20"
+                                  data-testid={`badge-suspended-by-owner-${user.id}`}
+                                >
+                                  Suspended (by owner)
+                                </Badge>
+                              ) : (
+                                <StatusBadge status="SUSPENDED" />
+                              )}
                             </td>
                             <td className="px-4 py-3 text-right">
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                onClick={() => {
-                                  if (
-                                    confirm(
-                                      `Restore ${user.email}? This will reactivate the account.`,
-                                    )
-                                  ) {
-                                    restoreUserMutation.mutate(user.id);
-                                  }
-                                }}
-                                data-testid={`button-restore-user-${user.id}`}
-                              >
-                                <RotateCcw className="h-3 w-3 mr-1" />
-                                Restore
-                              </Button>
+                              {user.suspendedByOwner ? (
+                                <span className="text-xs text-muted-foreground">
+                                  Owner suspended
+                                </span>
+                              ) : (
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  onClick={() => {
+                                    if (
+                                      confirm(
+                                        `Restore ${user.email}? This will reactivate the account.`,
+                                      )
+                                    ) {
+                                      restoreUserMutation.mutate(user.id);
+                                    }
+                                  }}
+                                  data-testid={`button-restore-user-${user.id}`}
+                                >
+                                  <RotateCcw className="h-3 w-3 mr-1" />
+                                  Restore
+                                </Button>
+                              )}
                             </td>
                           </tr>
                         ))}
