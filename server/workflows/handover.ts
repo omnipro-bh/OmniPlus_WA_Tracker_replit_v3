@@ -77,7 +77,7 @@ export async function applyHandover(
       .where(
         and(
           eq(users.id, agentId),
-          eq(users.status, "active"),
+          inArray(users.status, ["active", "expired"]),
           or(eq(users.id, userId), eq(users.parentUserId, userId))
         )
       )

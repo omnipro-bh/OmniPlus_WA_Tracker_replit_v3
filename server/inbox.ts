@@ -1537,7 +1537,10 @@ export function registerInboxRoutes(app: Express) {
         .from(users)
         .where(
           and(
-            eq(users.status, "active"),
+            // An agent stuck "expired" (a legacy side-effect of the daily worker)
+            // is still an active team member: treat it like "active" here so it
+            // stays assignable and appears in the picker.
+            inArray(users.status, ["active", "expired"]),
             or(eq(users.id, userId), eq(users.parentUserId, userId))
           )
         )
@@ -1605,7 +1608,10 @@ export function registerInboxRoutes(app: Express) {
           .where(
             and(
               eq(users.id, target),
-              eq(users.status, "active"),
+              // An agent stuck "expired" (a legacy side-effect of the daily worker)
+            // is still an active team member: treat it like "active" here so it
+            // stays assignable and appears in the picker.
+            inArray(users.status, ["active", "expired"]),
               or(eq(users.id, userId), eq(users.parentUserId, userId))
             )
           )
@@ -1927,7 +1933,10 @@ export function registerInboxRoutes(app: Express) {
               .where(
                 and(
                   eq(users.id, assignedTo),
-                  eq(users.status, "active"),
+                  // An agent stuck "expired" (a legacy side-effect of the daily worker)
+            // is still an active team member: treat it like "active" here so it
+            // stays assignable and appears in the picker.
+            inArray(users.status, ["active", "expired"]),
                   or(eq(users.id, userId), eq(users.parentUserId, userId))
                 )
               )
