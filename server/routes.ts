@@ -18,6 +18,7 @@ import { registerDepartmentRoutes } from "./departments";
 import { registerGroupRoutes } from "./groups";
 import { registerNewsletterRoutes } from "./newsletters";
 import { resolveAiStudioAccess } from "./plan-access";
+import { isTenantBlocked, resolveAccountBlock, revokeAccountSessions } from "./account-guard";
 import { computePageAccess, sanitizePageAccessOverrides, allPagesAllowed } from "./page-access";
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
@@ -772,11 +773,17 @@ export function registerRoutes(app: Express) {
         return res.status(401).json({ error: "Invalid credentials" });
       }
 
-      // Check if user is banned or suspended
-      if (user.status === "banned" || user.status === "suspended") {
-        return res.status(403).json({ 
-          error: "Account suspended", 
-          message: "Your account has been suspended. Please contact support for assistance." 
+      // Check if user — or the account that owns it — is banned or suspended.
+      // Agents have no plan or channels of their own, so a suspended owner must
+      // not be able to log one in.
+      const accountBlock = await resolveAccountBlock(user);
+      if (accountBlock) {
+        return res.status(403).json({
+          error: "Account suspended",
+          message:
+            accountBlock === "owner"
+              ? "The account that owns this login has been suspended. Please contact support for assistance."
+              : "Your account has been suspended. Please contact support for assistance.",
         });
       }
 
@@ -10656,6 +10663,9 @@ export function registerRoutes(app: Express) {
 
       const updated = await storage.updateUser(userId, { status: "banned" });
 
+      // Same rule as suspension: a banned owner cannot keep an agent logged in.
+      await revokeAccountSessions(userId);
+
       await storage.createAuditLog({
         actorUserId: req.userId!,
         targetType: "user",
@@ -10719,12 +10729,17 @@ export function registerRoutes(app: Express) {
 
       const updated = await storage.updateUser(userId, { status: "suspended" });
 
+      // Take every session on the account down, agents included. The middleware
+      // already refuses a suspended owner's agents; the bump additionally makes
+      // the tokens they already hold unusable.
+      const revokedSessions = await revokeAccountSessions(userId);
+
       await storage.createAuditLog({
         actorUserId: req.userId!,
         targetType: "user",
         targetId: userId,
         action: "SUSPEND_USER",
-        meta: { email: user.email, adminId: req.userId },
+        meta: { email: user.email, adminId: req.userId, revokedSessions },
       });
 
       res.json(updated);
@@ -12192,6 +12207,13 @@ export function registerRoutes(app: Express) {
         }
 
         case "message.received": {
+          // Inbound activity for a suspended account is dropped (the account
+          // cannot see or act on it). Ack so the provider does not retry.
+          if (await isTenantBlocked(channel.userId)) {
+            console.log(`[WAIA] message.received ignored for channel=${channel.id}: the account is suspended`);
+            return res.json({ success: true, ignored: "account_suspended" });
+          }
+
           const message = event.data?.message;
           const from = message?.from || event.data?.contacts?.[0]?.wa_id || "unknown";
           console.log(
@@ -12366,6 +12388,13 @@ export function registerRoutes(app: Express) {
       }
 
       const workflowRecord = workflow[0];
+
+      // A suspended (or banned) owner must not keep running automations on its
+      // behalf: skip and ack, so WHAPI stops retrying and no message is sent.
+      if (await isTenantBlocked(workflowRecord.userId)) {
+        console.log(`[WORKFLOW WEBHOOK] Ignored for user ${workflowRecord.userId}: the account is suspended.`);
+        return res.json({ success: true, ignored: "account_suspended" });
+      }
       
       // If workflow is not active, log but don't send responses
       if (!workflowRecord.isActive) {
@@ -13587,6 +13616,13 @@ export function registerRoutes(app: Express) {
     try {
       const { userId, bulkWebhookToken } = req.params;
       const webhookPayload = req.body;
+
+      // A suspended (or banned) account must not process inbound replies, run
+      // workflow fallbacks or log activity. Ack so the gateway does not retry.
+      if (await isTenantBlocked(parseInt(userId))) {
+        console.log(`[BULK WEBHOOK] Ignored for user ${userId}: the account is suspended.`);
+        return res.json({ success: true, ignored: "account_suspended" });
+      }
 
       console.log(`\n${"=".repeat(80)}`);
       console.log(`[BULK WEBHOOK] Received for user ${userId} at ${new Date().toISOString()}`);

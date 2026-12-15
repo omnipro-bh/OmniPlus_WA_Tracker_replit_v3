@@ -5,6 +5,7 @@ import type { Request, Response, NextFunction } from "express";
 import type { BookingShareLink, WebChatLink, WebChatSession, Workflow } from "@shared/schema";
 import { storage } from "./storage";
 import { tokenLifetime } from "./session-ttl";
+import { resolveAccountBlock } from "./account-guard";
 
 const JWT_SECRET = process.env.SESSION_SECRET || "change_me_in_production";
 
@@ -129,12 +130,19 @@ export async function requireAuth(req: AuthRequest, res: Response, next: NextFun
     return res.status(401).json({ error: "User not found" });
   }
 
-  // Check if authenticated user is banned or suspended
-  if (authenticatedUser.status === "banned" || authenticatedUser.status === "suspended") {
+  // Check if the authenticated user — or the account that owns it — is banned
+  // or suspended. An agent (parentUserId set) works entirely inside its owner's
+  // account, so suspending the owner has to take the agent down too; checking
+  // only this row left a suspended tenant with a working login.
+  const accountBlock = await resolveAccountBlock(authenticatedUser);
+  if (accountBlock) {
     res.clearCookie("token"); // Clear the authentication cookie
-    return res.status(403).json({ 
-      error: "Account suspended", 
-      message: "Your account has been suspended. Please contact support for assistance." 
+    return res.status(403).json({
+      error: "Account suspended",
+      message:
+        accountBlock === "owner"
+          ? "The account that owns this login has been suspended. Please contact support for assistance."
+          : "Your account has been suspended. Please contact support for assistance.",
     });
   }
 

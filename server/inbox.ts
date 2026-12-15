@@ -64,6 +64,7 @@ import { applyNewsletterPollUpdates, ingestNewsletterPayload } from "./newslette
 import { resolveAllowedChannelIds } from "./channel-access";
 import { shedWhenSaturated } from "./health";
 import { resolveInboxAccess } from "./plan-access";
+import { isTenantBlocked } from "./account-guard";
 
 /**
  * WHAPI inbox: webhook ingestion + conversation APIs.
@@ -380,6 +381,17 @@ export async function processWhapiInboxPayload(
   if (!channel || channel.provider !== "whapi") {
     console.warn(`[Inbox] WHAPI webhook for unknown channel: ${whapiChannelId}`);
     return { stored: 0, statuses: 0, reactions: 0, reason: "unknown_channel" };
+  }
+
+  // A suspended (or banned) account stops receiving anything: the channel
+  // belongs to the account, so the account's status is the gate. This sits
+  // before every write — newsletter posts included — because nothing should be
+  // stored for a tenant that cannot use the app.
+  if (await isTenantBlocked(channel.userId)) {
+    console.log(
+      `[Inbox] Skipped ${messages.length} message(s) for channel ${channel.id}: the account is suspended.`
+    );
+    return { stored: 0, statuses: 0, reactions: 0, reason: "account_suspended" };
   }
 
   let stored = 0;

@@ -24,6 +24,7 @@ import {
 } from "./inbox-helpers";
 import { isBotMessage } from "./bot-marker";
 import { resolveInboxAccess } from "./plan-access";
+import { isTenantBlocked } from "./account-guard";
 
 /**
  * WHAPI history sync.
@@ -696,6 +697,17 @@ export async function syncChannelHistory(
     errors: 0,
     empty: 0,
   };
+
+  // A suspended account is not synced at all: no provider calls, no rows, no
+  // webhook re-registration. Same reasoning as the Inbox plan gate below, but
+  // the account status wins — a suspended tenant does not get to keep pulling
+  // history just because its plan includes the Inbox.
+  if (await isTenantBlocked(channel.userId)) {
+    console.log(
+      `[InboxSync] Skipped channel ${channel.id} (${channel.label}): the account is suspended.`
+    );
+    return result;
+  }
 
   // The Inbox is a plan-gated feature: a channel whose owner has no Inbox
   // access must not be synced at all. Returning before `ensureWhapiInboxWebhook`
