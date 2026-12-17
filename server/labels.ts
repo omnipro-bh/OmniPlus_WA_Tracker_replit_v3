@@ -171,15 +171,15 @@ export function registerLabelRoutes(app: Express) {
   });
 
   // Deleting a label is platform-admin only (owners may create/rename/recolor).
+  // The admin acts across every tenant, so no owner scoping here.
   app.delete("/api/labels/:id", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
-      const userId = effectiveUserId(req);
       const id = parseId(req.params.id);
       if (!id) return res.status(400).json({ error: "Invalid label id" });
 
       const [deleted] = await db
         .delete(labels)
-        .where(and(eq(labels.id, id), eq(labels.userId, userId)))
+        .where(eq(labels.id, id))
         .returning({ id: labels.id });
 
       if (!deleted) return res.status(404).json({ error: "Label not found" });
