@@ -48,6 +48,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { USER_COLORS } from "@/lib/user-colors";
 import { cn } from "@/lib/utils";
 import { format } from "date-fns";
 
@@ -504,6 +505,7 @@ export default function SettingsTeam() {
   const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
   const [resetTarget, setResetTarget] = useState<Agent | null>(null);
   const [resetPassword, setResetPassword] = useState("");
+  const [agentColor, setAgentColor] = useState<string | null>(null);
 
   const { data, isLoading } = useQuery<AgentsResponse>({
     queryKey: AGENTS_KEY,
@@ -529,6 +531,7 @@ export default function SettingsTeam() {
         email,
         password,
         channelIds: channelIds.length > 0 ? channelIds : null,
+        color: agentColor,
       });
       return (await res.json()) as { success: boolean };
     },
@@ -537,6 +540,7 @@ export default function SettingsTeam() {
       setEmail("");
       setPassword("");
       setChannelIds([]);
+      setAgentColor(null);
       queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
       toast({ title: "Agent added", description: "They can now sign in with their email and password." });
     },
@@ -796,6 +800,28 @@ export default function SettingsTeam() {
                     {channelIds.length === 0
                       ? "All channels (leave empty for full access)."
                       : `${channelIds.length} channel${channelIds.length === 1 ? "" : "s"} selected.`}
+                  </p>
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label>Badge color</Label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {USER_COLORS.map((color) => (
+                      <button
+                        key={color.bg}
+                        type="button"
+                        onClick={() => setAgentColor(agentColor === color.bg ? null : color.bg)}
+                        disabled={atLimit}
+                        className={cn(
+                          "h-6 w-6 rounded-full border",
+                          agentColor === color.bg ? "ring-2 ring-primary ring-offset-1" : "hover:scale-110"
+                        )}
+                        style={{ backgroundColor: color.bg }}
+                        aria-label={`Badge color ${color.bg}`}
+                      />
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {agentColor ? "A colour is assigned." : "Auto-assign a colour from their initials."}
                   </p>
                 </div>
                 <div className="sm:col-span-2">

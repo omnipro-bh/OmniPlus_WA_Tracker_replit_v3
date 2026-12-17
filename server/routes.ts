@@ -11031,6 +11031,33 @@ export function registerRoutes(app: Express) {
     }
   });
 
+  // Set a user's badge color (admin only). Accepts "#rrggbb" or null.
+  app.patch("/api/admin/users/:id/color", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+    try {
+      const userId = parseInt(req.params.id);
+      const user = await storage.getUser(userId);
+      if (!user) {
+        return res.status(404).json({ error: "User not found" });
+      }
+
+      const raw = req.body?.color;
+      let color: string | null = null;
+      if (raw !== null && raw !== undefined && raw !== "") {
+        const value = String(raw).trim();
+        if (!/^#[0-9a-fA-F]{6}$/.test(value)) {
+          return res.status(400).json({ error: "Color must be a #rrggbb hex value" });
+        }
+        color = value.toLowerCase();
+      }
+
+      const updated = await storage.updateUser(userId, { color });
+      res.json({ success: true, color: updated?.color ?? null });
+    } catch (error: any) {
+      console.error("Set user color error:", error);
+      res.status(500).json({ error: "Failed to set user color" });
+    }
+  });
+
   // Update user subscription overrides (admin only)
   app.patch("/api/admin/users/:id/overrides", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {

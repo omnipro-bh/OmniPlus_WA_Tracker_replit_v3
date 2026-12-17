@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
+import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { labelColorFor, LABEL_COLORS, DEFAULT_LABEL_COLOR } from "@/lib/label-colors";
 import { cn } from "@/lib/utils";
@@ -49,6 +50,8 @@ function ColorSwatches({
 /** Create / rename / recolor / delete CRM labels (Settings → Labels). */
 export default function LabelsManager() {
   const { toast } = useToast();
+  const { user } = useEffectiveUser();
+  const isAdmin = user?.role === "admin";
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState(DEFAULT_LABEL_COLOR.bg);
   const [editing, setEditing] = useState<Label | null>(null);
@@ -222,20 +225,22 @@ export default function LabelsManager() {
                         >
                           <Pencil className="h-4 w-4" />
                         </Button>
-                        <Button
-                          size="icon"
-                          variant="ghost"
-                          className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                          onClick={() => {
-                            if (confirm(`Delete "${label.name}"? This removes it from all conversations.`)) {
-                              deleteMutation.mutate(label.id);
-                            }
-                          }}
-                          aria-label={`Delete ${label.name}`}
-                          data-testid={`button-settings-delete-label-${label.id}`}
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </Button>
+                        {isAdmin && (
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                            onClick={() => {
+                              if (confirm(`Delete "${label.name}"? This removes it from all conversations.`)) {
+                                deleteMutation.mutate(label.id);
+                              }
+                            }}
+                            aria-label={`Delete ${label.name}`}
+                            data-testid={`button-settings-delete-label-${label.id}`}
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        )}
                       </span>
                     </>
                   )}

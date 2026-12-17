@@ -9,6 +9,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useToast } from "@/hooks/use-toast";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
+import { USER_COLORS } from "@/lib/user-colors";
 import { Shield, Plus, Minus, CheckCircle, XCircle, ChevronDown, ChevronRight, ArrowUp, ArrowDown, Zap, Copy, Pencil, Trash2, Eye, EyeOff, Upload, MessageSquare, RotateCcw, Search } from "lucide-react";
 import { StatusBadge } from "@/components/status-badge";
 import { Badge } from "@/components/ui/badge";
@@ -2432,6 +2433,24 @@ export default function Admin() {
       toast({
         title: "Failed to delete user",
         description: error.error || "Could not delete user",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const setUserColorMutation = useMutation({
+    mutationFn: async ({ userId, color }: { userId: number; color: string | null }) => {
+      return await apiRequest("PATCH", `/api/admin/users/${userId}/color`, { color });
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/admin/users"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      toast({ title: "Badge color updated" });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to update color",
+        description: error.error || "Could not update color",
         variant: "destructive",
       });
     },
@@ -5829,6 +5848,41 @@ export default function Admin() {
                     <Trash2 className="h-3 w-3 mr-1" />
                     Delete User
                   </Button>
+                </div>
+              </div>
+
+              {/* Badge color — initials avatar colour in the Inbox */}
+              <div>
+                <h3 className="text-sm font-semibold mb-3">Badge Color</h3>
+                <div className="space-y-2 rounded-md border p-3">
+                  <div className="flex flex-wrap gap-1.5">
+                    {USER_COLORS.map((color) => (
+                      <button
+                        key={color.bg}
+                        type="button"
+                        onClick={() =>
+                          setUserColorMutation.mutate({
+                            userId: selectedUserForDrawer.id,
+                            color: selectedUserForDrawer.color === color.bg ? null : color.bg,
+                          })
+                        }
+                        className={cn(
+                          "h-6 w-6 rounded-full border",
+                          selectedUserForDrawer.color === color.bg
+                            ? "ring-2 ring-primary ring-offset-1"
+                            : "hover:scale-110"
+                        )}
+                        style={{ backgroundColor: color.bg }}
+                        aria-label={`Badge color ${color.bg}`}
+                        data-testid={`badge-color-${color.bg.replace("#", "")}`}
+                      />
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {selectedUserForDrawer.color
+                      ? "A colour is assigned to this user's initials."
+                      : "Auto-assign a colour from the user's initials."}
+                  </p>
                 </div>
               </div>
 

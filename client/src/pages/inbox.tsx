@@ -93,6 +93,7 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import ContactAvatar from "@/components/contact-avatar";
+import UserInitialsBadge from "@/components/user-initials-badge";
 import GroupManagerDialog from "@/components/group-manager-dialog";
 import {
   CallRow,
@@ -104,7 +105,8 @@ import QuickRepliesDialog from "@/components/quick-replies-settings";
 import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { useInboxPresence } from "@/lib/inbox-presence";
-import { labelColorFor, LABEL_COLORS, DEFAULT_LABEL_COLOR } from "@/lib/label-colors";import { tokenizeMentions } from "@/lib/mentions";
+import { labelColorFor, LABEL_COLORS, DEFAULT_LABEL_COLOR } from "@/lib/label-colors";
+import { userColorFor, initials } from "@/lib/user-colors";import { tokenizeMentions } from "@/lib/mentions";
 import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 
@@ -186,6 +188,7 @@ type Conversation = {
   assignedTo: number | null;
   assignedAt: string | null;
   assignedToName: string | null;
+  assignedToColor: string | null;
   lastAssignedTo: number | null;
   lastAssignedToName: string | null;
   deviceType: string | null;
@@ -649,7 +652,6 @@ export default function Inbox() {
   } | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [formatBar, setFormatBar] = useState<{ top: number; left: number } | null>(null);
-  const [composerSettingsOpen, setComposerSettingsOpen] = useState(false);
   const [enterToSend, setEnterToSend] = useState<boolean>(() => {
     try {
       return localStorage.getItem("inbox-enter-to-send") !== "false";
@@ -2557,7 +2559,7 @@ export default function Inbox() {
           aria-label={selected ? "Deselect conversation" : "Select conversation"}
           aria-pressed={selected}
           className={cn(
-            "ml-2 flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-opacity",
+            "ml-2 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-opacity",
             selected
               ? "border-primary bg-primary text-primary-foreground opacity-100"
               : "border-muted-foreground/40 bg-background opacity-0 group-hover:opacity-100",
@@ -2640,9 +2642,11 @@ export default function Inbox() {
                 />
               )}
               {conversation.assignedToName && (
-                <span className="max-w-[72px] truncate text-[10px] text-muted-foreground">
-                  {conversation.assignedToName}
-                </span>
+                <UserInitialsBadge
+                  id={conversation.assignedTo}
+                  name={conversation.assignedToName}
+                  color={conversation.assignedToColor}
+                />
               )}
               {conversation.unreadCount > 0 && (
                 <span className="flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full bg-green-500 px-1.5 text-[10px] font-semibold text-white">
@@ -3346,7 +3350,16 @@ export default function Inbox() {
                       disabled={assignMutation.isPending || !selectedConversation}
                       data-testid="select-chat-assignee"
                     >
-                      <UserRound className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                      {selectedConversation?.assignedToName ? (
+                        <UserInitialsBadge
+                          id={selectedConversation.assignedTo}
+                          name={selectedConversation.assignedToName}
+                          color={selectedConversation.assignedToColor}
+                          className="h-5 w-5 text-[9px]"
+                        />
+                      ) : (
+                        <UserRound className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                      )}
                       <span className="truncate">
                         {selectedConversation?.assignedToName ??
                           selectedConversation?.departmentName ??
@@ -4026,49 +4039,6 @@ export default function Inbox() {
                   <StickyNote className="h-3.5 w-3.5" />
                   Note
                 </button>
-                <Popover open={composerSettingsOpen} onOpenChange={setComposerSettingsOpen}>
-                  <PopoverTrigger asChild>
-                    <button
-                      type="button"
-                      className="ml-auto flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-                      aria-label="Composer settings"
-                      data-testid="button-composer-settings"
-                    >
-                      <Settings className="h-3.5 w-3.5" />
-                    </button>
-                  </PopoverTrigger>
-                  <PopoverContent align="end" className="w-64 p-2">
-                    <p className="px-1 pb-2 text-xs font-medium text-muted-foreground">
-                      Message composer
-                    </p>
-                    <button
-                      type="button"
-                      onClick={() => toggleEnterToSend(!enterToSend)}
-                      className="flex w-full items-center justify-between rounded px-1.5 py-2 text-sm hover:bg-accent"
-                      data-testid="toggle-enter-to-send"
-                    >
-                      <span>Enter to send</span>
-                      <span
-                        className={cn(
-                          "relative h-5 w-9 rounded-full transition-colors",
-                          enterToSend ? "bg-primary" : "bg-muted-foreground/30"
-                        )}
-                      >
-                        <span
-                          className={cn(
-                            "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform",
-                            enterToSend ? "translate-x-4" : "translate-x-0.5"
-                          )}
-                        />
-                      </span>
-                    </button>
-                    <p className="px-1 pt-2 text-[11px] text-muted-foreground">
-                      {enterToSend
-                        ? "Enter sends · Shift+Enter for a new line"
-                        : "Enter for a new line · Ctrl/Cmd+Enter to send"}
-                    </p>
-                  </PopoverContent>
-                </Popover>
               </div>
               {editingMessage && (
                 <div className="mb-2 flex items-center gap-2 rounded-md border bg-muted/60 px-2 py-1.5 text-xs">
@@ -5322,6 +5292,22 @@ export default function Inbox() {
                   chatSettingsMutation.mutate({ markUnread: checked });
                 }}
                 data-testid="switch-chat-unread"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-sm font-medium">Enter to send</p>
+                <p className="text-xs text-muted-foreground">
+                  {enterToSend
+                    ? "Enter sends · Shift+Enter for a new line"
+                    : "Enter for a new line · Ctrl/Cmd+Enter to send"}
+                </p>
+              </div>
+              <Switch
+                checked={enterToSend}
+                onCheckedChange={toggleEnterToSend}
+                data-testid="switch-enter-to-send"
               />
             </div>
 

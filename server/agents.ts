@@ -22,6 +22,12 @@ import {
 
 const MIN_PASSWORD_LENGTH = 8;
 
+/** Accept an optional "#rrggbb" badge color; null when absent or invalid. */
+function normalizeAgentColor(value: unknown): string | null {
+  const color = String(value ?? "").trim();
+  return /^#[0-9a-fA-F]{6}$/.test(color) ? color.toLowerCase() : null;
+}
+
 function publicAgent(
   user: {
     id: number;
@@ -191,6 +197,8 @@ export function registerAgentRoutes(app: Express) {
           return res.status(400).json({ error: error.message });
         }
 
+        const color = normalizeAgentColor(req.body?.color);
+
         const passwordHash = await hashPassword(password);
         const [agent] = await db
           .insert(users)
@@ -202,6 +210,7 @@ export function registerAgentRoutes(app: Express) {
             parentUserId: ownerId,
             status: "active",
             channelIds,
+            color,
           })
           .returning();
 
@@ -424,7 +433,8 @@ export function registerAgentRoutes(app: Express) {
         const body = req.body ?? {};
         const hasDepartment = Object.prototype.hasOwnProperty.call(body, "departmentId");
         const hasChannels = Object.prototype.hasOwnProperty.call(body, "channelIds");
-        if (!hasDepartment && !hasChannels) {
+        const hasColor = Object.prototype.hasOwnProperty.call(body, "color");
+        if (!hasDepartment && !hasChannels && !hasColor) {
           return res.status(400).json({ error: "Nothing to update" });
         }
 
@@ -458,6 +468,10 @@ export function registerAgentRoutes(app: Express) {
             return res.status(400).json({ error: error.message });
           }
           patch.channelIds = channelIds;
+        }
+
+        if (hasColor) {
+          patch.color = normalizeAgentColor(body.color);
         }
 
         await db.update(users).set(patch).where(eq(users.id, agentId));

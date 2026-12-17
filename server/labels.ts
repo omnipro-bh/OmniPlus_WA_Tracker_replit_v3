@@ -2,7 +2,7 @@ import type { Express, Response } from "express";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { db } from "./db";
 import { chatContacts, chatLabels, labels } from "@shared/schema";
-import { effectiveUserId, requireAuth, type AuthRequest } from "./auth";
+import { effectiveUserId, requireAuth, requireAdmin, type AuthRequest } from "./auth";
 import { storage } from "./storage";
 import { normalizeInboxPhone } from "./inbox-helpers";
 
@@ -170,7 +170,8 @@ export function registerLabelRoutes(app: Express) {
     }
   });
 
-  app.delete("/api/labels/:id", requireAuth, async (req: AuthRequest, res: Response) => {
+  // Deleting a label is platform-admin only (owners may create/rename/recolor).
+  app.delete("/api/labels/:id", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
       const userId = effectiveUserId(req);
       const id = parseId(req.params.id);

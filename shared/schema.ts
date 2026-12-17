@@ -83,6 +83,10 @@ export const users = pgTable("users", {
   departmentId: integer("department_id"),
   // Agent channel access. JSON array of channel ids; null or [] = all channels.
   channelIds: jsonb("channel_ids"),
+  // Per-user badge color (hex, e.g. "#E0F2FE"). Null = a deterministic pastel is
+  // derived from the user id at render time. Set by the admin / owner via a
+  // color picker; used for the initials avatar in the Inbox.
+  color: text("color"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

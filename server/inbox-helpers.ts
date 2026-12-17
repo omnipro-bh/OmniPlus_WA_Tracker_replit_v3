@@ -1411,6 +1411,7 @@ export interface InboxConversation {
   assignedTo: number | null;
   assignedAt: string | null;
   assignedToName: string | null;
+  assignedToColor: string | null;
   lastAssignedTo: number | null;
   lastAssignedToName: string | null;
   deviceType: string | null;
