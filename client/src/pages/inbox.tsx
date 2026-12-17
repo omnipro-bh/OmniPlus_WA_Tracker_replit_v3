@@ -2669,7 +2669,7 @@ export default function Inbox() {
                   : ""}
               {conversation.lastMessage || "No messages yet"}
             </span>
-            <span className="flex shrink-0 items-center gap-1 pl-1">
+            <span className="flex min-w-[40px] shrink-0 items-center justify-end gap-1 pl-1">
               {conversation.status === "resolved" && (
                 <CheckCircle2
                   className="h-3 w-3 text-emerald-600"

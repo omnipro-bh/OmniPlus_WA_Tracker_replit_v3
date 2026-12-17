@@ -22,7 +22,7 @@ export default function UserInitialsBadge({
     <span
       className={cn(
         "inline-flex shrink-0 items-center justify-center rounded-full font-bold",
-        "h-6 min-w-6 text-[10px]",
+        "h-6 w-6 text-[10px]",
         className
       )}
       style={{ backgroundColor: c.bg, color: c.text }}
