@@ -410,16 +410,6 @@ const MORE_FILTER_TABS: Array<{ key: ChatFilter; label: string; testId: string }
   { key: "groups", label: "Groups", testId: "tab-inbox-groups" },
 ];
 
-/** WhatsApp avatar with an initials fallback (and for expired image URLs). */
-function conversationTime(iso: string | null): string {
-  if (!iso) return "";
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  if (isToday(date)) return format(date, "HH:mm");
-  if (isYesterday(date)) return "Yesterday";
-  return format(date, "MMM d");
-}
-
 /** Today "14:30", yesterday "Yesterday, 14:30", older "Dec 02, 14:30". */
 function messageTime(iso: string): string {
   const date = new Date(iso);
@@ -2606,7 +2596,7 @@ export default function Inbox() {
           aria-label={selected ? "Deselect conversation" : "Select conversation"}
           aria-pressed={selected}
           className={cn(
-            "ml-2 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-opacity",
+            "ml-2 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border transition-opacity",
             selected
               ? "border-primary bg-primary text-primary-foreground opacity-100"
               : "border-muted-foreground/40 bg-background opacity-0 group-hover:opacity-100",
@@ -2666,23 +2656,18 @@ export default function Inbox() {
           <div className="mt-0.5 flex items-center justify-between gap-2">
             <span
               className={cn(
-                "flex min-w-0 flex-1 items-center gap-1.5 text-xs",
+                "min-w-0 flex-1 truncate text-xs",
                 conversation.unreadCount > 0
                   ? "font-semibold text-foreground"
                   : "text-muted-foreground"
               )}
             >
-              <span className="min-w-0 truncate">
-                {conversation.lastIsPrivate
-                  ? "Note: "
-                  : conversation.lastDirection === "out"
-                    ? "You: "
-                    : ""}
-                {conversation.lastMessage || "No messages yet"}
-              </span>
-              <span className="shrink-0 text-[10px] text-muted-foreground">
-                {conversationTime(conversation.lastMessageAt)}
-              </span>
+              {conversation.lastIsPrivate
+                ? "Note: "
+                : conversation.lastDirection === "out"
+                  ? "You: "
+                  : ""}
+              {conversation.lastMessage || "No messages yet"}
             </span>
             <span className="flex shrink-0 items-center gap-1 pl-1">
               {conversation.status === "resolved" && (
