@@ -259,6 +259,15 @@
     padding-left: calc(0.5rem - 1px);
   }
 
+  /* Radix ScrollArea sizes its content with `display: table` (inline), which
+     grows to the widest child's max-content (e.g. an untruncated `nowrap`
+     message preview) and overflows horizontally, clipping right-aligned badges.
+     Block sizing keeps the content at the viewport width so `flex-1`/`truncate`
+     work. The inline style needs `!important` to win. */
+  [data-radix-scroll-area-viewport] > * {
+    display: block !important;
+  }
+
   /* Sidebar icons: muted when idle, brand when active. */
   [data-slot="sidebar-menu-button"] > svg:first-child {
     color: hsl(var(--muted-foreground));
