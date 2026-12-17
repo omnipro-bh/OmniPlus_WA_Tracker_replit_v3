@@ -2197,7 +2197,42 @@ export function registerInboxRoutes(app: Express) {
             .json({ error: "Profiles are only available for connected channels." });
         }
 
-        const { refreshed, status } = await refreshContactProfile(channel, phone, { force: true });
+        // Groups refresh via `GET /groups/{id}` (their icon); 1:1 contacts via
+        // `GET /contacts/{id}/profile`. Both store the (fresh) avatar URL.
+        const [existing] = await db
+          .select({ isGroup: chatContacts.isGroup })
+          .from(chatContacts)
+          .where(
+            and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone))
+          )
+          .limit(1);
+
+        let refreshed = false;
+        let status: number | null = null;
+        if (existing?.isGroup) {
+          const meta = await getWhapiGroup(channel.whapiChannelToken, `${phone}@g.us`);
+          if (meta?.profilePicUrl) {
+            await db
+              .update(chatContacts)
+              .set({
+                profilePicUrl: meta.profilePicUrl,
+                contactName: meta.name ?? undefined,
+                profileFetchedAt: new Date(),
+                updatedAt: new Date(),
+              })
+              .where(
+                and(
+                  eq(chatContacts.channelId, channel.id),
+                  eq(chatContacts.contactPhone, phone)
+                )
+              );
+            refreshed = true;
+          }
+        } else {
+          const result = await refreshContactProfile(channel, phone, { force: true });
+          refreshed = result.refreshed;
+          status = result.status;
+        }
 
         const [contact] = await db
           .select({

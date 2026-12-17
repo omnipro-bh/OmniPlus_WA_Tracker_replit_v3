@@ -612,6 +612,7 @@ export default function Inbox() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { user } = useEffectiveUser();
+  const isAdmin = user?.role === "admin";
   const { setActiveChat } = useInboxPresence();
   const isBelowLg = useIsBelowLg();
   const [selectedChannelId, setSelectedChannelId] = useState<number | null>(null);
@@ -2110,6 +2111,25 @@ export default function Inbox() {
     },
   });
 
+  // Label deletion is platform-admin only.
+  const deleteLabelMutation = useMutation({
+    mutationFn: async (labelId: number) => {
+      await apiRequest("DELETE", `/api/labels/${labelId}`);
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/labels"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      toast({ title: "Label deleted" });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Failed to delete label",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
   const profileMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest(
@@ -2145,6 +2165,32 @@ export default function Inbox() {
       });
     },
   });
+
+  // One-time background avatar refresh when a (possibly expired) image fails to
+  // load in the conversation list. A Set guards against retry loops.
+  const refreshedAvatarsRef = useRef(new Set<string>());
+  const refreshAvatarMutation = useMutation({
+    mutationFn: async ({ phone, channelId }: { phone: string; channelId: number }) => {
+      const res = await apiRequest(
+        "POST",
+        `/api/chats/${encodeURIComponent(phone)}/profile`,
+        { channelId }
+      );
+      return (await res.json()) as { profilePicUrl: string | null };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+    },
+    onError: () => {
+      // Silently ignore: the avatar just keeps showing its initials.
+    },
+  });
+  const handleAvatarError = (channelId: number, phone: string) => {
+    const key = `${channelId}-${phone}`;
+    if (refreshedAvatarsRef.current.has(key)) return;
+    refreshedAvatarsRef.current.add(key);
+    refreshAvatarMutation.mutate({ phone, channelId });
+  };
 
   const pickFile = (
     accept: string,
@@ -2580,6 +2626,7 @@ export default function Inbox() {
           phone={conversation.contactPhone}
           src={conversation.profilePicUrl}
           className="h-10 w-10 text-sm"
+          onError={() => handleAvatarError(conversation.channelId, conversation.contactPhone)}
         />
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
@@ -2621,7 +2668,7 @@ export default function Inbox() {
           <div className="mt-0.5 flex items-center justify-between gap-2">
             <span
               className={cn(
-                "truncate text-xs",
+                "min-w-0 flex-1 truncate text-xs",
                 conversation.unreadCount > 0
                   ? "font-semibold text-foreground"
                   : "text-muted-foreground"
@@ -2634,7 +2681,7 @@ export default function Inbox() {
                   : ""}
               {conversation.lastMessage || "No messages yet"}
             </span>
-            <span className="flex shrink-0 items-center gap-1">
+            <span className="flex shrink-0 items-center gap-1 pl-1">
               {conversation.status === "resolved" && (
                 <CheckCircle2
                   className="h-3 w-3 text-emerald-600"
@@ -3260,36 +3307,57 @@ export default function Inbox() {
                         allLabels.map((label) => {
                           const checked = selectedLabelIds.has(label.id);
                           return (
-                            <button
+                            <div
                               key={label.id}
-                              type="button"
-                              onClick={() => toggleLabel(label.id)}
-                              disabled={applyLabelsMutation.isPending}
-                              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-sm hover:bg-accent"
-                              data-testid={`label-option-${label.id}`}
+                              className="flex items-center gap-1 rounded px-1 py-0.5 hover:bg-accent"
                             >
-                              <span
-                                className="flex h-4 w-4 shrink-0 items-center justify-center rounded border"
-                                style={
-                                  checked
-                                    ? { backgroundColor: "#0369A1", borderColor: "#0369A1" }
-                                    : undefined
-                                }
+                              <button
+                                type="button"
+                                onClick={() => toggleLabel(label.id)}
+                                disabled={applyLabelsMutation.isPending}
+                                className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-1 text-left text-sm"
+                                data-testid={`label-option-${label.id}`}
                               >
-                                {checked && <Check className="h-3 w-3 text-white" />}
-                              </span>
-                              <span
-                                className="h-2.5 w-2.5 shrink-0 rounded-full border"
-                                style={{
-                                  backgroundColor: labelColorFor(label.color).bg,
-                                  borderColor: labelColorFor(label.color).border,
-                                }}
-                              />
-                              <span className="flex-1 truncate">{label.name}</span>
-                              <span className="text-[10px] text-muted-foreground">
-                                {label.chatCount}
-                              </span>
-                            </button>
+                                <span
+                                  className="flex h-4 w-4 shrink-0 items-center justify-center rounded border"
+                                  style={
+                                    checked
+                                      ? { backgroundColor: "#0369A1", borderColor: "#0369A1" }
+                                      : undefined
+                                  }
+                                >
+                                  {checked && <Check className="h-3 w-3 text-white" />}
+                                </span>
+                                <span
+                                  className="h-2.5 w-2.5 shrink-0 rounded-full border"
+                                  style={{
+                                    backgroundColor: labelColorFor(label.color).bg,
+                                    borderColor: labelColorFor(label.color).border,
+                                  }}
+                                />
+                                <span className="flex-1 truncate">{label.name}</span>
+                                <span className="text-[10px] text-muted-foreground">
+                                  {label.chatCount}
+                                </span>
+                              </button>
+                              {isAdmin && (
+                                <button
+                                  type="button"
+                                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-destructive"
+                                  title="Delete label"
+                                  aria-label={`Delete ${label.name}`}
+                                  onClick={(event) => {
+                                    event.stopPropagation();
+                                    if (confirm(`Delete "${label.name}"? This removes it from all conversations.`)) {
+                                      deleteLabelMutation.mutate(label.id);
+                                    }
+                                  }}
+                                  data-testid={`label-delete-${label.id}`}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
                           );
                         })
                       )}

@@ -7,11 +7,13 @@ export default function ContactAvatar({
   phone,
   src,
   className,
+  onError,
 }: {
   name: string | null;
   phone: string;
   src: string | null;
   className?: string;
+  onError?: () => void;
 }) {
   const [failed, setFailed] = useState(false);
 
@@ -25,7 +27,10 @@ export default function ContactAvatar({
         src={src}
         alt={name?.trim() || `+${phone}`}
         loading="lazy"
-        onError={() => setFailed(true)}
+        onError={() => {
+          setFailed(true);
+          onError?.();
+        }}
         className={cn("shrink-0 rounded-full bg-muted object-cover", className)}
         data-testid={`avatar-${phone}`}
       />
