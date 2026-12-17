@@ -3621,7 +3621,7 @@ export default function Inbox() {
                               : isSticker
                                 ? ""
                                 : outbound
-                                  ? "rounded-br-md bg-sky-100 text-sky-900 shadow-sm"
+                                  ? "rounded-br-md bg-[#DCF5FF] text-sky-900 shadow-sm"
                                   : "rounded-bl-md border bg-slate-100 text-slate-800 shadow-sm",
                             highlightMessageId === message.id &&
                               "ring-2 ring-amber-400 ring-offset-2 ring-offset-background"
