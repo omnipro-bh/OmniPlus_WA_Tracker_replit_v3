@@ -12,6 +12,7 @@ type UserWithDetails = User & {
   inboxAccess?: boolean;
   agentLimit?: number;
   isAgent?: boolean;
+  isAdmin?: boolean;
   parentUserId?: number | null;
   messagesSentToday: number;
   // Resolved nav matrix (plan ← subscription ← per-user overrides) and whether

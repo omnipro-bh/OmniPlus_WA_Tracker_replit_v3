@@ -612,7 +612,7 @@ export default function Inbox() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { user } = useEffectiveUser();
-  const isAdmin = user?.role === "admin";
+  const isAdmin = user?.isAdmin === true;
   const { setActiveChat } = useInboxPresence();
   const isBelowLg = useIsBelowLg();
   const [selectedChannelId, setSelectedChannelId] = useState<number | null>(null);

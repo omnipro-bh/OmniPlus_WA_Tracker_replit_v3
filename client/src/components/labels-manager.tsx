@@ -51,7 +51,7 @@ function ColorSwatches({
 export default function LabelsManager() {
   const { toast } = useToast();
   const { user } = useEffectiveUser();
-  const isAdmin = user?.role === "admin";
+  const isAdmin = user?.isAdmin === true;
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState(DEFAULT_LABEL_COLOR.bg);
   const [editing, setEditing] = useState<Label | null>(null);

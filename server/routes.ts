@@ -978,6 +978,9 @@ export function registerRoutes(app: Express) {
         name: identityUser.name,
         email: identityUser.email,
         role: identityUser.role,
+        // The signed-in user's own role (the admin stays an admin even while
+        // impersonating a tenant), so admin-only controls render correctly.
+        isAdmin: req.user?.role === "admin",
         status: identityUser.status,
         createdAt: identityUser.createdAt,
         isAgent: identityUser.role === "agent" || identityUser.parentUserId != null,
