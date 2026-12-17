@@ -249,6 +249,7 @@ async function backfillGroupMetadata(channel: Channel, groupPhones: string[]): P
       contactPhone: chatContacts.contactPhone,
       contactName: chatContacts.contactName,
       profilePicUrl: chatContacts.profilePicUrl,
+      profileFetchedAt: chatContacts.profileFetchedAt,
     })
     .from(chatContacts)
     .where(
@@ -260,7 +261,13 @@ async function backfillGroupMetadata(channel: Channel, groupPhones: string[]): P
 
   const now = new Date();
   for (const group of existing) {
-    if (group.contactName && group.profilePicUrl) continue;
+    // Skip only when we have BOTH the subject and a fresh icon. A missing icon,
+    // or one fetched more than PROFILE_TTL_MS ago (signed avatar URLs lapse),
+    // triggers a re-fetch so a stale URL is replaced on the next sync.
+    const fetchedAt = group.profileFetchedAt ? new Date(group.profileFetchedAt).getTime() : 0;
+    const fresh = fetchedAt > 0 && Date.now() - fetchedAt < PROFILE_TTL_MS;
+    if (group.contactName && group.profilePicUrl && fresh) continue;
+
     const meta = await getWhapiGroup(token, `${group.contactPhone}@g.us`);
     if (!meta) continue;
 
@@ -268,7 +275,9 @@ async function backfillGroupMetadata(channel: Channel, groupPhones: string[]): P
       .update(chatContacts)
       .set({
         contactName: sql`COALESCE(${chatContacts.contactName}, ${meta.name ?? null})`,
-        profilePicUrl: sql`COALESCE(${chatContacts.profilePicUrl}, ${meta.profilePicUrl ?? null})`,
+        // Prefer the freshly fetched icon over a possibly-expired one.
+        profilePicUrl: meta.profilePicUrl ?? chatContacts.profilePicUrl,
+        profileFetchedAt: now,
         updatedAt: now,
       })
       .where(

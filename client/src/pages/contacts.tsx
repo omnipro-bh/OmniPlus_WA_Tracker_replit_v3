@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { apiRequest } from "@/lib/queryClient";
+import { labelColorFor } from "@/lib/label-colors";
 import { useToast } from "@/hooks/use-toast";
 import {
   Select,
@@ -218,14 +219,18 @@ export default function Contacts() {
                           <span className="text-xs text-muted-foreground">—</span>
                         ) : (
                           <div className="flex flex-wrap gap-1">
-                            {contact.labels.map((label) => (
-                              <span
-                                key={label.id}
-                                className="inline-flex max-w-[90px] items-center truncate rounded-full border border-sky-300 bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-700"
-                              >
-                                {label.name}
-                              </span>
-                            ))}
+                            {contact.labels.map((label) => {
+                              const c = labelColorFor(label.color);
+                              return (
+                                <span
+                                  key={label.id}
+                                  className="inline-flex max-w-[90px] items-center truncate rounded-full border px-1.5 py-0.5 text-[10px] font-medium"
+                                  style={{ backgroundColor: c.bg, color: c.text, borderColor: c.border }}
+                                >
+                                  {label.name}
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
                       </TableCell>

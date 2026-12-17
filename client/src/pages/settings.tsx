@@ -17,6 +17,7 @@ import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { useMutation, useQuery } from "@tanstack/react-query";
+import LabelsManager from "@/components/labels-manager";
 import { pushSupported, permissionState, isSubscribed, enablePush, disablePush, type PushState } from "@/lib/push";
 import { Lock, XCircle, Calendar, Clock, KeyRound, Copy, Check, ShieldAlert, ExternalLink, Bell } from "lucide-react";
 import { format } from "date-fns";
@@ -258,6 +259,9 @@ export default function Settings() {
         <TabsList>
           <TabsTrigger value="account" data-testid="tab-account-settings">
             Account
+          </TabsTrigger>
+          <TabsTrigger value="labels" data-testid="tab-labels-settings">
+            Labels
           </TabsTrigger>
         </TabsList>
 
@@ -626,6 +630,10 @@ export default function Settings() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+        </TabsContent>
+
+        <TabsContent value="labels" className="space-y-6">
+          <LabelsManager />
         </TabsContent>
       </Tabs>
     </div>

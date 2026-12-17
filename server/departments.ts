@@ -1,7 +1,7 @@
 import type { Express, Response } from "express";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { db } from "./db";
-import { channels, departments, users } from "@shared/schema";
+import { channels, chatContacts, departments, users } from "@shared/schema";
 import { storage } from "./storage";
 import {
   effectiveUserId,
@@ -83,8 +83,32 @@ export function registerDepartmentRoutes(app: Express) {
 
         const { inboxAccess, departmentLimit } = await resolveDepartmentLimit(ownerId);
 
+        // Pending (open) chats per department, one GROUP BY.
+        const pendingRows = await db
+          .select({
+            departmentId: chatContacts.departmentId,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(chatContacts)
+          .where(
+            and(
+              eq(chatContacts.userId, ownerId),
+              isNotNull(chatContacts.departmentId),
+              sql`COALESCE(${chatContacts.status}, 'open') = 'open'`
+            )
+          )
+          .groupBy(chatContacts.departmentId);
+        const pendingByDepartment = new Map<number, number>(
+          pendingRows
+            .filter((row) => row.departmentId != null)
+            .map((row) => [row.departmentId as number, row.count])
+        );
+
         res.json({
-          departments: rows.map(publicDepartment),
+          departments: rows.map((row) => ({
+            ...publicDepartment(row),
+            pendingCount: pendingByDepartment.get(row.id) ?? 0,
+          })),
           departmentLimit,
           inboxAccess,
         });

@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { and, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "./db";
 import { chatContacts, chatLabels, chatMessages, channels, departments, labels, users } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
@@ -1549,6 +1549,27 @@ export function registerInboxRoutes(app: Express) {
         )
         .orderBy(sql`CASE WHEN ${users.id} = ${userId} THEN 0 ELSE 1 END`, users.name);
 
+      // Pending (open) chats per assignee, one GROUP BY for the whole team.
+      const pendingRows = await db
+        .select({
+          assignedTo: chatContacts.assignedTo,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(chatContacts)
+        .where(
+          and(
+            eq(chatContacts.userId, userId),
+            isNotNull(chatContacts.assignedTo),
+            sql`COALESCE(${chatContacts.status}, 'open') = 'open'`
+          )
+        )
+        .groupBy(chatContacts.assignedTo);
+      const pendingByAssignee = new Map<number, number>(
+        pendingRows
+          .filter((row) => row.assignedTo != null)
+          .map((row) => [row.assignedTo as number, row.count])
+      );
+
       res.json({
         assignees: rows.map((row) => ({
           id: row.id,
@@ -1558,6 +1579,7 @@ export function registerInboxRoutes(app: Express) {
           isOwner: row.id === userId,
           departmentId: row.departmentId ?? null,
           departmentName: row.departmentName ?? null,
+          pendingCount: pendingByAssignee.get(row.id) ?? 0,
         })),
       });
     } catch (error: any) {

@@ -482,7 +482,13 @@ function toWhapiGroup(data: any, ourId?: string | null): WhapiGroup {
   return {
     id: typeof data?.id === "string" ? data.id : "",
     name: profileText(data?.name) || profileText(data?.subject),
-    profilePicUrl: profileText(data?.chat_pic) || profileText(data?.chat_pic_full),
+    // WHAPI group endpoints return the icon as `pic`/`pic_full`; `chat_pic` is
+    // the `/chats` list field for 1:1 avatars. Keep the latter as a fallback.
+    profilePicUrl:
+      profileText(data?.pic) ||
+      profileText(data?.pic_full) ||
+      profileText(data?.chat_pic) ||
+      profileText(data?.chat_pic_full),
     participants,
     description: profileText(data?.description),
     participantsCount:

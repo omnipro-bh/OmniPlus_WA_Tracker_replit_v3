@@ -104,7 +104,7 @@ import QuickRepliesDialog from "@/components/quick-replies-settings";
 import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { useInboxPresence } from "@/lib/inbox-presence";
-import { tokenizeMentions } from "@/lib/mentions";
+import { labelColorFor, LABEL_COLORS, DEFAULT_LABEL_COLOR } from "@/lib/label-colors";import { tokenizeMentions } from "@/lib/mentions";
 import { apiRequest } from "@/lib/queryClient";
 import { cn } from "@/lib/utils";
 
@@ -156,6 +156,7 @@ type Assignee = {
   isOwner: boolean;
   departmentId?: number | null;
   departmentName?: string | null;
+  pendingCount?: number;
 };
 
 type Department = {
@@ -164,6 +165,7 @@ type Department = {
   channelId?: number | null;
   createdAt: string;
   updatedAt: string;
+  pendingCount?: number;
 };
 
 type Conversation = {
@@ -626,6 +628,7 @@ export default function Inbox() {
   const [quickReplyDismissed, setQuickReplyDismissed] = useState(false);
   const [labelsOpen, setLabelsOpen] = useState(false);
   const [newLabelName, setNewLabelName] = useState("");
+  const [newLabelColor, setNewLabelColor] = useState(DEFAULT_LABEL_COLOR.bg);
   const [forwardMessage, setForwardMessage] = useState<InboxMessage | null>(null);
   const [forwardTo, setForwardTo] = useState("");
   const [chatSettingsOpen, setChatSettingsOpen] = useState(false);
@@ -646,6 +649,22 @@ export default function Inbox() {
   } | null>(null);
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [formatBar, setFormatBar] = useState<{ top: number; left: number } | null>(null);
+  const [composerSettingsOpen, setComposerSettingsOpen] = useState(false);
+  const [enterToSend, setEnterToSend] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("inbox-enter-to-send") !== "false";
+    } catch {
+      return true;
+    }
+  });
+  const toggleEnterToSend = (value: boolean) => {
+    setEnterToSend(value);
+    try {
+      localStorage.setItem("inbox-enter-to-send", String(value));
+    } catch {
+      // Ignore storage failures (private mode etc.).
+    }
+  };
   const [locationDialogOpen, setLocationDialogOpen] = useState(false);
   const [locationForm, setLocationForm] = useState({
     latitude: "",
@@ -2065,11 +2084,15 @@ export default function Inbox() {
 
   const createLabelMutation = useMutation({
     mutationFn: async () => {
-      const res = await apiRequest("POST", "/api/labels", { name: newLabelName.trim() });
+      const res = await apiRequest("POST", "/api/labels", {
+        name: newLabelName.trim(),
+        color: newLabelColor,
+      });
       return (await res.json()) as Label;
     },
     onSuccess: (label) => {
       setNewLabelName("");
+      setNewLabelColor(DEFAULT_LABEL_COLOR.bg);
       queryClient.invalidateQueries({ queryKey: ["/api/labels"] });
       // Creating from the chat header applies the new label immediately.
       if (selectedPhone && selectedChannelId !== null) {
@@ -2202,65 +2225,15 @@ export default function Inbox() {
     });
   };
 
-  // WhatsApp-style floating toolbar: measure the selection with a hidden mirror
-  // of the textarea, then show the toolbar just above the first selected line.
+  // Floating formatting toolbar: shown above the composer whenever there is a
+  // non-empty selection. The toolbar itself is anchored above the textarea, so
+  // the text being formatted stays fully visible.
   const updateFormatBar = () => {
     const textarea = textareaRef.current;
     if (!textarea) return;
     const start = textarea.selectionStart ?? 0;
     const end = textarea.selectionEnd ?? 0;
-    if (end <= start) {
-      setFormatBar(null);
-      return;
-    }
-    const parent = textarea.parentElement;
-    if (!parent) return;
-
-    const style = window.getComputedStyle(textarea);
-    const mirror = document.createElement("div");
-    mirror.style.position = "absolute";
-    mirror.style.top = "0";
-    mirror.style.left = "0";
-    mirror.style.width = `${textarea.clientWidth}px`;
-    mirror.style.visibility = "hidden";
-    mirror.style.pointerEvents = "none";
-    mirror.style.whiteSpace = "pre-wrap";
-    mirror.style.overflowWrap = "break-word";
-    mirror.style.fontFamily = style.fontFamily;
-    mirror.style.fontSize = style.fontSize;
-    mirror.style.fontWeight = style.fontWeight;
-    mirror.style.fontStyle = style.fontStyle;
-    mirror.style.letterSpacing = style.letterSpacing;
-    mirror.style.lineHeight = style.lineHeight;
-    mirror.style.textTransform = style.textTransform;
-    mirror.style.wordSpacing = style.wordSpacing;
-    mirror.style.paddingTop = style.paddingTop;
-    mirror.style.paddingRight = style.paddingRight;
-    mirror.style.paddingBottom = style.paddingBottom;
-    mirror.style.paddingLeft = style.paddingLeft;
-    mirror.style.borderTopWidth = style.borderTopWidth;
-    mirror.style.borderRightWidth = style.borderRightWidth;
-    mirror.style.borderBottomWidth = style.borderBottomWidth;
-    mirror.style.borderLeftWidth = style.borderLeftWidth;
-    mirror.style.boxSizing = style.boxSizing;
-
-    mirror.appendChild(document.createTextNode(textarea.value.slice(0, start)));
-    const marker = document.createElement("span");
-    marker.textContent = textarea.value.slice(start, end) || "\u200b";
-    mirror.appendChild(marker);
-    parent.appendChild(mirror);
-
-    const markerRect = marker.getBoundingClientRect();
-    const mirrorRect = mirror.getBoundingClientRect();
-    mirror.remove();
-
-    const top = textarea.offsetTop + (markerRect.top - mirrorRect.top) - textarea.scrollTop;
-    const left = textarea.offsetLeft + (markerRect.left - mirrorRect.left);
-    const maxLeft = Math.max(0, parent.clientWidth - 190);
-    setFormatBar({
-      top: Math.max(0, top - 42),
-      left: Math.max(0, Math.min(left, maxLeft)),
-    });
+    setFormatBar(end > start ? { top: 0, left: 0 } : null);
   };
 
   const sendContact = () => {
@@ -2680,14 +2653,18 @@ export default function Inbox() {
           </div>
           {conversation.labels.length > 0 && (
             <div className="mt-1 flex flex-wrap gap-1">
-              {conversation.labels.map((label) => (
-                <span
-                  key={label.id}
-                  className="inline-flex max-w-[90px] items-center truncate rounded-full border border-sky-300 bg-sky-100 px-1.5 py-0.5 text-[9px] font-medium text-sky-700"
-                >
-                  {label.name}
-                </span>
-              ))}
+              {conversation.labels.map((label) => {
+                const c = labelColorFor(label.color);
+                return (
+                  <span
+                    key={label.id}
+                    className="inline-flex max-w-[90px] items-center truncate rounded-full border px-1.5 py-0.5 text-[9px] font-medium"
+                    style={{ backgroundColor: c.bg, color: c.text, borderColor: c.border }}
+                  >
+                    {label.name}
+                  </span>
+                );
+              })}
             </div>
           )}
         </div>
@@ -3091,7 +3068,11 @@ export default function Inbox() {
                       onSelect={() => bulkActionMutation.mutate({ action: "apply_label", labelId: label.id })}
                     >
                       <span
-                        className="mr-2 inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-sky-300 bg-sky-100"
+                        className="mr-2 inline-block h-2.5 w-2.5 shrink-0 rounded-full border"
+                        style={{
+                          backgroundColor: labelColorFor(label.color).bg,
+                          borderColor: labelColorFor(label.color).border,
+                        }}
                       />
                       {label.name}
                     </DropdownMenuItem>
@@ -3220,7 +3201,12 @@ export default function Inbox() {
                         onClick={() => toggleLabel(label.id)}
                         disabled={applyLabelsMutation.isPending}
                         title={`Remove "${label.name}"`}
-                        className="group inline-flex max-w-[140px] items-center gap-1 truncate rounded-full border border-sky-300 bg-sky-100 px-2 py-0.5 text-[10px] font-medium text-sky-700 transition-opacity hover:opacity-80"
+                        className="group inline-flex max-w-[140px] items-center gap-1 truncate rounded-full border px-2 py-0.5 text-[10px] font-medium transition-opacity hover:opacity-80"
+                        style={{
+                          backgroundColor: labelColorFor(label.color).bg,
+                          color: labelColorFor(label.color).text,
+                          borderColor: labelColorFor(label.color).border,
+                        }}
                         data-testid={`chat-label-chip-${label.id}`}
                       >
                         <span className="truncate">{label.name}</span>
@@ -3288,7 +3274,13 @@ export default function Inbox() {
                               >
                                 {checked && <Check className="h-3 w-3 text-white" />}
                               </span>
-                              <span className="h-2.5 w-2.5 shrink-0 rounded-full border border-sky-300 bg-sky-100" />
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full border"
+                                style={{
+                                  backgroundColor: labelColorFor(label.color).bg,
+                                  borderColor: labelColorFor(label.color).border,
+                                }}
+                              />
                               <span className="flex-1 truncate">{label.name}</span>
                               <span className="text-[10px] text-muted-foreground">
                                 {label.chatCount}
@@ -3298,31 +3290,50 @@ export default function Inbox() {
                         })
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 border-t p-2">
-                      <Input
-                        value={newLabelName}
-                        onChange={(event) => setNewLabelName(event.target.value)}
-                        placeholder="New label"
-                        maxLength={50}
-                        className="h-8 text-xs"
-                        onKeyDown={(event) => {
-                          if (event.key === "Enter") {
-                            event.preventDefault();
-                            if (newLabelName.trim()) createLabelMutation.mutate();
-                          }
-                        }}
-                        data-testid="input-new-label"
-                      />
-                      <Button
-                        size="sm"
-                        className="h-8 px-2"
-                        onClick={() => createLabelMutation.mutate()}
-                        disabled={!newLabelName.trim() || createLabelMutation.isPending}
-                        aria-label="Create label"
-                        data-testid="button-create-label"
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                      </Button>
+                    <div className="border-t p-2">
+                      <div className="flex items-center gap-1.5">
+                        <Input
+                          value={newLabelName}
+                          onChange={(event) => setNewLabelName(event.target.value)}
+                          placeholder="New label"
+                          maxLength={50}
+                          className="h-8 text-xs"
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              if (newLabelName.trim()) createLabelMutation.mutate();
+                            }
+                          }}
+                          data-testid="input-new-label"
+                        />
+                        <Button
+                          size="sm"
+                          className="h-8 px-2"
+                          onClick={() => createLabelMutation.mutate()}
+                          disabled={!newLabelName.trim() || createLabelMutation.isPending}
+                          aria-label="Create label"
+                          data-testid="button-create-label"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </Button>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {LABEL_COLORS.map((color) => (
+                          <button
+                            key={color.bg}
+                            type="button"
+                            onClick={() => setNewLabelColor(color.bg)}
+                            aria-label={`Label color ${color.bg}`}
+                            className={cn(
+                              "h-5 w-5 rounded-full border",
+                              newLabelColor === color.bg
+                                ? "ring-2 ring-primary ring-offset-1"
+                                : "hover:scale-110"
+                            )}
+                            style={{ backgroundColor: color.bg, borderColor: color.border }}
+                          />
+                        ))}
+                      </div>
                     </div>
                   </PopoverContent>
                 </Popover>
@@ -3375,10 +3386,15 @@ export default function Inbox() {
                       >
                         <span className="min-w-0 flex-1 truncate">
                           {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
+                          {assignee.departmentName && (
+                            <span className="ml-1.5 text-[10px] text-muted-foreground">
+                              {assignee.departmentName}
+                            </span>
+                          )}
                         </span>
-                        {assignee.departmentName && (
-                          <span className="ml-2 shrink-0 text-[10px] text-muted-foreground">
-                            {assignee.departmentName}
+                        {(assignee.pendingCount ?? 0) > 0 && (
+                          <span className="ml-2 shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] font-medium text-slate-600">
+                            {assignee.pendingCount}
                           </span>
                         )}
                       </DropdownMenuItem>
@@ -3400,7 +3416,12 @@ export default function Inbox() {
                               })
                             }
                           >
-                            {department.name}
+                            <span className="min-w-0 flex-1 truncate">{department.name}</span>
+                            {(department.pendingCount ?? 0) > 0 && (
+                              <span className="ml-2 shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] font-medium text-slate-600">
+                                {department.pendingCount}
+                              </span>
+                            )}
                           </DropdownMenuItem>
                         ))}
                       </>
@@ -3838,7 +3859,10 @@ export default function Inbox() {
                             )}
                           {message.reaction && (
                             <span
-                              className="mt-1 inline-flex items-center rounded-full border bg-background px-1.5 py-0.5 text-xs shadow-sm"
+                              className={cn(
+                                "absolute -bottom-2.5 z-10 inline-flex items-center rounded-full border bg-white px-1.5 py-0.5 text-xs shadow-md",
+                                outbound ? "right-2" : "left-2"
+                              )}
                               title="Reaction"
                               data-testid={`message-reaction-${message.id}`}
                             >
@@ -4002,6 +4026,49 @@ export default function Inbox() {
                   <StickyNote className="h-3.5 w-3.5" />
                   Note
                 </button>
+                <Popover open={composerSettingsOpen} onOpenChange={setComposerSettingsOpen}>
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      className="ml-auto flex h-7 w-7 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      aria-label="Composer settings"
+                      data-testid="button-composer-settings"
+                    >
+                      <Settings className="h-3.5 w-3.5" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="end" className="w-64 p-2">
+                    <p className="px-1 pb-2 text-xs font-medium text-muted-foreground">
+                      Message composer
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => toggleEnterToSend(!enterToSend)}
+                      className="flex w-full items-center justify-between rounded px-1.5 py-2 text-sm hover:bg-accent"
+                      data-testid="toggle-enter-to-send"
+                    >
+                      <span>Enter to send</span>
+                      <span
+                        className={cn(
+                          "relative h-5 w-9 rounded-full transition-colors",
+                          enterToSend ? "bg-primary" : "bg-muted-foreground/30"
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-transform",
+                            enterToSend ? "translate-x-4" : "translate-x-0.5"
+                          )}
+                        />
+                      </span>
+                    </button>
+                    <p className="px-1 pt-2 text-[11px] text-muted-foreground">
+                      {enterToSend
+                        ? "Enter sends · Shift+Enter for a new line"
+                        : "Enter for a new line · Ctrl/Cmd+Enter to send"}
+                    </p>
+                  </PopoverContent>
+                </Popover>
               </div>
               {editingMessage && (
                 <div className="mb-2 flex items-center gap-2 rounded-md border bg-muted/60 px-2 py-1.5 text-xs">
@@ -4242,8 +4309,7 @@ export default function Inbox() {
                 <div className="relative min-w-0 flex-1">
                   {formatBar && (
                     <div
-                      className="absolute z-50 flex items-center gap-0.5 rounded-lg bg-zinc-900 p-1 text-white shadow-lg"
-                      style={{ top: formatBar.top, left: formatBar.left }}
+                      className="absolute bottom-[calc(100%+8px)] left-0 z-50 flex items-center gap-0.5 rounded-lg bg-zinc-900 p-1 text-white shadow-lg"
                       onMouseDown={(event) => event.preventDefault()}
                       data-testid="toolbar-format-selection"
                     >
@@ -4372,9 +4438,18 @@ export default function Inbox() {
                           return;
                         }
                       }
-                      if (event.key === "Enter" && !event.shiftKey) {
-                        event.preventDefault();
-                        handleSend();
+                      if (event.key === "Enter") {
+                        if (enterToSend) {
+                          // Enter sends, Shift+Enter is a newline (default).
+                          if (!event.shiftKey) {
+                            event.preventDefault();
+                            handleSend();
+                          }
+                        } else if (event.ctrlKey || event.metaKey) {
+                          // Enter is a newline; Ctrl/Cmd+Enter sends.
+                          event.preventDefault();
+                          handleSend();
+                        }
                       }
                     }}
                     placeholder={
