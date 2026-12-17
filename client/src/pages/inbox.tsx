@@ -2683,8 +2683,7 @@ export default function Inbox() {
               {conversation.labels.map((label) => (
                 <span
                   key={label.id}
-                  className="inline-flex max-w-[90px] items-center truncate rounded-full px-1.5 py-0.5 text-[9px] font-medium text-white"
-                  style={{ backgroundColor: label.color }}
+                  className="inline-flex max-w-[90px] items-center truncate rounded-full border border-sky-300 bg-sky-100 px-1.5 py-0.5 text-[9px] font-medium text-sky-700"
                 >
                   {label.name}
                 </span>
@@ -3092,8 +3091,7 @@ export default function Inbox() {
                       onSelect={() => bulkActionMutation.mutate({ action: "apply_label", labelId: label.id })}
                     >
                       <span
-                        className="mr-2 inline-block h-2.5 w-2.5 shrink-0 rounded-full"
-                        style={{ backgroundColor: label.color }}
+                        className="mr-2 inline-block h-2.5 w-2.5 shrink-0 rounded-full border border-sky-300 bg-sky-100"
                       />
                       {label.name}
                     </DropdownMenuItem>
@@ -3222,8 +3220,7 @@ export default function Inbox() {
                         onClick={() => toggleLabel(label.id)}
                         disabled={applyLabelsMutation.isPending}
                         title={`Remove "${label.name}"`}
-                        className="group inline-flex max-w-[140px] items-center gap-1 truncate rounded-full px-2 py-0.5 text-[10px] font-medium text-white transition-opacity hover:opacity-80"
-                        style={{ backgroundColor: label.color }}
+                        className="group inline-flex max-w-[140px] items-center gap-1 truncate rounded-full border border-sky-300 bg-sky-100 px-2 py-0.5 text-[10px] font-medium text-sky-700 transition-opacity hover:opacity-80"
                         data-testid={`chat-label-chip-${label.id}`}
                       >
                         <span className="truncate">{label.name}</span>
@@ -3285,16 +3282,13 @@ export default function Inbox() {
                                 className="flex h-4 w-4 shrink-0 items-center justify-center rounded border"
                                 style={
                                   checked
-                                    ? { backgroundColor: label.color, borderColor: label.color }
+                                    ? { backgroundColor: "#0369A1", borderColor: "#0369A1" }
                                     : undefined
                                 }
                               >
                                 {checked && <Check className="h-3 w-3 text-white" />}
                               </span>
-                              <span
-                                className="h-2.5 w-2.5 shrink-0 rounded-full"
-                                style={{ backgroundColor: label.color }}
-                              />
+                              <span className="h-2.5 w-2.5 shrink-0 rounded-full border border-sky-300 bg-sky-100" />
                               <span className="flex-1 truncate">{label.name}</span>
                               <span className="text-[10px] text-muted-foreground">
                                 {label.chatCount}
@@ -3584,7 +3578,7 @@ export default function Inbox() {
                           data-testid={`chat-message-${message.id}`}
                         >
                           <div
-                            className="inline-flex max-w-[90%] items-center gap-2 rounded-full border bg-muted/60 px-3 py-1 text-xs text-muted-foreground"
+                            className="inline-flex max-w-[90%] items-center gap-2 rounded-full px-3 py-1 text-xs text-slate-500"
                             data-testid="system-message-row"
                           >
                             <span className="break-words text-center font-medium">
@@ -3623,12 +3617,12 @@ export default function Inbox() {
                             "relative max-w-[65%] rounded-2xl text-sm transition-shadow",
                             isSticker ? "p-0 shadow-none" : "px-4 py-3 shadow-sm",
                             isPrivate
-                              ? "rounded-bl-md border border-amber-300 bg-amber-100 text-amber-950 shadow-none dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-100"
+                              ? "rounded-bl-md border border-amber-200 bg-amber-100 text-amber-900 shadow-none dark:border-amber-700 dark:bg-amber-900/30 dark:text-amber-100"
                               : isSticker
                                 ? ""
                                 : outbound
-                                  ? "rounded-br-md bg-primary text-primary-foreground shadow-md"
-                                  : "rounded-bl-md border bg-background shadow-sm",
+                                  ? "rounded-br-md bg-sky-100 text-sky-900 shadow-sm"
+                                  : "rounded-bl-md border bg-slate-100 text-slate-800 shadow-sm",
                             highlightMessageId === message.id &&
                               "ring-2 ring-amber-400 ring-offset-2 ring-offset-background"
                           )}
@@ -3656,7 +3650,7 @@ export default function Inbox() {
                           )}
                           {outbound && !isPrivate && message.sender !== "bot" && message.senderName && (
                             <p
-                              className="mb-0.5 flex items-center justify-end gap-1 text-[10px] font-medium text-primary-foreground/70"
+                              className="mb-0.5 flex items-center justify-end gap-1 text-[10px] font-medium text-sky-900/70"
                               data-testid={`message-sender-name-${message.id}`}
                             >
                               <UserRound className="h-3 w-3 shrink-0 opacity-70" />
@@ -3675,7 +3669,7 @@ export default function Inbox() {
                                       isPrivate
                                         ? "text-amber-700 hover:bg-amber-900/10 dark:text-amber-300"
                                         : outbound
-                                          ? "text-primary-foreground hover:bg-primary-foreground/20"
+                                          ? "text-sky-900 hover:bg-sky-900/10"
                                           : "text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
                                     )}
                                     title="Message actions"
@@ -3807,7 +3801,7 @@ export default function Inbox() {
                               className={cn(
                                 "mb-1 border-l-2 pl-2 text-xs",
                                 outbound
-                                  ? "border-primary-foreground/50 text-primary-foreground/80"
+                                  ? "border-sky-900/40 text-sky-900/80"
                                   : "border-muted-foreground/40 text-muted-foreground"
                               )}
                             >
@@ -3820,7 +3814,7 @@ export default function Inbox() {
                             <p
                               className={cn(
                                 "mb-0.5 font-semibold",
-                                outbound ? "text-primary-foreground" : "text-foreground"
+                                outbound ? "text-sky-900" : "text-foreground"
                               )}
                             >
                               {message.payload.header}
@@ -3859,7 +3853,7 @@ export default function Inbox() {
                                   className={cn(
                                     "rounded-md border px-2.5 py-1 text-xs",
                                     outbound
-                                      ? "border-primary-foreground/40 text-primary-foreground"
+                                      ? "border-sky-900/40 text-sky-900"
                                       : "border-border bg-muted/40"
                                   )}
                                 >
@@ -3876,7 +3870,7 @@ export default function Inbox() {
                                     <p
                                       className={cn(
                                         "text-xs font-medium",
-                                        outbound ? "text-primary-foreground/90" : "text-muted-foreground"
+                                        outbound ? "text-sky-900/90" : "text-muted-foreground"
                                       )}
                                     >
                                       {section.title}
@@ -3888,7 +3882,7 @@ export default function Inbox() {
                                         key={rowIndex}
                                         className={cn(
                                           "flex items-center justify-between gap-2 rounded-md border px-2 py-1",
-                                          outbound ? "border-primary-foreground/30" : "border-border"
+                                          outbound ? "border-sky-900/30" : "border-border"
                                         )}
                                       >
                                         <span className="text-xs font-medium">{row.title}</span>
@@ -3896,7 +3890,7 @@ export default function Inbox() {
                                           <span
                                             className={cn(
                                               "text-[10px]",
-                                              outbound ? "text-primary-foreground/70" : "text-muted-foreground"
+                                              outbound ? "text-sky-900/70" : "text-muted-foreground"
                                             )}
                                           >
                                             {row.description}
@@ -3913,7 +3907,7 @@ export default function Inbox() {
                             <p
                               className={cn(
                                 "mt-1.5 text-[10px]",
-                                outbound ? "text-primary-foreground/60" : "text-muted-foreground"
+                                outbound ? "text-sky-900/60" : "text-muted-foreground"
                               )}
                             >
                               {message.payload.footer}
@@ -3925,7 +3919,7 @@ export default function Inbox() {
                               isSticker
                                 ? "text-muted-foreground"
                                 : outbound
-                                  ? "text-primary-foreground/70"
+                                  ? "text-sky-900/70"
                                   : "text-muted-foreground"
                             )}
                           >

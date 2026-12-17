@@ -221,8 +221,7 @@ export default function Contacts() {
                             {contact.labels.map((label) => (
                               <span
                                 key={label.id}
-                                className="inline-flex max-w-[90px] items-center truncate rounded-full px-1.5 py-0.5 text-[10px] font-medium text-white"
-                                style={{ backgroundColor: label.color }}
+                                className="inline-flex max-w-[90px] items-center truncate rounded-full border border-sky-300 bg-sky-100 px-1.5 py-0.5 text-[10px] font-medium text-sky-700"
                               >
                                 {label.name}
                               </span>

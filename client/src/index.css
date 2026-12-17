@@ -14,72 +14,72 @@
   --elevate-1: rgba(0,0,0, .03);
   --elevate-2: rgba(0,0,0, .08);
 
-  --background: 0 0% 100%;
+  --background: 210 40% 98%;   /* #F8FAFC */
 
-  --foreground: 222 90% 10%;
+  --foreground: 217 33% 17%;   /* #1E293B */
 
-  --border: 222 10% 90%;
+  --border: 214 32% 91%;       /* #E2E8F0 */
 
-  --card: 222 10% 98%;
+  --card: 0 0% 100%;           /* #FFFFFF */
 
-  --card-foreground: 222 90% 10%;
+  --card-foreground: 217 33% 17%;
 
-  --card-border: 222 10% 94%;
+  --card-border: 214 32% 91%;
 
-  --sidebar: 222 10% 96%;
+  --sidebar: 0 0% 100%;        /* #FFFFFF */
 
-  --sidebar-foreground: 222 90% 10%;
+  --sidebar-foreground: 217 33% 17%;
 
-  --sidebar-border: 222 10% 92%;
+  --sidebar-border: 214 32% 91%;
 
-  --sidebar-primary: 195 100% 45%;
+  --sidebar-primary: 195 100% 40%;   /* #009ACE */
 
   --sidebar-primary-foreground: 0 0% 100%;
 
-  --sidebar-accent: 222 8% 92%;
+  --sidebar-accent: 204 94% 94%;      /* #E0F2FE */
 
-  --sidebar-accent-foreground: 222 90% 10%;
+  --sidebar-accent-foreground: 195 100% 35%;
 
-  --sidebar-ring: 195 100% 45%;
+  --sidebar-ring: 195 100% 40%;
 
-  --popover: 222 10% 94%;
+  --popover: 0 0% 100%;
 
-  --popover-foreground: 222 90% 10%;
+  --popover-foreground: 217 33% 17%;
 
-  --popover-border: 222 10% 90%;
+  --popover-border: 214 32% 91%;
 
-  --primary: 195 100% 45%;
+  --primary: 195 100% 40%;     /* #009ACE */
 
   --primary-foreground: 0 0% 100%;
 
-  --secondary: 222 8% 90%;
+  --secondary: 210 40% 96%;    /* #F1F5F9 */
 
-  --secondary-foreground: 222 90% 10%;
+  --secondary-foreground: 217 33% 17%;
 
-  --muted: 222 8% 93%;
+  --muted: 210 40% 96%;        /* #F1F5F9 */
 
-  --muted-foreground: 222 20% 45%;
+  --muted-foreground: 215 16% 47%;   /* #64748B */
 
-  --accent: 222 10% 88%;
+  --accent: 210 40% 96%;
 
-  --accent-foreground: 222 90% 10%;
+  --accent-foreground: 217 33% 17%;
 
-  --destructive: 0 85% 60%;
+  --destructive: 0 84% 60%;    /* #EF4444 */
 
-  --destructive-foreground: 0 10% 98%;
+  --destructive-foreground: 0 0% 100%;
 
-  --input: 222 15% 75%;
-  --ring: 195 100% 45%;
-  --chart-1: 195 100% 45%;
-  --chart-2: 142 70% 45%;
-  --chart-3: 38 90% 50%;
+  --input: 214 32% 85%;
+  --ring: 195 100% 40%;
+  --chart-1: 195 100% 40%;
+  --chart-2: 160 84% 39%;
+  --chart-3: 38 92% 50%;
   --chart-4: 200 90% 50%;
   --chart-5: 280 85% 55%;
 
-  --success: 142 70% 45%;
-  --warning: 38 90% 50%;
-  --error: 0 85% 60%;
-  --info: 200 90% 50%;
+  --success: 160 84% 39%;      /* #10B981 */
+  --warning: 38 92% 50%;       /* #F59E0B */
+  --error: 0 84% 60%;          /* #EF4444 */
+  --info: 195 100% 40%;        /* #009ACE */
 
   --font-sans: Inter, system-ui, sans-serif;
   --font-serif: Georgia, serif;
@@ -249,6 +249,22 @@
 
   body {
     @apply font-sans antialiased bg-background text-foreground;
+    font-size: 0.875rem; /* 14px body, per the helpdesk theme */
+    line-height: 1.5;
+  }
+
+  /* Sidebar: active nav item gets a brand left border + soft fill. */
+  [data-slot="sidebar-menu-button"][data-active="true"] {
+    border-left: 2px solid hsl(var(--primary));
+    padding-left: calc(0.5rem - 1px);
+  }
+
+  /* Sidebar icons: muted when idle, brand when active. */
+  [data-slot="sidebar-menu-button"] > svg:first-child {
+    color: hsl(var(--muted-foreground));
+  }
+  [data-slot="sidebar-menu-button"][data-active="true"] > svg:first-child {
+    color: hsl(var(--primary));
   }
 }
 

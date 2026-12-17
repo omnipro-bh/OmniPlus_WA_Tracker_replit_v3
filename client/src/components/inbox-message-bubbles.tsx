@@ -188,8 +188,8 @@ function formatMoney(amount: number | null, currency: string | null): string | n
 function cardTone(outbound: boolean, muted = false): string {
   if (outbound) {
     return muted
-      ? "border-primary-foreground/30 text-primary-foreground/80"
-      : "border-primary-foreground/40 text-primary-foreground";
+      ? "border-sky-900/30 text-sky-900/80"
+      : "border-sky-900/40 text-sky-900";
   }
   return muted ? "border-border text-muted-foreground" : "border-border bg-muted/40";
 }
@@ -384,7 +384,7 @@ export function VoiceNoteBubble({
         aria-label={playing ? "Pause voice message" : "Play voice message"}
         className={cn(
           "flex h-8 w-8 shrink-0 items-center justify-center rounded-full",
-          outbound ? "bg-primary-foreground/20" : "bg-primary/10"
+          outbound ? "bg-sky-900/20" : "bg-primary/10"
         )}
       >
         {playing ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4" />}
@@ -394,14 +394,14 @@ export function VoiceNoteBubble({
           onClick={seek}
           className={cn(
             "h-1 w-full cursor-pointer rounded-full",
-            outbound ? "bg-primary-foreground/30" : "bg-muted-foreground/25"
+            outbound ? "bg-sky-900/30" : "bg-muted-foreground/25"
           )}
           title="Seek"
         >
           <div
             className={cn(
               "h-full rounded-full",
-              outbound ? "bg-primary-foreground" : "bg-primary"
+              outbound ? "bg-sky-900" : "bg-primary"
             )}
             style={{ width: `${percent}%` }}
           />
@@ -514,7 +514,7 @@ export function PollCard({ poll, outbound }: { poll: PollPayload; outbound: bool
               {showResults && (
                 <div className="mt-0.5 h-1 w-full overflow-hidden rounded-full bg-current/20">
                   <div
-                    className={outbound ? "h-full bg-primary-foreground/80" : "h-full bg-primary/70"}
+                    className={outbound ? "h-full bg-sky-900/80" : "h-full bg-primary/70"}
                     style={{ width: `${percent}%` }}
                   />
                 </div>
@@ -564,7 +564,7 @@ export function ContactCards({
           <span
             className={cn(
               "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold",
-              outbound ? "bg-primary-foreground/20" : "bg-primary/10"
+              outbound ? "bg-sky-900/20" : "bg-primary/10"
             )}
           >
             {initials(contact.name || contact.phone)}
@@ -780,7 +780,7 @@ export function ProductCard({
         <span
           className={cn(
             "flex h-12 w-12 shrink-0 items-center justify-center rounded",
-            outbound ? "bg-primary-foreground/20" : "bg-muted"
+            outbound ? "bg-sky-900/20" : "bg-muted"
           )}
         >
           <Package className="h-5 w-5 opacity-70" />

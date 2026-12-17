@@ -31,106 +31,27 @@ const statusStyles: Record<
   Status,
   { bg: string; text: string; border: string }
 > = {
-  ACTIVE: {
-    bg: "bg-success/10",
-    text: "text-success",
-    border: "border-success/20",
-  },
-  DELIVERED: {
-    bg: "bg-info/10",
-    text: "text-info",
-    border: "border-info/20",
-  },
-  READ: {
-    bg: "bg-info/10",
-    text: "text-info",
-    border: "border-info/20",
-  },
-  SENT: {
-    bg: "bg-info/10",
-    text: "text-info",
-    border: "border-info/20",
-  },
-  APPROVED: {
-    bg: "bg-success/10",
-    text: "text-success",
-    border: "border-success/20",
-  },
-  PENDING: {
-    bg: "bg-warning/10",
-    text: "text-warning",
-    border: "border-warning/20",
-  },
-  PENDING_AUTH: {
-    bg: "bg-warning/10",
-    text: "text-warning",
-    border: "border-warning/20",
-  },
-  QUEUED: {
-    bg: "bg-warning/10",
-    text: "text-warning",
-    border: "border-warning/20",
-  },
-  PROCESSING: {
-    bg: "bg-info/10",
-    text: "text-info",
-    border: "border-info/20",
-  },
-  COMPLETED: {
-    bg: "bg-success/10",
-    text: "text-success",
-    border: "border-success/20",
-  },
-  PAUSED: {
-    bg: "bg-slate-500/10",
-    text: "text-slate-400",
-    border: "border-slate-500/20",
-  },
-  CANCELLED: {
-    bg: "bg-slate-500/10",
-    text: "text-slate-400",
-    border: "border-slate-500/20",
-  },
-  EXPIRED: {
-    bg: "bg-error/10",
-    text: "text-error",
-    border: "border-error/20",
-  },
-  FAILED: {
-    bg: "bg-error/10",
-    text: "text-error",
-    border: "border-error/20",
-  },
-  REJECTED: {
-    bg: "bg-error/10",
-    text: "text-error",
-    border: "border-error/20",
-  },
-  PARTIAL: {
-    bg: "bg-warning/10",
-    text: "text-warning",
-    border: "border-warning/20",
-  },
-  REPLIED: {
-    bg: "bg-success/10",
-    text: "text-success",
-    border: "border-success/20",
-  },
-  DISABLED: {
-    bg: "bg-slate-500/10",
-    text: "text-slate-400",
-    border: "border-slate-500/20",
-  },
-  SUSPENDED: {
-    bg: "bg-error/10",
-    text: "text-error",
-    border: "border-error/20",
-  },
-  BANNED: {
-    bg: "bg-error/10",
-    text: "text-error",
-    border: "border-error/20",
-  },
+  // Soft badges: pale background + dark text (helpdesk style).
+  ACTIVE: { bg: "bg-green-100", text: "text-green-800", border: "border-green-200" },
+  DELIVERED: { bg: "bg-sky-100", text: "text-sky-800", border: "border-sky-200" },
+  READ: { bg: "bg-sky-100", text: "text-sky-800", border: "border-sky-200" },
+  SENT: { bg: "bg-sky-100", text: "text-sky-800", border: "border-sky-200" },
+  APPROVED: { bg: "bg-green-100", text: "text-green-800", border: "border-green-200" },
+  PENDING: { bg: "bg-amber-100", text: "text-amber-800", border: "border-amber-200" },
+  PENDING_AUTH: { bg: "bg-amber-100", text: "text-amber-800", border: "border-amber-200" },
+  QUEUED: { bg: "bg-amber-100", text: "text-amber-800", border: "border-amber-200" },
+  PROCESSING: { bg: "bg-sky-100", text: "text-sky-800", border: "border-sky-200" },
+  COMPLETED: { bg: "bg-green-100", text: "text-green-800", border: "border-green-200" },
+  PAUSED: { bg: "bg-slate-100", text: "text-slate-600", border: "border-slate-200" },
+  CANCELLED: { bg: "bg-slate-100", text: "text-slate-600", border: "border-slate-200" },
+  EXPIRED: { bg: "bg-red-100", text: "text-red-800", border: "border-red-200" },
+  FAILED: { bg: "bg-red-100", text: "text-red-800", border: "border-red-200" },
+  REJECTED: { bg: "bg-red-100", text: "text-red-800", border: "border-red-200" },
+  PARTIAL: { bg: "bg-amber-100", text: "text-amber-800", border: "border-amber-200" },
+  REPLIED: { bg: "bg-green-100", text: "text-green-800", border: "border-green-200" },
+  DISABLED: { bg: "bg-slate-100", text: "text-slate-600", border: "border-slate-200" },
+  SUSPENDED: { bg: "bg-red-100", text: "text-red-800", border: "border-red-200" },
+  BANNED: { bg: "bg-red-100", text: "text-red-800", border: "border-red-200" },
 };
 
 export function StatusBadge({ status, className }: StatusBadgeProps) {
