@@ -51,7 +51,8 @@ function ColorSwatches({
 export default function LabelsManager() {
   const { toast } = useToast();
   const { user } = useEffectiveUser();
-  const isAdmin = user?.isAdmin === true;
+  // Owners and the platform admin can delete labels; agents cannot.
+  const canDeleteLabels = user?.isAdmin === true || !user?.isAgent;
   const [newName, setNewName] = useState("");
   const [newColor, setNewColor] = useState(DEFAULT_LABEL_COLOR.bg);
   const [editing, setEditing] = useState<Label | null>(null);
@@ -225,7 +226,7 @@ export default function LabelsManager() {
                         >
                           <Pencil className="h-4 w-4" />
                         </Button>
-                        {isAdmin && (
+                        {canDeleteLabels && (
                           <Button
                             size="icon"
                             variant="ghost"

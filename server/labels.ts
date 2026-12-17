@@ -2,7 +2,7 @@ import type { Express, Response } from "express";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { db } from "./db";
 import { chatContacts, chatLabels, labels } from "@shared/schema";
-import { effectiveUserId, requireAuth, requireAdmin, type AuthRequest } from "./auth";
+import { effectiveUserId, requireAuth, requireOwner, type AuthRequest } from "./auth";
 import { storage } from "./storage";
 import { normalizeInboxPhone } from "./inbox-helpers";
 
@@ -170,16 +170,19 @@ export function registerLabelRoutes(app: Express) {
     }
   });
 
-  // Deleting a label is platform-admin only (owners may create/rename/recolor).
-  // The admin acts across every tenant, so no owner scoping here.
-  app.delete("/api/labels/:id", requireAuth, requireAdmin, async (req: AuthRequest, res: Response) => {
+  // Deleting a label is allowed for the platform admin (any tenant) and the
+  // owner (their own tenant only). Agents cannot delete labels.
+  app.delete("/api/labels/:id", requireAuth, requireOwner, async (req: AuthRequest, res: Response) => {
     try {
       const id = parseId(req.params.id);
       if (!id) return res.status(400).json({ error: "Invalid label id" });
 
+      const isAdmin = req.user?.role === "admin";
+      const ownerId = effectiveUserId(req);
+
       const [deleted] = await db
         .delete(labels)
-        .where(eq(labels.id, id))
+        .where(isAdmin ? eq(labels.id, id) : and(eq(labels.id, id), eq(labels.userId, ownerId)))
         .returning({ id: labels.id });
 
       if (!deleted) return res.status(404).json({ error: "Label not found" });

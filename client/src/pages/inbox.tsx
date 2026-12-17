@@ -612,7 +612,8 @@ export default function Inbox() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
   const { user } = useEffectiveUser();
-  const isAdmin = user?.isAdmin === true;
+  // Owners and the platform admin can delete labels; agents cannot.
+  const canDeleteLabels = user?.isAdmin === true || !user?.isAgent;
   const { setActiveChat } = useInboxPresence();
   const isBelowLg = useIsBelowLg();
   const [selectedChannelId, setSelectedChannelId] = useState<number | null>(null);
@@ -2660,26 +2661,28 @@ export default function Inbox() {
                     aria-label="Muted chat"
                   />
                 )}
-              <span className="text-[10px] text-muted-foreground">
-                {conversationTime(conversation.lastMessageAt)}
-              </span>
             </span>
           </div>
           <div className="mt-0.5 flex items-center justify-between gap-2">
             <span
               className={cn(
-                "min-w-0 flex-1 truncate text-xs",
+                "flex min-w-0 flex-1 items-center gap-1.5 text-xs",
                 conversation.unreadCount > 0
                   ? "font-semibold text-foreground"
                   : "text-muted-foreground"
               )}
             >
-              {conversation.lastIsPrivate
-                ? "Note: "
-                : conversation.lastDirection === "out"
-                  ? "You: "
-                  : ""}
-              {conversation.lastMessage || "No messages yet"}
+              <span className="min-w-0 truncate">
+                {conversation.lastIsPrivate
+                  ? "Note: "
+                  : conversation.lastDirection === "out"
+                    ? "You: "
+                    : ""}
+                {conversation.lastMessage || "No messages yet"}
+              </span>
+              <span className="shrink-0 text-[10px] text-muted-foreground">
+                {conversationTime(conversation.lastMessageAt)}
+              </span>
             </span>
             <span className="flex shrink-0 items-center gap-1 pl-1">
               {conversation.status === "resolved" && (
@@ -3340,7 +3343,7 @@ export default function Inbox() {
                                   {label.chatCount}
                                 </span>
                               </button>
-                              {isAdmin && (
+                              {canDeleteLabels && (
                                 <button
                                   type="button"
                                   className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-destructive"
