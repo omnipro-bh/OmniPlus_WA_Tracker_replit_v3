@@ -172,13 +172,31 @@ export function parseDayOfWeek(value: unknown): number | null {
     .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0));
   const key = normalizeImportMatchKey(asciiDigits)
     .replace(/^يوم\s*/, "")
-    .replace(/^day\s+/, "");
+    .replace(/^day\s+/, "")
+    // Tolerate trailing punctuation/brackets such as "السبت." or "(Sunday)".
+    .replace(/^[(\[]+/, "")
+    .replace(/[)\]]+$/, "")
+    .replace(/[.!?،,;:]+$/g, "")
+    .trim();
   if (!key) return null;
   if (/^\d+$/.test(key)) {
     const numeric = Number(key);
     return numeric >= 0 && numeric <= 6 ? numeric : null;
   }
   return DAY_NAME_TO_NUMBER[key] ?? null;
+}
+
+/**
+ * Resolve the weekday for a `timeSlotLabel` row. Falls back to parsing the
+ * label name itself when the row's `day` is missing/unrecognized, so a labels
+ * list such as `[{ name: "السبت" }, { name: "الأحد" }, ...]` still maps each
+ * Arabic weekday label to its day.
+ */
+export function resolveTimeSlotLabelDay(row: {
+  name?: unknown;
+  day?: unknown;
+}): number | null {
+  return parseDayOfWeek(row.day) ?? parseDayOfWeek(row.name);
 }
 
 /** Canonical English weekday names, indexed 0=Sunday..6=Saturday. */
@@ -199,7 +217,7 @@ export function buildTimeSlotLabelDayMap(
   const map = new Map<string, number>();
   for (const label of labels) {
     const name = typeof label.name === "string" ? label.name.trim() : "";
-    const day = parseDayOfWeek(label.day);
+    const day = resolveTimeSlotLabelDay(label);
     if (!name || day === null) continue;
     const key = normalizeImportMatchKey(name);
     if (!key) continue;

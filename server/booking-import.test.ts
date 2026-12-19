@@ -12,6 +12,7 @@ import {
   parseGroupedImportFile,
   parseGroupedImportJson,
   resolveTimeSlotDay,
+  resolveTimeSlotLabelDay,
   resolveTimeSlotLabelGroupTarget,
 } from '../shared/booking-import';
 
@@ -539,4 +540,58 @@ test('label group resolution rejects ambiguous imports with guidance', () => {
   });
   assert.equal(noGroup.kind, 'error');
   assert.match((noGroup as { message: string }).message, /Service group is required/);
+});
+
+test('timeSlotLabel day falls back to the label name when day is missing', () => {
+  assert.equal(resolveTimeSlotLabelDay({ name: 'السبت' }), 6);
+  assert.equal(resolveTimeSlotLabelDay({ name: 'الأحد' }), 0);
+  assert.equal(resolveTimeSlotLabelDay({ name: 'الاربعاء' }), 3);
+  assert.equal(resolveTimeSlotLabelDay({ name: 'السبت', day: '' }), 6);
+  assert.equal(resolveTimeSlotLabelDay({ name: 'السبت', day: 'Monday' }), 1);
+  assert.equal(resolveTimeSlotLabelDay({ name: 'بدون يوم' }), null);
+  assert.equal(resolveTimeSlotLabelDay({ name: 'السبت', day: 'not-a-day' }), 6);
+});
+
+test('day parsing tolerates surrounding punctuation and brackets', () => {
+  assert.equal(parseDayOfWeek('(Sunday)'), 0);
+  assert.equal(parseDayOfWeek('[Saturday]'), 6);
+  assert.equal(parseDayOfWeek('السبت.'), 6);
+  assert.equal(parseDayOfWeek(' الاثنين، '), 1);
+  assert.equal(parseDayOfWeek('Sunday!'), 0);
+});
+
+test('label rows without a day parse and resolve time-slot days by Arabic name', () => {
+  const data = normalizeGroupedImport({
+    serviceGroups: [{ name: 'QA Arabic Group' }],
+    timeSlotLabels: [{ name: 'السبت' }, { name: 'الأحد' }],
+    timeSlots: [
+      { day: 'السبت', startTime: '08:00', endTime: '12:00', provider: 'QA Provider' },
+      { day: 'الأحد', startTime: '08:00', endTime: '12:00', provider: 'QA Provider' },
+    ],
+  });
+  assert.equal(data.timeSlotLabels.length, 2);
+  assert.equal(data.timeSlotLabels[0].day, '');
+  assert.equal(data.timeSlotLabels[0].name, 'السبت');
+  assert.equal(data.timeSlots[0].dayOfWeek, 6);
+  assert.equal(data.timeSlots[1].dayOfWeek, 0);
+});
+
+test('section-block CSV timeSlotLabels without a day column parses with Arabic names', () => {
+  const csv = [
+    '[serviceGroups]',
+    'name',
+    'QA Arabic Group',
+    '',
+    '[timeSlotLabels]',
+    'name',
+    'السبت',
+    'الأحد',
+  ].join('\n');
+  const data = parseGroupedImportFile(csv, 'labels-only.csv');
+  assert.equal(data.serviceGroups.length, 1);
+  assert.equal(data.timeSlotLabels.length, 2);
+  assert.equal(data.timeSlotLabels[0].name, 'السبت');
+  assert.equal(data.timeSlotLabels[0].day, '');
+  assert.equal(resolveTimeSlotLabelDay(data.timeSlotLabels[0]), 6);
+  assert.equal(resolveTimeSlotLabelDay(data.timeSlotLabels[1]), 0);
 });

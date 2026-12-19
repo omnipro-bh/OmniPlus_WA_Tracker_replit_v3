@@ -25,7 +25,7 @@ import { computePageAccess, sanitizePageAccessOverrides, allPagesAllowed } from 
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
-import { DEFAULT_DAY_NAMES, findTimeSlotLabelDay, normalizeGroupedImport, normalizeImportMatchKey, parseDayOfWeek, resolveTimeSlotLabelGroupTarget } from "@shared/booking-import";
+import { DEFAULT_DAY_NAMES, findTimeSlotLabelDay, normalizeGroupedImport, normalizeImportMatchKey, parseDayOfWeek, resolveTimeSlotLabelDay, resolveTimeSlotLabelGroupTarget } from "@shared/booking-import";
 import { z } from "zod";
 import type { InsertUser, InsertChannel, InsertTemplate, InsertJob, InsertMessage, InsertWorkflow, InsertOfflinePayment, InsertPlan } from "@shared/schema";
 import { 
@@ -6544,9 +6544,11 @@ export function registerRoutes(app: Express) {
           errors.push(`Time slot label ${i + 1}: Label is required`);
           continue;
         }
-        const dayOfWeek = parseDayOfWeek(row.day);
+        const dayOfWeek = resolveTimeSlotLabelDay(row);
         if (dayOfWeek === null) {
-          errors.push(`Time slot label ${i + 1}: Invalid day of week`);
+          errors.push(
+            `Time slot label ${i + 1}: Invalid day of week (put the weekday in day or name, e.g. "Saturday" or "السبت")`,
+          );
           continue;
         }
 
@@ -6735,6 +6737,13 @@ export function registerRoutes(app: Express) {
           errors.push(`Time slot ${i + 1}: Failed to create time slot`);
         }
       }
+
+      console.log(
+        `[ImportAll] user=${effectiveUserId}` +
+          ` rows=${groupRows.length}/${serviceRows.length}/${providerRows.length}/${slotRows.length}/${labelRows.length}` +
+          ` created=${createdGroups.length}/${createdServices.length}/${createdProviders.length}/${createdSlots.length}` +
+          ` labelsApplied=${appliedTimeSlotLabels} errors=${errors.length}`,
+      );
 
       res.json({
         imported: {
