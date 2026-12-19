@@ -25,6 +25,7 @@ import { computePageAccess, sanitizePageAccessOverrides, allPagesAllowed } from 
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
+import { normalizeGroupedImport, parseDayOfWeek } from "@shared/booking-import";
 import { z } from "zod";
 import type { InsertUser, InsertChannel, InsertTemplate, InsertJob, InsertMessage, InsertWorkflow, InsertOfflinePayment, InsertPlan } from "@shared/schema";
 import { 
@@ -6359,6 +6360,203 @@ export function registerRoutes(app: Express) {
     } catch (error: any) {
       console.error("Import slots error:", error);
       res.status(500).json({ error: "Failed to import slots" });
+    }
+  });
+
+  // --- Grouped CSV/JSON Import (Services + Providers + Time Slots in one file) ---
+  app.post("/api/booking/import/all", requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const effectiveUserId = getEffectiveUserId(req);
+      let data;
+      try {
+        data = normalizeGroupedImport(req.body);
+      } catch (err: any) {
+        return res.status(400).json({ error: err?.message || "Invalid import data" });
+      }
+
+      const { services: serviceRows, providers: providerRows, timeSlots: slotRows } = data;
+      if (serviceRows.length + providerRows.length + slotRows.length === 0) {
+        return res.status(400).json({ error: "No data to import" });
+      }
+
+      const errors: string[] = [];
+
+      // Optional grouping: each service can name an existing service group
+      // (booking_services); otherwise it inherits the request's selected group.
+      const existingGroups = await storage.getBookingServicesForUser(effectiveUserId);
+      const groupByName = new Map(existingGroups.map((group) => [group.name.trim().toLowerCase(), group.id]));
+      let defaultGroupId: number | null = null;
+      const requestedGroupId = Number((req.body as any)?.serviceId);
+      if (Number.isInteger(requestedGroupId)) {
+        const match = existingGroups.find((group) => group.id === requestedGroupId);
+        if (match) defaultGroupId = match.id;
+      }
+
+      const createdServices: schema.BookingDepartment[] = [];
+      const createdProviders: schema.BookingStaff[] = [];
+      const createdSlots: schema.BookingStaffSlot[] = [];
+      const serviceByIndex = new Map<number, schema.BookingDepartment>();
+      const serviceByName = new Map<string, schema.BookingDepartment>();
+      const providerByIndex = new Map<number, schema.BookingStaff>();
+      const providerByName = new Map<string, schema.BookingStaff>();
+
+      // 1. Services (booking departments)
+      for (let i = 0; i < serviceRows.length; i++) {
+        const row = serviceRows[i];
+        const name = (row.name || "").toString().trim();
+        if (!name) {
+          errors.push(`Service ${i + 1}: Service name is required`);
+          continue;
+        }
+        const groupKey = row.serviceGroup?.trim().toLowerCase();
+        const groupId = groupKey ? (groupByName.get(groupKey) ?? defaultGroupId) : defaultGroupId;
+        try {
+          const dept = await storage.createBookingDepartment({
+            userId: effectiveUserId,
+            name,
+            description: row.description,
+            serviceId: groupId ?? undefined,
+          });
+          createdServices.push(dept);
+          serviceByIndex.set(i, dept);
+          const key = name.toLowerCase();
+          if (!serviceByName.has(key)) serviceByName.set(key, dept);
+        } catch {
+          errors.push(`Service ${i + 1}: Failed to create service "${name}"`);
+        }
+      }
+
+      // Existing services can be referenced by name when a file adds providers
+      // to already-configured services.
+      let existingServices: schema.BookingDepartment[] | null = null;
+      const findExistingService = async (name: string) => {
+        if (!existingServices) {
+          existingServices = await storage.getBookingDepartmentsForUser(effectiveUserId);
+        }
+        return existingServices.find((dept) => dept.name.trim().toLowerCase() === name);
+      };
+
+      // 2. Providers (booking staff)
+      for (let i = 0; i < providerRows.length; i++) {
+        const row = providerRows[i];
+        const name = (row.name || "").toString().trim();
+        if (!name) {
+          errors.push(`Provider ${i + 1}: Provider name is required`);
+          continue;
+        }
+
+        let dept: schema.BookingDepartment | undefined;
+        if (row.serviceIndex !== undefined) {
+          dept = serviceByIndex.get(row.serviceIndex);
+          if (!dept) {
+            errors.push(`Provider ${i + 1}: Service at index ${row.serviceIndex} was not imported`);
+            continue;
+          }
+        } else if (row.service && row.service.trim()) {
+          const key = row.service.trim().toLowerCase();
+          dept = serviceByName.get(key) ?? (await findExistingService(key));
+          if (!dept) {
+            errors.push(`Provider ${i + 1}: Service "${row.service.trim()}" was not found`);
+            continue;
+          }
+        } else {
+          dept = createdServices[0];
+          if (!dept) {
+            errors.push(`Provider ${i + 1}: A service is required before importing providers`);
+            continue;
+          }
+        }
+
+        try {
+          const staff = await storage.createBookingStaff({
+            userId: effectiveUserId,
+            departmentId: dept.id,
+            name,
+            phone: row.phone,
+            email: row.email,
+          });
+          createdProviders.push(staff);
+          providerByIndex.set(i, staff);
+          const key = name.toLowerCase();
+          if (!providerByName.has(key)) providerByName.set(key, staff);
+        } catch {
+          errors.push(`Provider ${i + 1}: Failed to create provider "${name}"`);
+        }
+      }
+
+      // Existing providers can be referenced by name when a file adds slots
+      // to already-configured providers.
+      let existingStaff: schema.BookingStaff[] | null = null;
+      const findExistingProvider = async (name: string) => {
+        if (!existingStaff) existingStaff = await storage.getBookingStaffForUser(effectiveUserId);
+        return existingStaff.find((member) => member.name.trim().toLowerCase() === name);
+      };
+
+      // 3. Time slots (booking staff slots)
+      for (let i = 0; i < slotRows.length; i++) {
+        const row = slotRows[i];
+        const dayOfWeek = parseDayOfWeek(row.day);
+        if (dayOfWeek === null) {
+          errors.push(`Time slot ${i + 1}: Invalid day of week`);
+          continue;
+        }
+        const startTime = (row.startTime || "").toString().trim();
+        const endTime = (row.endTime || "").toString().trim();
+        if (!startTime || !endTime) {
+          errors.push(`Time slot ${i + 1}: Start time and end time are required`);
+          continue;
+        }
+
+        let staff: schema.BookingStaff | undefined;
+        if (row.providerIndex !== undefined) {
+          staff = providerByIndex.get(row.providerIndex);
+          if (!staff) {
+            errors.push(`Time slot ${i + 1}: Provider at index ${row.providerIndex} was not imported`);
+            continue;
+          }
+        } else if (row.provider && row.provider.trim()) {
+          const key = row.provider.trim().toLowerCase();
+          staff = providerByName.get(key) ?? (await findExistingProvider(key));
+          if (!staff) {
+            errors.push(`Time slot ${i + 1}: Provider "${row.provider.trim()}" was not found`);
+            continue;
+          }
+        } else {
+          staff = createdProviders[0];
+          if (!staff) {
+            errors.push(`Time slot ${i + 1}: A provider is required before importing time slots`);
+            continue;
+          }
+        }
+
+        const slotDuration = parseInt(String(row.duration ?? "30"), 10);
+        const capacity = parseInt(String(row.capacity ?? "1"), 10);
+        try {
+          const slot = await storage.createBookingStaffSlot({
+            staffId: staff.id,
+            dayOfWeek,
+            startTime,
+            endTime,
+            slotDuration: Number.isNaN(slotDuration) ? 30 : slotDuration,
+            capacity: Number.isNaN(capacity) ? 1 : capacity,
+          });
+          createdSlots.push(slot);
+        } catch {
+          errors.push(`Time slot ${i + 1}: Failed to create time slot`);
+        }
+      }
+
+      res.json({
+        imported: {
+          services: createdServices.length,
+          providers: createdProviders.length,
+          timeSlots: createdSlots.length,
+        },
+        errors,
+      });
+    } catch (error: any) {
+      console.error("Import all error:", error);
+      res.status(500).json({ error: "Failed to import data" });
     }
   });
 

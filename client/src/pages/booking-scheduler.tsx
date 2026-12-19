@@ -27,6 +27,7 @@ import { BookingDetailDrawer } from "@/components/booking-detail-drawer";
 import { resolveCalcValues } from "@/lib/calc";
 import { Booking, CustomField } from "@/lib/booking-types";
 import { formatDateRangeLong, formatDateRangeShort, dayCount, formatDateTimeRangeLong, formatEndDayWindow, END_DAY_SAME } from "@/lib/booking-date";
+import { parseGroupedImportFile, GROUPED_IMPORT_CSV_SAMPLE, GROUPED_IMPORT_JSON_SAMPLE, type GroupedImportData } from "@shared/booking-import";
 
 interface BookingService {
   id: number;
@@ -205,6 +206,13 @@ export default function BookingScheduler() {
   const [importPreview, setImportPreview] = useState<any[]>([]);
   const [importType, setImportType] = useState<'departments' | 'staff' | 'slots'>('departments');
   
+  // Grouped "Import All" state (single CSV/JSON file with services, providers, time slots)
+  const [importAllOpen, setImportAllOpen] = useState(false);
+  const [importAllFileName, setImportAllFileName] = useState("");
+  const [importAllData, setImportAllData] = useState<GroupedImportData | null>(null);
+  const [importAllError, setImportAllError] = useState("");
+  const importAllFileInputRef = useRef<HTMLInputElement>(null);
+
   // File input refs for CSV upload
   const deptFileInputRef = useRef<HTMLInputElement>(null);
   const staffFileInputRef = useRef<HTMLInputElement>(null);
@@ -325,6 +333,60 @@ export default function BookingScheduler() {
       toast({ title: "Error", description: "Failed to read the CSV file.", variant: "destructive" });
     };
     // Read as UTF-8 to support Arabic and other languages
+    reader.readAsText(file, 'UTF-8');
+    e.target.value = '';
+  };
+
+  // Download grouped import sample file
+  const downloadGroupedSample = (format: 'json' | 'csv') => {
+    const content = format === 'json' ? GROUPED_IMPORT_JSON_SAMPLE : GROUPED_IMPORT_CSV_SAMPLE;
+    const blob = new Blob([content], {
+      type: format === 'json' ? 'application/json;charset=utf-8;' : 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = format === 'json' ? 'booking_import_sample.json' : 'booking_import_sample.csv';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
+  const resetImportAll = () => {
+    setImportAllData(null);
+    setImportAllFileName("");
+    setImportAllError("");
+    if (importAllFileInputRef.current) importAllFileInputRef.current.value = "";
+  };
+
+  // Parse the grouped import file (JSON or CSV) into preview data
+  const handleImportAllFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (event) => {
+      const text = String(event.target?.result ?? '');
+      try {
+        const data = parseGroupedImportFile(text, file.name);
+        const total = data.services.length + data.providers.length + data.timeSlots.length;
+        setImportAllFileName(file.name);
+        if (total === 0) {
+          setImportAllData(null);
+          setImportAllError("No services, providers, or time slots were found in the file.");
+          return;
+        }
+        setImportAllData(data);
+        setImportAllError("");
+      } catch (err: any) {
+        setImportAllFileName(file.name);
+        setImportAllData(null);
+        setImportAllError(err?.message || "Failed to read the file. Please check its format.");
+      }
+    };
+    reader.onerror = () => {
+      toast({ title: "Error", description: "Failed to read the file.", variant: "destructive" });
+    };
     reader.readAsText(file, 'UTF-8');
     e.target.value = '';
   };
@@ -633,6 +695,36 @@ export default function BookingScheduler() {
     },
     onError: (error: any) => {
       toast({ title: "Error", description: error.message || "Failed to import slots", variant: "destructive" });
+    },
+  });
+
+  const importAllMutation = useMutation({
+    mutationFn: async ({ serviceId, ...data }: GroupedImportData & { serviceId?: number }) => {
+      const res = await apiRequest('POST', '/api/booking/import/all', { ...data, serviceId });
+      return await res.json();
+    },
+    onSuccess: (result: any) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/booking/services'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/booking/departments'] });
+      queryClient.invalidateQueries({ queryKey: ['/api/booking/staff'] });
+      setImportAllOpen(false);
+      resetImportAll();
+      const counts = result.imported || {};
+      const errors: string[] = Array.isArray(result.errors) ? result.errors : [];
+      const summary = `${counts.services ?? 0} service(s), ${counts.providers ?? 0} provider(s), ${counts.timeSlots ?? 0} time slot(s)`;
+      const detail = errors.length
+        ? `${errors.length} item(s) skipped: ${errors.slice(0, 2).join('; ')}${errors.length > 2 ? '…' : ''}`
+        : undefined;
+      toast({
+        title: errors.length && !(counts.services || counts.providers || counts.timeSlots)
+          ? "Nothing imported"
+          : "Import complete",
+        description: detail ? `${summary}. ${detail}` : summary,
+        variant: errors.length && !(counts.services || counts.providers || counts.timeSlots) ? "destructive" : undefined,
+      });
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error.message || "Failed to import file", variant: "destructive" });
     },
   });
 
@@ -1044,6 +1136,10 @@ export default function BookingScheduler() {
     );
   }
 
+  const importAllTotal = importAllData
+    ? importAllData.services.length + importAllData.providers.length + importAllData.timeSlots.length
+    : 0;
+
   return (
     <div className="py-6 space-y-6">
       <div className="flex items-center justify-between">
@@ -1065,6 +1161,19 @@ export default function BookingScheduler() {
                 <CardTitle className="text-lg">Service Groups</CardTitle>
                 <CardDescription>Group services by context (e.g., different branches, languages)</CardDescription>
               </div>
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    resetImportAll();
+                    setImportAllOpen(true);
+                  }}
+                  data-testid="button-import-all"
+                >
+                  <Upload className="h-4 w-4 mr-1" />
+                  Import All
+                </Button>
               <Dialog open={newServiceOpen} onOpenChange={setNewServiceOpen}>
                 <DialogTrigger asChild>
                   <Button size="sm" data-testid="button-add-service">
@@ -1183,6 +1292,7 @@ export default function BookingScheduler() {
                   </DialogFooter>
                 </DialogContent>
               </Dialog>
+              </div>
             </CardHeader>
             <CardContent>
               {loadingServices ? (
@@ -2272,6 +2382,251 @@ export default function BookingScheduler() {
           <WebChatLinksSettings />
         </div>
       )}
+
+      {/* Import All Dialog (Services + Providers + Time Slots in one file) */}
+      <Dialog
+        open={importAllOpen}
+        onOpenChange={(open) => {
+          setImportAllOpen(open);
+          if (!open) resetImportAll();
+        }}
+      >
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Import All</DialogTitle>
+            <DialogDescription>
+              Upload one CSV or JSON file to import services, providers, and time slots together.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-4 py-2">
+            <div className="rounded-md border bg-muted/30 p-3 space-y-2 text-xs text-muted-foreground">
+              <p className="font-medium text-foreground">File format</p>
+              <p>
+                <span className="font-medium text-foreground">JSON</span>: top-level{" "}
+                <code>services</code>, <code>providers</code>, and <code>timeSlots</code> arrays.
+                Providers can reference a service with <code>service</code> (name) or{" "}
+                <code>serviceIndex</code>; time slots can reference a provider with{" "}
+                <code>provider</code> (name) or <code>providerIndex</code>. Unreferenced items attach
+                to the first service/provider in the file.
+              </p>
+              <p>
+                <span className="font-medium text-foreground">CSV</span>: include a{" "}
+                <code>type</code> column (<code>service</code>, <code>provider</code>,{" "}
+                <code>timeSlot</code>), or group rows under <code>[services]</code>,{" "}
+                <code>[providers]</code>, and <code>[timeSlots]</code> sections.
+              </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => downloadGroupedSample('json')}
+                  data-testid="button-download-import-all-json"
+                >
+                  <Download className="h-3.5 w-3.5 mr-1" />
+                  Sample JSON
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  onClick={() => downloadGroupedSample('csv')}
+                  data-testid="button-download-import-all-csv"
+                >
+                  <Download className="h-3.5 w-3.5 mr-1" />
+                  Sample CSV
+                </Button>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label htmlFor="import-all-file">Import file (CSV or JSON)</Label>
+              <Input
+                id="import-all-file"
+                ref={importAllFileInputRef}
+                type="file"
+                accept=".csv,.json,text/csv,application/json"
+                onChange={handleImportAllFile}
+                data-testid="input-import-all-file"
+                className="cursor-pointer"
+              />
+              {importAllFileName && (
+                <p className="text-xs text-muted-foreground" data-testid="text-import-all-filename">
+                  Selected: {importAllFileName}
+                </p>
+              )}
+            </div>
+
+            {importAllError && (
+              <p
+                className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+                data-testid="text-import-all-error"
+              >
+                {importAllError}
+              </p>
+            )}
+
+            {importAllData && importAllTotal > 0 && (
+              <div className="space-y-3">
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-md border p-2 text-center">
+                    <div className="text-lg font-semibold" data-testid="count-import-services">
+                      {importAllData.services.length}
+                    </div>
+                    <div className="text-xs text-muted-foreground">Services</div>
+                  </div>
+                  <div className="rounded-md border p-2 text-center">
+                    <div className="text-lg font-semibold" data-testid="count-import-providers">
+                      {importAllData.providers.length}
+                    </div>
+                    <div className="text-xs text-muted-foreground">Providers</div>
+                  </div>
+                  <div className="rounded-md border p-2 text-center">
+                    <div className="text-lg font-semibold" data-testid="count-import-timeslots">
+                      {importAllData.timeSlots.length}
+                    </div>
+                    <div className="text-xs text-muted-foreground">Time Slots</div>
+                  </div>
+                </div>
+
+                {importAllData.services.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold">Services</p>
+                    <div className="border rounded-md overflow-hidden">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="h-8 text-xs">Name</TableHead>
+                            <TableHead className="h-8 text-xs">Description</TableHead>
+                            <TableHead className="h-8 text-xs">Service Group</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {importAllData.services.slice(0, 5).map((row, i) => (
+                            <TableRow key={i}>
+                              <TableCell className="py-1.5 text-xs">
+                                {row.name || <span className="text-destructive">(missing name)</span>}
+                              </TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">{row.description || '-'}</TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">{row.serviceGroup || '-'}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                      {importAllData.services.length > 5 && (
+                        <p className="text-xs text-muted-foreground text-center py-1.5">
+                          + {importAllData.services.length - 5} more
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {importAllData.providers.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold">Providers</p>
+                    <div className="border rounded-md overflow-hidden">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="h-8 text-xs">Name</TableHead>
+                            <TableHead className="h-8 text-xs">Service</TableHead>
+                            <TableHead className="h-8 text-xs">Phone</TableHead>
+                            <TableHead className="h-8 text-xs">Email</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {importAllData.providers.slice(0, 5).map((row, i) => (
+                            <TableRow key={i}>
+                              <TableCell className="py-1.5 text-xs">
+                                {row.name || <span className="text-destructive">(missing name)</span>}
+                              </TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">
+                                {row.service || (row.serviceIndex !== undefined ? `#${row.serviceIndex + 1}` : 'First service')}
+                              </TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">{row.phone || '-'}</TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">{row.email || '-'}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                      {importAllData.providers.length > 5 && (
+                        <p className="text-xs text-muted-foreground text-center py-1.5">
+                          + {importAllData.providers.length - 5} more
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {importAllData.timeSlots.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold">Time Slots</p>
+                    <div className="border rounded-md overflow-hidden">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="h-8 text-xs">Day</TableHead>
+                            <TableHead className="h-8 text-xs">Start</TableHead>
+                            <TableHead className="h-8 text-xs">End</TableHead>
+                            <TableHead className="h-8 text-xs">Duration</TableHead>
+                            <TableHead className="h-8 text-xs">Capacity</TableHead>
+                            <TableHead className="h-8 text-xs">Provider</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {importAllData.timeSlots.slice(0, 5).map((row, i) => (
+                            <TableRow key={i}>
+                              <TableCell className="py-1.5 text-xs">{row.day !== '' ? String(row.day) : <span className="text-destructive">(missing)</span>}</TableCell>
+                              <TableCell className="py-1.5 text-xs">{row.startTime || '-'}</TableCell>
+                              <TableCell className="py-1.5 text-xs">{row.endTime || '-'}</TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">{row.duration || '30'} min</TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">{row.capacity || '1'}</TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">
+                                {row.provider || (row.providerIndex !== undefined ? `#${row.providerIndex + 1}` : 'First provider')}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                      {importAllData.timeSlots.length > 5 && (
+                        <p className="text-xs text-muted-foreground text-center py-1.5">
+                          + {importAllData.timeSlots.length - 5} more
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              onClick={() => {
+                setImportAllOpen(false);
+                resetImportAll();
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              onClick={() =>
+                importAllData &&
+                importAllMutation.mutate({ ...importAllData, serviceId: selectedService?.id })
+              }
+              disabled={!importAllData || importAllTotal === 0 || importAllMutation.isPending}
+              data-testid="button-confirm-import-all"
+            >
+              {importAllMutation.isPending
+                ? 'Importing...'
+                : importAllData && importAllTotal > 0
+                  ? `Import ${importAllTotal} Item(s)`
+                  : 'Import All'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       {/* Import Departments Dialog */}
       <Dialog open={importDeptOpen} onOpenChange={setImportDeptOpen}>

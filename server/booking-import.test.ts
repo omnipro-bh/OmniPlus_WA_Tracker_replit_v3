@@ -1,0 +1,191 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  GROUPED_IMPORT_CSV_SAMPLE,
+  GROUPED_IMPORT_JSON_SAMPLE,
+  normalizeGroupedImport,
+  parseDayOfWeek,
+  parseGroupedImportCsv,
+  parseGroupedImportFile,
+  parseGroupedImportJson,
+} from '../shared/booking-import';
+
+test('JSON sample parses all three sections with expected counts', () => {
+  const data = parseGroupedImportFile(GROUPED_IMPORT_JSON_SAMPLE, 'sample.json');
+  assert.equal(data.services.length, 2);
+  assert.equal(data.providers.length, 2);
+  assert.equal(data.timeSlots.length, 2);
+  assert.equal(data.services[0].name, 'General Medicine');
+  assert.equal(data.services[0].description, 'Consultations');
+  assert.equal(data.providers[0].service, 'General Medicine');
+  assert.equal(data.timeSlots[0].day, 'Sunday');
+  assert.equal(data.timeSlots[0].startTime, '08:00');
+  assert.equal(data.timeSlots[0].endTime, '23:00');
+  assert.equal(data.timeSlots[0].duration, 30);
+  assert.equal(data.timeSlots[0].capacity, 1);
+  assert.equal(data.timeSlots[0].provider, 'Dr. Abrar Haider');
+});
+
+test('minimal spec example without references normalizes', () => {
+  const data = parseGroupedImportJson(JSON.stringify({
+    services: [{ name: 'General Medicine', description: 'Consultations' }],
+    providers: [{ name: 'Dr. Abrar Haider' }],
+    timeSlots: [{ day: 'Sunday', startTime: '08:00', endTime: '23:00', duration: 30, capacity: 1 }],
+  }));
+  assert.equal(data.services.length, 1);
+  assert.equal(data.providers.length, 1);
+  assert.equal(data.timeSlots.length, 1);
+  assert.equal(data.providers[0].service, undefined);
+  assert.equal(data.timeSlots[0].provider, undefined);
+});
+
+test('nested services/providers/timeSlots flatten with parent references', () => {
+  const data = normalizeGroupedImport({
+    services: [
+      {
+        name: 'General Medicine',
+        providers: [
+          {
+            name: 'Dr. One',
+            timeSlots: [{ day: 'Monday', start_time: '09:00', end_time: '12:00' }],
+          },
+        ],
+      },
+    ],
+  });
+  assert.equal(data.providers.length, 1);
+  assert.equal(data.providers[0].service, 'General Medicine');
+  assert.equal(data.timeSlots.length, 1);
+  assert.equal(data.timeSlots[0].provider, 'Dr. One');
+  assert.equal(data.timeSlots[0].startTime, '09:00');
+});
+
+test('accepts snake_case keys and aliases', () => {
+  const data = normalizeGroupedImport({
+    services: [{ name: 'Med', desc: 'General' }],
+    providers: [{ staff_name: 'Dr. Two', phone_number: '123', email_address: 'two@example.com', service_name: 'Med' }],
+    time_slots: [{ day_of_week: '3', start: '10:00', to: '16:00', slot_duration: '45', max: 2, staff_name: 'Dr. Two' }],
+  });
+  assert.equal(data.services[0].description, 'General');
+  assert.equal(data.providers[0].name, 'Dr. Two');
+  assert.equal(data.providers[0].phone, '123');
+  assert.equal(data.providers[0].service, 'Med');
+  assert.equal(data.providers[0].email, 'two@example.com');
+  assert.equal(data.timeSlots[0].day, '3');
+  assert.equal(data.timeSlots[0].startTime, '10:00');
+  assert.equal(data.timeSlots[0].endTime, '16:00');
+  assert.equal(data.timeSlots[0].duration, '45');
+  assert.equal(data.timeSlots[0].provider, 'Dr. Two');
+});
+
+test('rejects non-object JSON and non-array sections', () => {
+  assert.throws(() => normalizeGroupedImport([]), /JSON object/);
+  assert.throws(() => normalizeGroupedImport('nope'), /JSON object/);
+  assert.throws(() => normalizeGroupedImport({ services: 'nope' }), /must be an array/);
+  assert.throws(
+    () => normalizeGroupedImport({ services: [], providers: [{ name: 'A' }], timeSlots: {} }),
+    /must be an array/
+  );
+});
+
+test('invalid JSON and blank files throw friendly errors', () => {
+  assert.throws(() => parseGroupedImportFile('', 'file.json'), /empty/);
+  assert.throws(() => parseGroupedImportFile('   ', 'file.csv'), /empty/);
+  assert.throws(() => parseGroupedImportFile('{ invalid', 'file.json'), /Invalid JSON/);
+});
+
+test('CSV sample with type column parses all three sections', () => {
+  const data = parseGroupedImportFile(GROUPED_IMPORT_CSV_SAMPLE, 'sample.csv');
+  assert.equal(data.services.length, 2);
+  assert.equal(data.providers.length, 2);
+  assert.equal(data.timeSlots.length, 2);
+  assert.equal(data.services[0].name, 'General Medicine');
+  assert.equal(data.providers[0].name, 'Dr. Abrar Haider');
+  assert.equal(data.providers[0].service, 'General Medicine');
+  assert.equal(data.timeSlots[0].provider, 'Dr. Abrar Haider');
+  assert.equal(data.timeSlots[0].day, 'Sunday');
+  assert.equal(data.timeSlots[0].startTime, '08:00');
+  assert.equal(data.timeSlots[0].endTime, '23:00');
+  assert.equal(data.timeSlots[0].duration, '30');
+  assert.equal(data.timeSlots[0].capacity, '1');
+});
+
+test('flat CSV handles quoting, BOM, CRLF and header aliases', () => {
+  const csv = [
+    'Section,Name,service_name,Description,Phone Number,E-mail,Day Of Week,Start Time,End Time,Slot Duration,Max,Provider Name',
+    'service,Cardiology,,Heart care,,,,,,,,',
+    'provider,Dr. A,Cardiology,,555,a@example.com,,,,,,',
+    'slot,,,,,,Monday,09:00,17:00,45,2,Dr. A',
+  ].join('\r\n');
+  const data = parseGroupedImportCsv('\uFEFF' + csv);
+  assert.equal(data.services.length, 1);
+  assert.equal(data.services[0].name, 'Cardiology');
+  assert.equal(data.services[0].description, 'Heart care');
+  assert.equal(data.providers[0].name, 'Dr. A');
+  assert.equal(data.providers[0].service, 'Cardiology');
+  assert.equal(data.providers[0].phone, '555');
+  assert.equal(data.providers[0].email, 'a@example.com');
+  assert.equal(data.timeSlots[0].provider, 'Dr. A');
+  assert.equal(data.timeSlots[0].day, 'Monday');
+  assert.equal(data.timeSlots[0].duration, '45');
+  assert.equal(data.timeSlots[0].capacity, '2');
+});
+
+test('quoted CSV values with commas are preserved', () => {
+  const csv = [
+    'type,name,description',
+    'service,"General Medicine","Consultations, follow-ups"',
+  ].join('\n');
+  const data = parseGroupedImportCsv(csv);
+  assert.equal(data.services[0].name, 'General Medicine');
+  assert.equal(data.services[0].description, 'Consultations, follow-ups');
+});
+
+test('section-block CSV parses per-section headers', () => {
+  const csv = [
+    '[services]',
+    'name,description',
+    'General Medicine,Consultations',
+    '',
+    '[providers]',
+    'name,email,service',
+    'Dr. Abrar Haider,abrar@example.com,General Medicine',
+    '',
+    '[timeSlots]',
+    'day,startTime,endTime,duration,capacity,provider',
+    'Sunday,08:00,23:00,30,1,Dr. Abrar Haider',
+  ].join('\n');
+  const data = parseGroupedImportCsv(csv);
+  assert.equal(data.services.length, 1);
+  assert.equal(data.providers.length, 1);
+  assert.equal(data.providers[0].service, 'General Medicine');
+  assert.equal(data.timeSlots.length, 1);
+  assert.equal(data.timeSlots[0].provider, 'Dr. Abrar Haider');
+  assert.equal(data.timeSlots[0].day, 'Sunday');
+});
+
+test('flat CSV without type column or section headers throws', () => {
+  const csv = 'name,description\nGeneral Medicine,Consultations';
+  assert.throws(() => parseGroupedImportCsv(csv), /type/i);
+});
+
+test('flat CSV with unknown type value throws with row number', () => {
+  const csv = 'type,name\nservice,Med\nbogus,Thing';
+  assert.throws(() => parseGroupedImportCsv(csv), /Row 3: Unknown type "bogus"/);
+});
+
+test('parseDayOfWeek handles English, Arabic, numeric, and invalid values', () => {
+  assert.equal(parseDayOfWeek('Sunday'), 0);
+  assert.equal(parseDayOfWeek('monday'), 1);
+  assert.equal(parseDayOfWeek('sat'), 6);
+  assert.equal(parseDayOfWeek('الثلاثاء'), 2);
+  assert.equal(parseDayOfWeek('3'), 3);
+  assert.equal(parseDayOfWeek(4), 4);
+  assert.equal(parseDayOfWeek(0), 0);
+  assert.equal(parseDayOfWeek('Funday'), null);
+  assert.equal(parseDayOfWeek('7'), null);
+  assert.equal(parseDayOfWeek(-1), null);
+  assert.equal(parseDayOfWeek(''), null);
+  assert.equal(parseDayOfWeek(undefined), null);
+});
