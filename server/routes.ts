@@ -25,7 +25,7 @@ import { computePageAccess, sanitizePageAccessOverrides, allPagesAllowed } from 
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
-import { DEFAULT_DAY_NAMES, findTimeSlotLabelDay, normalizeGroupedImport, parseDayOfWeek } from "@shared/booking-import";
+import { DEFAULT_DAY_NAMES, findTimeSlotLabelDay, normalizeGroupedImport, normalizeImportMatchKey, parseDayOfWeek } from "@shared/booking-import";
 import { z } from "zod";
 import type { InsertUser, InsertChannel, InsertTemplate, InsertJob, InsertMessage, InsertWorkflow, InsertOfflinePayment, InsertPlan } from "@shared/schema";
 import { 
@@ -6426,7 +6426,7 @@ export function registerRoutes(app: Express) {
       // are reused by name (case-insensitive); a service referencing a group
       // that is neither listed nor known automatically creates that group.
       const existingGroups = await storage.getBookingServicesForUser(effectiveUserId);
-      const groupByName = new Map(existingGroups.map((group) => [group.name.trim().toLowerCase(), group.id]));
+      const groupByName = new Map(existingGroups.map((group) => [normalizeImportMatchKey(group.name), group.id]));
       let defaultGroupId: number | null = null;
       const requestedGroupId = Number((req.body as any)?.serviceId);
       if (Number.isInteger(requestedGroupId)) {
@@ -6445,7 +6445,8 @@ export function registerRoutes(app: Express) {
 
       const ensureGroup = async (rawName: string, description?: string): Promise<number> => {
         const name = rawName.trim();
-        const key = name.toLowerCase();
+        const key = normalizeImportMatchKey(name);
+        if (!key) throw new Error("Service group name is required");
         const existingId = groupByName.get(key);
         if (existingId !== undefined) return existingId;
         const created = await storage.createBookingService({
@@ -6568,7 +6569,7 @@ export function registerRoutes(app: Express) {
           });
           createdServices.push(dept);
           serviceByIndex.set(i, dept);
-          const key = name.toLowerCase();
+          const key = normalizeImportMatchKey(name);
           if (!serviceByName.has(key)) serviceByName.set(key, dept);
         } catch {
           errors.push(`Service ${i + 1}: Failed to create service "${name}"`);
@@ -6582,7 +6583,8 @@ export function registerRoutes(app: Express) {
         if (!existingServices) {
           existingServices = await storage.getBookingDepartmentsForUser(effectiveUserId);
         }
-        return existingServices.find((dept) => dept.name.trim().toLowerCase() === name);
+        const wanted = normalizeImportMatchKey(name);
+        return existingServices.find((dept) => normalizeImportMatchKey(dept.name) === wanted);
       };
 
       // 3. Providers (booking staff) — must reference an existing service by name
@@ -6602,7 +6604,7 @@ export function registerRoutes(app: Express) {
             continue;
           }
         } else if (row.service && row.service.trim()) {
-          const key = row.service.trim().toLowerCase();
+          const key = normalizeImportMatchKey(row.service.trim());
           dept = serviceByName.get(key) ?? (await findExistingService(key));
           if (!dept) {
             errors.push(`Provider ${i + 1}: Service "${row.service.trim()}" was not found`);
@@ -6624,7 +6626,7 @@ export function registerRoutes(app: Express) {
           });
           createdProviders.push(staff);
           providerByIndex.set(i, staff);
-          const key = name.toLowerCase();
+          const key = normalizeImportMatchKey(name);
           if (!providerByName.has(key)) providerByName.set(key, staff);
         } catch {
           errors.push(`Provider ${i + 1}: Failed to create provider "${name}"`);
@@ -6636,7 +6638,8 @@ export function registerRoutes(app: Express) {
       let existingStaff: schema.BookingStaff[] | null = null;
       const findExistingProvider = async (name: string) => {
         if (!existingStaff) existingStaff = await storage.getBookingStaffForUser(effectiveUserId);
-        return existingStaff.find((member) => member.name.trim().toLowerCase() === name);
+        const wanted = normalizeImportMatchKey(name);
+        return existingStaff.find((member) => normalizeImportMatchKey(member.name) === wanted);
       };
 
       // 4. Time slots — must reference an existing provider by name
@@ -6657,7 +6660,7 @@ export function registerRoutes(app: Express) {
             continue;
           }
         } else if (row.provider && row.provider.trim()) {
-          const key = row.provider.trim().toLowerCase();
+          const key = normalizeImportMatchKey(row.provider.trim());
           staff = providerByName.get(key) ?? (await findExistingProvider(key));
           if (!staff) {
             errors.push(`Time slot ${i + 1}: Provider "${row.provider.trim()}" was not found`);

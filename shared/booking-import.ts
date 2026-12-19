@@ -67,18 +67,43 @@ export interface GroupedImportData {
 type SectionKey = keyof GroupedImportData;
 type UnknownRecord = Record<string, unknown>;
 
+const INVISIBLE_MATCH_CHARS = /[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const ARABIC_DIACRITICS = /[\u064B-\u065F\u0670\u06D6-\u06ED]/g;
+const WHITESPACE_RUN = /[\s\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]+/g;
+
+/**
+ * Normalize a name/label for matching across CSV, JSON, and the database.
+ * Handles Unicode composition, Arabic diacritics/tatweel, invisible bidi/zero-width
+ * characters, BOM, non-breaking spaces, and case differences.
+ */
+export function normalizeImportMatchKey(value: string): string {
+  return value
+    .normalize("NFKC")
+    .replace(INVISIBLE_MATCH_CHARS, "")
+    .replace(/\u0640/g, "")
+    .replace(ARABIC_DIACRITICS, "")
+    .replace(WHITESPACE_RUN, " ")
+    .trim()
+    .toLowerCase();
+}
+
 const DAY_NAME_TO_NUMBER: Record<string, number> = {
   // English full names
   sunday: 0, monday: 1, tuesday: 2, wednesday: 3,
   thursday: 4, friday: 5, saturday: 6,
   // English short names
-  sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6,
-  // Arabic day names
-  "الأحد": 0, "الاثنين": 1, "الثلاثاء": 2, "الأربعاء": 3,
-  "الخميس": 4, "الجمعة": 5, "السبت": 6,
-  // Arabic short/alternate forms
-  "احد": 0, "اثنين": 1, "ثلاثاء": 2, "اربعاء": 3,
-  "خميس": 4, "جمعة": 5, "سبت": 6,
+  sun: 0, mon: 1, tue: 2, tues: 2, wed: 3, weds: 3,
+  thu: 4, thur: 4, thurs: 4, fri: 5, sat: 6,
+  su: 0, mo: 1, tu: 2, we: 3, th: 4, fr: 5, sa: 6,
+  // Arabic day names (with/without hamza and common spelling variants)
+  "الأحد": 0, "الاحد": 0, "أحد": 0, "احد": 0,
+  "الاثنين": 1, "الاتنين": 1, "الإثنين": 1, "إثنين": 1,
+  "الأثنين": 1, "أثنين": 1, "اثنين": 1, "تنين": 1,
+  "الثلاثاء": 2, "الثلاثا": 2, "ثلاثاء": 2, "ثلاثا": 2,
+  "الأربعاء": 3, "الاربعاء": 3, "أربعاء": 3, "اربعاء": 3, "الاربعا": 3, "الاربع": 3,
+  "الخميس": 4, "خميس": 4,
+  "الجمعة": 5, "الجمعه": 5, "جمعة": 5, "جمعه": 5,
+  "السبت": 6, "سبت": 6,
 };
 
 /** Resolve a day value (English/Arabic name or 0-6) to 0=Sunday..6=Saturday. */
@@ -89,15 +114,18 @@ export function parseDayOfWeek(value: unknown): number | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!trimmed) return null;
-  // Check both the original (Arabic is case-less) and lowercase (English).
-  if (DAY_NAME_TO_NUMBER[trimmed] !== undefined) return DAY_NAME_TO_NUMBER[trimmed];
-  const lower = trimmed.toLowerCase();
-  if (DAY_NAME_TO_NUMBER[lower] !== undefined) return DAY_NAME_TO_NUMBER[lower];
-  if (/^\d+$/.test(trimmed)) {
-    const numeric = Number(trimmed);
+  const asciiDigits = trimmed
+    .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660))
+    .replace(/[۰-۹]/g, (digit) => String(digit.charCodeAt(0) - 0x06f0));
+  const key = normalizeImportMatchKey(asciiDigits)
+    .replace(/^يوم\s*/, "")
+    .replace(/^day\s+/, "");
+  if (!key) return null;
+  if (/^\d+$/.test(key)) {
+    const numeric = Number(key);
     return numeric >= 0 && numeric <= 6 ? numeric : null;
   }
-  return null;
+  return DAY_NAME_TO_NUMBER[key] ?? null;
 }
 
 /** Canonical English weekday names, indexed 0=Sunday..6=Saturday. */
@@ -120,7 +148,8 @@ export function buildTimeSlotLabelDayMap(
     const name = typeof label.name === "string" ? label.name.trim() : "";
     const day = parseDayOfWeek(label.day);
     if (!name || day === null) continue;
-    const key = name.toLowerCase();
+    const key = normalizeImportMatchKey(name);
+    if (!key) continue;
     const existing = map.get(key);
     if (existing === undefined) {
       map.set(key, day);
@@ -140,7 +169,9 @@ export function resolveTimeSlotDay(
   const direct = parseDayOfWeek(value);
   if (direct !== null) return direct;
   if (typeof value !== "string") return null;
-  return buildTimeSlotLabelDayMap(labels).get(value.trim().toLowerCase()) ?? null;
+  const key = normalizeImportMatchKey(value);
+  if (!key) return null;
+  return buildTimeSlotLabelDayMap(labels).get(key) ?? null;
 }
 
 /** Find a day by matching a value against a 7-entry slot label array. */
@@ -149,11 +180,11 @@ export function findTimeSlotLabelDay(
   labels: Array<string | null | undefined> | null | undefined
 ): number | null {
   if (!labels || typeof value !== "string") return null;
-  const wanted = value.trim().toLowerCase();
+  const wanted = normalizeImportMatchKey(value);
   if (!wanted) return null;
   for (let day = 0; day < labels.length && day < 7; day++) {
     const label = labels[day];
-    if (typeof label === "string" && label.trim().toLowerCase() === wanted) return day;
+    if (typeof label === "string" && normalizeImportMatchKey(label) === wanted) return day;
   }
   return null;
 }
@@ -165,7 +196,7 @@ function finalizeGroupedImport(data: GroupedImportData): GroupedImportData {
     if (slot.dayOfWeek !== undefined) continue;
     const direct = parseDayOfWeek(slot.day);
     const custom =
-      typeof slot.day === "string" ? labelMap.get(slot.day.trim().toLowerCase()) : undefined;
+      typeof slot.day === "string" ? labelMap.get(normalizeImportMatchKey(slot.day)) : undefined;
     const resolved = custom ?? direct;
     if (resolved !== null && resolved !== undefined) slot.dayOfWeek = resolved;
   }
@@ -177,16 +208,13 @@ function isRecord(value: unknown): value is UnknownRecord {
 }
 
 function pick(record: UnknownRecord, keys: string[]): unknown {
-  for (const key of keys) {
-    const value = record[key];
-    if (value !== undefined && value !== null && value !== "") return value;
-  }
-  // Case-insensitive fallback (e.g. "TimeSlots" vs "timeSlots").
-  const wanted = new Set(keys.map((key) => key.toLowerCase()));
+  const byKey = new Map<string, unknown>();
   for (const [key, value] of Object.entries(record)) {
-    if (wanted.has(key.toLowerCase()) && value !== undefined && value !== null && value !== "") {
-      return value;
-    }
+    byKey.set(canonicalHeader(key), value);
+  }
+  for (const key of keys) {
+    const value = byKey.get(canonicalHeader(key));
+    if (value !== undefined && value !== null && value !== "") return value;
   }
   return undefined;
 }
@@ -270,27 +298,27 @@ function normalizeProviderRow(raw: unknown, fallbackService?: string): GroupedIm
 
 function normalizeTimeSlotRow(raw: unknown, fallbackProvider?: string): GroupedImportTimeSlot {
   if (!isRecord(raw)) return { day: "", startTime: "", endTime: "" };
-  const dayValue = pick(raw, ["day", "dayOfWeek", "day_of_week", "weekday"]);
+  const dayValue = pick(raw, ["day", "dayOfWeek", "day_of_week", "weekday", "dayName", "dayLabel"]);
   const day =
     typeof dayValue === "number" ? dayValue : (toText(dayValue) ?? "");
   return omitUndefined({
     day,
-    startTime: toText(pick(raw, ["startTime", "starttime", "start_time", "start", "from"])) ?? "",
-    endTime: toText(pick(raw, ["endTime", "endtime", "end_time", "end", "to"])) ?? "",
+    startTime: toText(pick(raw, ["startTime", "starttime", "start_time", "start", "from", "fromTime", "startAt"])) ?? "",
+    endTime: toText(pick(raw, ["endTime", "endtime", "end_time", "end", "to", "toTime", "endAt"])) ?? "",
     duration: (() => {
-      const value = pick(raw, ["duration", "slotDuration", "slotduration", "slot_duration", "minutes"]);
+      const value = pick(raw, ["duration", "slotDuration", "slotduration", "slot_duration", "minutes", "interval"]);
       if (typeof value === "number") return value;
       return toText(value);
     })(),
     capacity: (() => {
-      const value = pick(raw, ["capacity", "slots", "max"]);
+      const value = pick(raw, ["capacity", "slots", "max", "maxCapacity"]);
       if (typeof value === "number") return value;
       return toText(value);
     })(),
     provider:
       toText(pick(raw, [
         "provider", "providerName", "provider_name",
-        "staff", "staffName", "staff_name", "doctor",
+        "staff", "staffName", "staff_name", "doctor", "doctorName",
       ])) ?? fallbackProvider,
     providerIndex: toInteger(pick(raw, ["providerIndex", "provider_index", "staffIndex", "staff_index"])),
   });
@@ -301,18 +329,19 @@ function normalizeTimeSlotLabelRow(
   fallbackGroup?: string
 ): GroupedImportTimeSlotLabel {
   if (!isRecord(raw)) return { name: "", day: "" };
-  const dayValue = pick(raw, ["day", "dayOfWeek", "day_of_week", "weekday"]);
+  const dayValue = pick(raw, ["day", "dayOfWeek", "day_of_week", "weekday", "dayName", "dayLabel"]);
   const day = typeof dayValue === "number" ? dayValue : (toText(dayValue) ?? "");
   return omitUndefined({
     name:
       toText(pick(raw, [
-        "name", "label", "timeSlotLabel", "time_slot_label", "slotLabel", "slot_label", "customLabel",
+        "name", "label", "timeSlotLabel", "time_slot_label", "timeSlotLabelName",
+        "slotLabel", "slot_label", "customLabel", "labelName", "customName",
       ])) ?? "",
     day,
     serviceGroup:
       toText(pick(raw, [
         "serviceGroup", "service_group", "serviceGroupName", "service_group_name",
-        "group", "groupName", "group_name",
+        "group", "groupName", "group_name", "parentGroup", "parentServiceGroup",
       ])) ?? fallbackGroup,
   });
 }
@@ -322,14 +351,14 @@ function findSectionEntry(
   keys: string[],
   label: string,
 ): { value: unknown[] } {
-  // Prefer an exact key, then fall back to case-insensitive matching.
+  const actualByNormalized = new Map<string, string>();
+  for (const key of Object.keys(root)) {
+    actualByNormalized.set(canonicalHeader(key), key);
+  }
   let key: string | undefined;
   for (const candidate of keys) {
-    if (candidate in root) { key = candidate; break; }
-  }
-  if (key === undefined) {
-    const lowered = new Set(keys.map((k) => k.toLowerCase()));
-    key = Object.keys(root).find((k) => lowered.has(k.toLowerCase()));
+    const actual = actualByNormalized.get(canonicalHeader(candidate));
+    if (actual !== undefined) { key = actual; break; }
   }
   if (key === undefined) return { value: [] };
   const value = root[key];
@@ -445,15 +474,28 @@ export function normalizeGroupedImport(raw: unknown): GroupedImportData {
 }
 
 function mapSectionType(value: string): SectionKey | null {
-  const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  const normalized = normalizeImportMatchKey(value).replace(/[\s_-]+/g, "");
   if (["servicegroup", "servicegroups", "group", "groups"].includes(normalized)) return "serviceGroups";
   if (["service", "services", "department", "departments"].includes(normalized)) return "services";
   if (["provider", "providers", "staff", "staffmember", "staffmembers"].includes(normalized)) return "providers";
-  if (["timeslotlabel", "timeslotlabels", "slotlabel", "slotlabels", "daylabel", "daylabels"].includes(normalized)) {
+  if ([
+    "timeslotlabel", "timeslotlabels", "timeslotlabelrow", "timeslotlabelrows",
+    "slotlabel", "slotlabels", "daylabel", "daylabels", "customlabel", "customlabels",
+  ].includes(normalized)) {
     return "timeSlotLabels";
   }
   if (["slot", "slots", "timeslot", "timeslots", "availability"].includes(normalized)) return "timeSlots";
   return null;
+}
+
+function sectionHeaderLabel(cell: string): string {
+  return cell
+    .trim()
+    .replace(/^#\s*/, "")
+    .replace(/[:：]\s*$/, "")
+    .replace(/^\[+/, "")
+    .replace(/\]+$/, "")
+    .trim();
 }
 
 /** Parse CSV text into rows of cells (handles quotes, embedded commas/newlines, CRLF, BOM). */
@@ -499,78 +541,96 @@ export function parseCsvRows(text: string): string[][] {
 }
 
 function canonicalHeader(header: string): string {
-  return header.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  return header
+    .normalize("NFKC")
+    .replace(INVISIBLE_MATCH_CHARS, "")
+    .replace(/[\s_-]+/g, "")
+    .trim()
+    .toLowerCase();
 }
 
 function readCell(cells: Record<string, string>, aliases: string[]): string | undefined {
   for (const alias of aliases) {
-    const value = cells[alias];
+    const value = cells[canonicalHeader(alias)];
     if (value !== undefined && value.trim() !== "") return value.trim();
   }
   return undefined;
 }
 
 function hasHeader(cells: Record<string, string>, aliases: string[]): boolean {
-  return aliases.some((alias) => cells[alias] !== undefined);
+  return aliases.some((alias) => cells[canonicalHeader(alias)] !== undefined);
 }
 
 function mapServiceGroupCells(cells: Record<string, string>): GroupedImportServiceGroup {
   return omitUndefined({
-    name: readCell(cells, ["name", "servicegroup", "group", "groupname", "title"]) ?? "",
+    name: readCell(cells, [
+      "name", "servicegroup", "servicegroupname", "group", "groupname", "title",
+    ]) ?? "",
     description: readCell(cells, ["description", "desc", "details"]),
   });
 }
 
 function mapServiceCells(cells: Record<string, string>): GroupedImportService {
   return omitUndefined({
-    name: readCell(cells, ["name", "service", "servicename", "department", "departmentname", "title"]) ?? "",
+    name: readCell(cells, [
+      "name", "service", "servicename", "department", "departmentname", "title",
+    ]) ?? "",
     description: readCell(cells, ["description", "desc", "details"]),
-    serviceGroup: readCell(cells, ["servicegroup", "group", "groupname", "branch"]),
+    serviceGroup: readCell(cells, [
+      "servicegroup", "servicegroupname", "group", "groupname", "branch", "parentgroup",
+    ]),
   });
 }
 
 function mapProviderCells(cells: Record<string, string>): GroupedImportProvider {
   return omitUndefined({
-    name: readCell(cells, ["name", "provider", "providername", "staff", "staffname", "title"]) ?? "",
+    name: readCell(cells, [
+      "name", "provider", "providername", "staff", "staffname", "doctor", "title",
+    ]) ?? "",
     description: readCell(cells, ["description", "desc", "details"]),
     phone: readCell(cells, ["phone", "phonenumber", "tel", "telephone", "mobile"]),
-    email: readCell(cells, ["email", "emailaddress", "mail"]),
-    service: readCell(cells, ["service", "servicename", "department", "departmentname"]),
-    serviceIndex: toInteger(readCell(cells, ["serviceindex"])),
+    email: readCell(cells, ["email", "emailaddress", "mail", "e-mail"]),
+    service: readCell(cells, [
+      "service", "servicename", "department", "departmentname",
+    ]),
+    serviceIndex: toInteger(readCell(cells, ["serviceindex", "serviceno"])),
   });
 }
 
 function mapTimeSlotCells(cells: Record<string, string>): GroupedImportTimeSlot {
-  const providerAliases = ["provider", "providername", "staff", "staffname", "doctor"];
+  const providerAliases = ["provider", "providername", "staff", "staffname", "doctor", "doctorname"];
   // In a compact CSV that has no provider column, allow `name` to name the provider.
   const provider = hasHeader(cells, providerAliases)
     ? readCell(cells, providerAliases)
     : readCell(cells, ["name"]);
   return omitUndefined({
-    day: readCell(cells, ["day", "dayofweek", "weekday"]) ?? "",
-    startTime: readCell(cells, ["starttime", "start", "from"]) ?? "",
-    endTime: readCell(cells, ["endtime", "end", "to"]) ?? "",
-    duration: readCell(cells, ["duration", "slotduration", "minutes"]),
-    capacity: readCell(cells, ["capacity", "slots", "max"]),
+    day: readCell(cells, ["day", "dayofweek", "weekday", "dayname", "daylabel"]) ?? "",
+    startTime: readCell(cells, ["starttime", "start", "from", "fromtime", "startat"]) ?? "",
+    endTime: readCell(cells, ["endtime", "end", "to", "totime", "endat"]) ?? "",
+    duration: readCell(cells, ["duration", "slotduration", "minutes", "interval"]),
+    capacity: readCell(cells, ["capacity", "slots", "max", "maxcapacity"]),
     provider,
-    providerIndex: toInteger(readCell(cells, ["providerindex", "staffindex"])),
+    providerIndex: toInteger(readCell(cells, ["providerindex", "staffindex", "providerno"])),
   });
 }
 
 function mapTimeSlotLabelCells(cells: Record<string, string>): GroupedImportTimeSlotLabel {
   return omitUndefined({
     name: readCell(cells, [
-      "name", "label", "timeslotlabel", "slotlabel", "customlabel", "title",
+      "name", "label", "timeslotlabel", "timeslotlabelname", "slotlabel",
+      "customlabel", "labelname", "customname", "title",
     ]) ?? "",
-    day: readCell(cells, ["day", "dayofweek", "weekday"]) ?? "",
-    serviceGroup: readCell(cells, ["servicegroup", "group", "groupname", "branch"]),
+    day: readCell(cells, ["day", "dayofweek", "weekday", "dayname", "daylabel"]) ?? "",
+    serviceGroup: readCell(cells, [
+      "servicegroup", "servicegroupname", "group", "groupname", "branch", "parentgroup",
+    ]),
   });
 }
 
 function rowToCells(headers: string[], row: string[]): Record<string, string> {
   const cells: Record<string, string> = {};
   headers.forEach((header, index) => {
-    cells[header] = row[index] ?? "";
+    cells[canonicalHeader(header)] = row[index] ?? "";
   });
   return cells;
 }
@@ -592,12 +652,7 @@ export function parseGroupedImportCsv(text: string): GroupedImportData {
   const sectionHeaderFor = (row: string[]): SectionKey | null => {
     const nonEmpty = row.map((cell) => cell.trim()).filter(Boolean);
     if (nonEmpty.length !== 1) return null;
-    const label = nonEmpty[0]
-      .replace(/^\[/, "")
-      .replace(/\]$/, "")
-      .replace(/:$/, "")
-      .trim();
-    return mapSectionType(label);
+    return mapSectionType(sectionHeaderLabel(nonEmpty[0]));
   };
 
   const hasSectionHeaders = rows.some((row) => sectionHeaderFor(row) !== null);
@@ -681,8 +736,20 @@ export function parseGroupedImportJson(text: string): GroupedImportData {
 export function parseGroupedImportFile(text: string, filename?: string): GroupedImportData {
   const trimmed = text.replace(/^\uFEFF/, "").trim();
   if (!trimmed) throw new Error("The file is empty.");
-  const looksJson =
-    /\.json$/i.test(filename ?? "") || trimmed.startsWith("{") || trimmed.startsWith("[");
+  if (/\.json$/i.test(filename ?? "")) return parseGroupedImportJson(trimmed);
+
+  // Section-block CSV can start with `[timeSlotLabels]` / `[serviceGroups]`,
+  // so check for a known section header before treating `[` as JSON.
+  const firstLine = trimmed.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  if (firstLine && !/["{}]/.test(firstLine)) {
+    const cells = parseCsvRows(firstLine)[0] ?? [];
+    const nonEmpty = cells.map((cell) => cell.trim()).filter(Boolean);
+    if (nonEmpty.length === 1 && mapSectionType(sectionHeaderLabel(nonEmpty[0])) !== null) {
+      return parseGroupedImportCsv(trimmed);
+    }
+  }
+
+  const looksJson = trimmed.startsWith("{") || trimmed.startsWith("[");
   return looksJson ? parseGroupedImportJson(trimmed) : parseGroupedImportCsv(trimmed);
 }
 

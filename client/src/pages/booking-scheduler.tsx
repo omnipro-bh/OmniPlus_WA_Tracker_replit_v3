@@ -2551,7 +2551,8 @@ export default function BookingScheduler() {
           <DialogHeader>
             <DialogTitle>Import All</DialogTitle>
             <DialogDescription>
-              Upload one JSON file to import service groups, services, providers, and time slots together.
+              Upload one CSV or JSON file to import service groups, services, providers, time slots,
+              and custom slot labels together.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
@@ -2565,18 +2566,21 @@ export default function BookingScheduler() {
               </p>
               <p>
                 <span className="font-medium text-foreground">JSON</span> is the recommended format:
-                top-level <code>serviceGroups</code>, <code>services</code>, <code>providers</code>,
-                and <code>timeSlots</code> arrays. If a service references a service group that
-                doesn't exist, the group is created automatically. A provider referencing an unknown
-                service, or a time slot referencing an unknown provider, is rejected with a clear
-                error.
+                top-level <code>serviceGroups</code>, <code>services</code>, <code>providers</code>,{" "}
+                <code>timeSlots</code>, and <code>timeSlotLabels</code> arrays. If a service references
+                a service group that doesn't exist, the group is created automatically; if it already
+                exists (matched by name), it is reused and its custom slot labels are updated. A provider
+                referencing an unknown service, or a time slot referencing an unknown provider, is
+                rejected with a clear error.
               </p>
               <p>
                 <span className="font-medium text-foreground">CSV</span> is also accepted: use a{" "}
                 <code>type</code> column (<code>serviceGroup</code>, <code>service</code>,{" "}
-                <code>provider</code>, <code>timeSlot</code>) or the matching{" "}
+                <code>provider</code>, <code>timeSlot</code>, <code>timeSlotLabel</code>) or the matching{" "}
                 <code>[serviceGroups]</code>, <code>[services]</code>, <code>[providers]</code>,{" "}
-                <code>[timeSlots]</code> section headers.
+                <code>[timeSlots]</code>, <code>[timeSlotLabels]</code> section headers. Each label
+                row takes the custom label in <code>name</code>, the weekday in <code>day</code>, and
+                the group in <code>serviceGroup</code>.
               </p>
               <div className="flex flex-wrap gap-2 pt-1">
                 <Button

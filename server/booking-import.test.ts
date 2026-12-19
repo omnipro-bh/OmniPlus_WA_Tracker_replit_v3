@@ -6,6 +6,7 @@ import {
   GROUPED_IMPORT_JSON_SAMPLE,
   findTimeSlotLabelDay,
   normalizeGroupedImport,
+  normalizeImportMatchKey,
   parseDayOfWeek,
   parseGroupedImportCsv,
   parseGroupedImportFile,
@@ -344,4 +345,106 @@ test('parseDayOfWeek handles English, Arabic, numeric, and invalid values', () =
   assert.equal(parseDayOfWeek(-1), null);
   assert.equal(parseDayOfWeek(''), null);
   assert.equal(parseDayOfWeek(undefined), null);
+});
+
+test('parseGroupedImportFile detects section-block CSV that starts with a bracket', () => {
+  const csv = [
+    '[timeSlotLabels]',
+    'name,day,serviceGroup',
+    'السبت,Saturday,الأقسام العربية',
+    'الأحد,Sunday,الأقسام العربية',
+    '[timeSlots]',
+    'day,startTime,endTime,duration,capacity,provider',
+    'السبت,09:00,17:00,30,1,Dr. One',
+  ].join('\n');
+  for (const filename of ['labels.csv', 'labels.txt', undefined]) {
+    const data = parseGroupedImportFile(csv, filename);
+    assert.equal(data.timeSlotLabels.length, 2);
+    assert.equal(data.timeSlotLabels[0].name, 'السبت');
+    assert.equal(data.timeSlotLabels[0].day, 'Saturday');
+    assert.equal(data.timeSlotLabels[0].serviceGroup, 'الأقسام العربية');
+    assert.equal(data.timeSlots.length, 1);
+    assert.equal(data.timeSlots[0].dayOfWeek, 6);
+  }
+});
+
+test('section-block CSV supports bracket headers with trailing colon and # marker', () => {
+  const csv = [
+    '# [serviceGroups]:',
+    'Service Group Name,Description',
+    'Ara_service,Arabic services',
+    '# [timeSlotLabels]:',
+    'Label Name,Day Name,Service Group Name',
+    'السبت,Saturday,Ara_service',
+  ].join('\n');
+  const data = parseGroupedImportFile(csv, 'import.csv');
+  assert.equal(data.serviceGroups.length, 1);
+  assert.equal(data.serviceGroups[0].name, 'Ara_service');
+  assert.equal(data.timeSlotLabels.length, 1);
+  assert.equal(data.timeSlotLabels[0].name, 'السبت');
+  assert.equal(data.timeSlotLabels[0].day, 'Saturday');
+  assert.equal(data.timeSlotLabels[0].serviceGroup, 'Ara_service');
+});
+
+test('flat CSV timeSlotLabel rows parse through parseGroupedImportFile with header aliases', () => {
+  const csv = [
+    'Record Type,Service Group Name,Label Name,Day Name,Provider Name,Start Time,End Time,Slot Duration,Max Capacity',
+    'timeSlotLabel,الأقسام العربية,السبت,Saturday,,,,,',
+    'timeSlotLabel,الأقسام العربية,الاحد,Sunday,,,,,',
+    'timeSlot,,,,Dr. One,09:00,17:00,30,1',
+  ].join('\n');
+  for (const filename of ['labels.csv', undefined]) {
+    const data = parseGroupedImportFile(csv, filename);
+    assert.equal(data.timeSlotLabels.length, 2);
+    assert.equal(data.timeSlotLabels[0].serviceGroup, 'الأقسام العربية');
+    assert.equal(data.timeSlotLabels[0].name, 'السبت');
+    assert.equal(data.timeSlotLabels[0].day, 'Saturday');
+    assert.equal(data.timeSlotLabels[1].name, 'الاحد');
+    assert.equal(data.timeSlotLabels[1].day, 'Sunday');
+    assert.equal(data.timeSlots.length, 1);
+    assert.equal(data.timeSlots[0].startTime, '09:00');
+    assert.equal(data.timeSlots[0].endTime, '17:00');
+    assert.equal(data.timeSlots[0].duration, '30');
+    assert.equal(data.timeSlots[0].capacity, '1');
+  }
+});
+
+test('parseDayOfWeek handles Arabic spelling variants, prefixes, diacritics, invisibles, and digits', () => {
+  assert.equal(parseDayOfWeek('الاحد'), 0);
+  assert.equal(parseDayOfWeek('الإثنين'), 1);
+  assert.equal(parseDayOfWeek('الاربعاء'), 3);
+  assert.equal(parseDayOfWeek('يوم الأحد'), 0);
+  assert.equal(parseDayOfWeek('يوم الاربعاء'), 3);
+  assert.equal(parseDayOfWeek('السَّبْت'), 6);
+  assert.equal(parseDayOfWeek(' السبت\u200F\u00A0'), 6);
+  assert.equal(parseDayOfWeek('السبـــت'), 6);
+  assert.equal(parseDayOfWeek('٣'), 3);
+  assert.equal(parseDayOfWeek('٦'), 6);
+  assert.equal(parseDayOfWeek('\u200Eالجمعة\u200E'), 5);
+});
+
+test('normalizeImportMatchKey matches visually identical group names', () => {
+  const stored = normalizeImportMatchKey('الأقسام العربية');
+  assert.equal(normalizeImportMatchKey('  الأقسام\u200F العربية\u00A0'), stored);
+  assert.equal(normalizeImportMatchKey('\uFEFFالأقسام   العربية'), stored);
+  assert.equal(normalizeImportMatchKey('الأقسام\u200B العربية'), stored);
+  assert.equal(normalizeImportMatchKey('الأقـــسام العربية'), stored);
+  assert.notEqual(normalizeImportMatchKey('English Departments'), stored);
+});
+
+test('label lookups normalize invisible characters and custom label aliases', () => {
+  const labels = [{ name: 'السبت', day: 'Saturday', serviceGroup: 'الأقسام العربية' }];
+  assert.equal(resolveTimeSlotDay(' السبت\u200F ', labels), 6);
+  assert.equal(findTimeSlotLabelDay('السبت\u00A0', ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'السبت']), 6);
+
+  const data = normalizeGroupedImport({
+    timeSlotLabels: [
+      { label_name: 'الاحد', day_name: 'Sunday', service_group_name: 'الأقسام العربية' },
+    ],
+    serviceGroups: [{ service_group_name: 'الأقسام العربية' }],
+  });
+  assert.equal(data.serviceGroups[0].name, 'الأقسام العربية');
+  assert.equal(data.timeSlotLabels[0].name, 'الاحد');
+  assert.equal(data.timeSlotLabels[0].day, 'Sunday');
+  assert.equal(data.timeSlotLabels[0].serviceGroup, 'الأقسام العربية');
 });
