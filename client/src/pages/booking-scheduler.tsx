@@ -378,11 +378,15 @@ export default function BookingScheduler() {
       try {
         const data = parseGroupedImportFile(text, file.name);
         const total =
-          data.serviceGroups.length + data.services.length + data.providers.length + data.timeSlots.length;
+          data.serviceGroups.length +
+          data.services.length +
+          data.providers.length +
+          data.timeSlots.length +
+          data.timeSlotLabels.length;
         setImportAllFileName(file.name);
         if (total === 0) {
           setImportAllData(null);
-          setImportAllError("No service groups, services, providers, or time slots were found in the file.");
+          setImportAllError("No service groups, services, providers, time slots, or time slot labels were found in the file.");
           return;
         }
         setImportAllData(data);
@@ -416,10 +420,13 @@ export default function BookingScheduler() {
 
   // Get effective slot labels for time slot operations
   // Priority: selectedService (if filtered) > selectedDepartment's service > default weekdays
-  const activeServiceForSlots = selectedService 
+  const selectedServiceFresh = selectedService
+    ? services.find(s => s.id === selectedService.id) ?? selectedService
+    : null;
+  const activeServiceForSlots = selectedServiceFresh
     || (selectedDepartment?.serviceId ? services.find(s => s.id === selectedDepartment.serviceId) : null);
-  const serviceSlotLabelsForDropdown = activeServiceForSlots?.slotLabels?.length 
-    ? activeServiceForSlots.slotLabels 
+  const serviceSlotLabelsForDropdown = activeServiceForSlots?.slotLabels?.length
+    ? activeServiceForSlots.slotLabels
     : DAY_NAMES;
 
   const { data: staff = [], isLoading: loadingStaff } = useQuery<BookingStaff[]>({
@@ -739,8 +746,12 @@ export default function BookingScheduler() {
       const counts = result.imported || {};
       const errors: string[] = Array.isArray(result.errors) ? result.errors : [];
       const importedTotal =
-        (counts.serviceGroups ?? 0) + (counts.services ?? 0) + (counts.providers ?? 0) + (counts.timeSlots ?? 0);
-      const summary = `${counts.serviceGroups ?? 0} service group(s), ${counts.services ?? 0} service(s), ${counts.providers ?? 0} provider(s), ${counts.timeSlots ?? 0} time slot(s)`;
+        (counts.serviceGroups ?? 0) +
+        (counts.services ?? 0) +
+        (counts.providers ?? 0) +
+        (counts.timeSlots ?? 0) +
+        (counts.timeSlotLabels ?? 0);
+      const summary = `${counts.serviceGroups ?? 0} service group(s), ${counts.services ?? 0} service(s), ${counts.providers ?? 0} provider(s), ${counts.timeSlots ?? 0} time slot(s), ${counts.timeSlotLabels ?? 0} time slot label(s)`;
       const detail = errors.length
         ? `${errors.length} item(s) rejected: ${errors.slice(0, 2).join('; ')}${errors.length > 2 ? '…' : ''}`
         : undefined;
@@ -1167,7 +1178,8 @@ export default function BookingScheduler() {
     ? importAllData.serviceGroups.length +
       importAllData.services.length +
       importAllData.providers.length +
-      importAllData.timeSlots.length
+      importAllData.timeSlots.length +
+      importAllData.timeSlotLabels.length
     : 0;
 
   return (
@@ -1953,7 +1965,7 @@ export default function BookingScheduler() {
                           <div className="flex items-center justify-between">
                             <div className="flex items-center gap-2">
                               <Clock className="h-4 w-4 text-muted-foreground" />
-                              <span className="font-medium">{serviceSlotLabelsForDropdown[slot.dayOfWeek] || `Slot ${slot.dayOfWeek}`}</span>
+                              <span className="font-medium">{serviceSlotLabelsForDropdown[slot.dayOfWeek] || DAY_NAMES[slot.dayOfWeek] || `Slot ${slot.dayOfWeek}`}</span>
                             </div>
                             <Button
                               variant="ghost"
@@ -2619,12 +2631,18 @@ export default function BookingScheduler() {
 
             {importAllData && importAllTotal > 0 && (
               <div className="space-y-3">
-                <div className="grid grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   <div className="rounded-md border p-2 text-center">
                     <div className="text-lg font-semibold" data-testid="count-import-service-groups">
                       {importAllData.serviceGroups.length}
                     </div>
                     <div className="text-xs text-muted-foreground">Service Groups</div>
+                  </div>
+                  <div className="rounded-md border p-2 text-center">
+                    <div className="text-lg font-semibold" data-testid="count-import-time-slot-labels">
+                      {importAllData.timeSlotLabels.length}
+                    </div>
+                    <div className="text-xs text-muted-foreground">Slot Labels</div>
                   </div>
                   <div className="rounded-md border p-2 text-center">
                     <div className="text-lg font-semibold" data-testid="count-import-services">
@@ -2745,6 +2763,41 @@ export default function BookingScheduler() {
                       {importAllData.providers.length > 5 && (
                         <p className="text-xs text-muted-foreground text-center py-1.5">
                           + {importAllData.providers.length - 5} more
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {importAllData.timeSlotLabels.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold">Time Slot Labels</p>
+                    <div className="border rounded-md overflow-hidden">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="h-8 text-xs">Service Group</TableHead>
+                            <TableHead className="h-8 text-xs">Day</TableHead>
+                            <TableHead className="h-8 text-xs">Custom Label</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {importAllData.timeSlotLabels.slice(0, 5).map((row, i) => (
+                            <TableRow key={i}>
+                              <TableCell className="py-1.5 text-xs">
+                                {row.serviceGroup || <span className="text-destructive">(missing)</span>}
+                              </TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">{String(row.day)}</TableCell>
+                              <TableCell className="py-1.5 text-xs">
+                                {row.name || <span className="text-destructive">(missing label)</span>}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                      {importAllData.timeSlotLabels.length > 5 && (
+                        <p className="text-xs text-muted-foreground text-center py-1.5">
+                          + {importAllData.timeSlotLabels.length - 5} more
                         </p>
                       )}
                     </div>

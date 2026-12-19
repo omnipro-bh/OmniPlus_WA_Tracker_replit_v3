@@ -35,6 +35,8 @@ export interface GroupedImportProvider {
 
 export interface GroupedImportTimeSlot {
   day: string | number;
+  /** Resolved 0=Sunday..6=Saturday when the day is known at parse time. */
+  dayOfWeek?: number;
   startTime: string;
   endTime: string;
   duration?: string | number;
@@ -45,11 +47,21 @@ export interface GroupedImportTimeSlot {
   providerIndex?: number;
 }
 
+export interface GroupedImportTimeSlotLabel {
+  /** Custom label shown to users, e.g. "السبت". */
+  name: string;
+  /** Canonical day key, e.g. "Saturday" or 6. */
+  day: string | number;
+  /** Name of the service group whose slot labels are updated. */
+  serviceGroup?: string;
+}
+
 export interface GroupedImportData {
   serviceGroups: GroupedImportServiceGroup[];
   services: GroupedImportService[];
   providers: GroupedImportProvider[];
   timeSlots: GroupedImportTimeSlot[];
+  timeSlotLabels: GroupedImportTimeSlotLabel[];
 }
 
 type SectionKey = keyof GroupedImportData;
@@ -86,6 +98,78 @@ export function parseDayOfWeek(value: unknown): number | null {
     return numeric >= 0 && numeric <= 6 ? numeric : null;
   }
   return null;
+}
+
+/** Canonical English weekday names, indexed 0=Sunday..6=Saturday. */
+export const DEFAULT_DAY_NAMES = [
+  "Sunday",
+  "Monday",
+  "Tuesday",
+  "Wednesday",
+  "Thursday",
+  "Friday",
+  "Saturday",
+] as const;
+
+/** Build a custom label -> day lookup from imported `timeSlotLabel` rows. */
+export function buildTimeSlotLabelDayMap(
+  labels: GroupedImportTimeSlotLabel[]
+): Map<string, number> {
+  const map = new Map<string, number>();
+  for (const label of labels) {
+    const name = typeof label.name === "string" ? label.name.trim() : "";
+    const day = parseDayOfWeek(label.day);
+    if (!name || day === null) continue;
+    const key = name.toLowerCase();
+    const existing = map.get(key);
+    if (existing === undefined) {
+      map.set(key, day);
+    } else if (existing !== day) {
+      // The same label points at two different days; do not guess globally.
+      map.delete(key);
+    }
+  }
+  return map;
+}
+
+/** Resolve a slot day from a canonical key or an imported custom label. */
+export function resolveTimeSlotDay(
+  value: unknown,
+  labels: GroupedImportTimeSlotLabel[] = []
+): number | null {
+  const direct = parseDayOfWeek(value);
+  if (direct !== null) return direct;
+  if (typeof value !== "string") return null;
+  return buildTimeSlotLabelDayMap(labels).get(value.trim().toLowerCase()) ?? null;
+}
+
+/** Find a day by matching a value against a 7-entry slot label array. */
+export function findTimeSlotLabelDay(
+  value: unknown,
+  labels: Array<string | null | undefined> | null | undefined
+): number | null {
+  if (!labels || typeof value !== "string") return null;
+  const wanted = value.trim().toLowerCase();
+  if (!wanted) return null;
+  for (let day = 0; day < labels.length && day < 7; day++) {
+    const label = labels[day];
+    if (typeof label === "string" && label.trim().toLowerCase() === wanted) return day;
+  }
+  return null;
+}
+
+/** Fill in `dayOfWeek` on time slots using imported custom labels. */
+function finalizeGroupedImport(data: GroupedImportData): GroupedImportData {
+  const labelMap = buildTimeSlotLabelDayMap(data.timeSlotLabels);
+  for (const slot of data.timeSlots) {
+    if (slot.dayOfWeek !== undefined) continue;
+    const direct = parseDayOfWeek(slot.day);
+    const custom =
+      typeof slot.day === "string" ? labelMap.get(slot.day.trim().toLowerCase()) : undefined;
+    const resolved = custom ?? direct;
+    if (resolved !== null && resolved !== undefined) slot.dayOfWeek = resolved;
+  }
+  return data;
 }
 
 function isRecord(value: unknown): value is UnknownRecord {
@@ -212,6 +296,27 @@ function normalizeTimeSlotRow(raw: unknown, fallbackProvider?: string): GroupedI
   });
 }
 
+function normalizeTimeSlotLabelRow(
+  raw: unknown,
+  fallbackGroup?: string
+): GroupedImportTimeSlotLabel {
+  if (!isRecord(raw)) return { name: "", day: "" };
+  const dayValue = pick(raw, ["day", "dayOfWeek", "day_of_week", "weekday"]);
+  const day = typeof dayValue === "number" ? dayValue : (toText(dayValue) ?? "");
+  return omitUndefined({
+    name:
+      toText(pick(raw, [
+        "name", "label", "timeSlotLabel", "time_slot_label", "slotLabel", "slot_label", "customLabel",
+      ])) ?? "",
+    day,
+    serviceGroup:
+      toText(pick(raw, [
+        "serviceGroup", "service_group", "serviceGroupName", "service_group_name",
+        "group", "groupName", "group_name",
+      ])) ?? fallbackGroup,
+  });
+}
+
 function findSectionEntry(
   root: UnknownRecord,
   keys: string[],
@@ -248,13 +353,19 @@ export function normalizeGroupedImport(raw: unknown): GroupedImportData {
   const rawServices = findSectionEntry(raw, ["services", "departments"], "services").value;
   const rawProviders = findSectionEntry(raw, ["providers", "staff"], "providers").value;
   const rawTimeSlots = findSectionEntry(raw, ["timeSlots", "time_slots", "slots"], "timeSlots").value;
+  const rawTimeSlotLabels = findSectionEntry(
+    raw,
+    ["timeSlotLabels", "time_slot_labels", "slotLabels", "slot_labels"],
+    "timeSlotLabels"
+  ).value;
 
   const serviceGroups: GroupedImportServiceGroup[] = [];
   const pendingServices: Array<{ raw: unknown; fallbackGroup?: string }> = [];
   const pendingProviders: Array<{ raw: unknown; fallbackService?: string }> = [];
   const pendingTimeSlots: Array<{ raw: unknown; fallbackProvider?: string }> = [];
+  const pendingTimeSlotLabels: Array<{ raw: unknown; fallbackGroup?: string }> = [];
 
-  // 1. Service Groups (top-level), collecting nested services.
+  // 1. Service Groups (top-level), collecting nested services and labels.
   for (const rawGroup of rawGroups) {
     const group = normalizeServiceGroupRow(rawGroup);
     serviceGroups.push(group);
@@ -265,10 +376,21 @@ export function normalizeGroupedImport(raw: unknown): GroupedImportData {
           pendingServices.push({ raw: nestedService, fallbackGroup: group.name || undefined });
         }
       }
+      const nestedLabels = pick(rawGroup, [
+        "timeSlotLabels", "time_slot_labels", "slotLabels", "slot_labels",
+      ]);
+      if (Array.isArray(nestedLabels)) {
+        for (const nestedLabel of nestedLabels) {
+          pendingTimeSlotLabels.push({ raw: nestedLabel, fallbackGroup: group.name || undefined });
+        }
+      }
     }
   }
   for (const rawService of rawServices) {
     pendingServices.push({ raw: rawService });
+  }
+  for (const rawLabel of rawTimeSlotLabels) {
+    pendingTimeSlotLabels.push({ raw: rawLabel });
   }
 
   // 2. Services, collecting nested providers.
@@ -313,7 +435,13 @@ export function normalizeGroupedImport(raw: unknown): GroupedImportData {
     timeSlots.push(normalizeTimeSlotRow(entry.raw, entry.fallbackProvider));
   }
 
-  return { serviceGroups, services, providers, timeSlots };
+  // 5. Custom time-slot labels (day -> label) for service groups.
+  const timeSlotLabels: GroupedImportTimeSlotLabel[] = [];
+  for (const entry of pendingTimeSlotLabels) {
+    timeSlotLabels.push(normalizeTimeSlotLabelRow(entry.raw, entry.fallbackGroup));
+  }
+
+  return finalizeGroupedImport({ serviceGroups, services, providers, timeSlots, timeSlotLabels });
 }
 
 function mapSectionType(value: string): SectionKey | null {
@@ -321,6 +449,9 @@ function mapSectionType(value: string): SectionKey | null {
   if (["servicegroup", "servicegroups", "group", "groups"].includes(normalized)) return "serviceGroups";
   if (["service", "services", "department", "departments"].includes(normalized)) return "services";
   if (["provider", "providers", "staff", "staffmember", "staffmembers"].includes(normalized)) return "providers";
+  if (["timeslotlabel", "timeslotlabels", "slotlabel", "slotlabels", "daylabel", "daylabels"].includes(normalized)) {
+    return "timeSlotLabels";
+  }
   if (["slot", "slots", "timeslot", "timeslots", "availability"].includes(normalized)) return "timeSlots";
   return null;
 }
@@ -426,6 +557,16 @@ function mapTimeSlotCells(cells: Record<string, string>): GroupedImportTimeSlot 
   });
 }
 
+function mapTimeSlotLabelCells(cells: Record<string, string>): GroupedImportTimeSlotLabel {
+  return omitUndefined({
+    name: readCell(cells, [
+      "name", "label", "timeslotlabel", "slotlabel", "customlabel", "title",
+    ]) ?? "",
+    day: readCell(cells, ["day", "dayofweek", "weekday"]) ?? "",
+    serviceGroup: readCell(cells, ["servicegroup", "group", "groupname", "branch"]),
+  });
+}
+
 function rowToCells(headers: string[], row: string[]): Record<string, string> {
   const cells: Record<string, string> = {};
   headers.forEach((header, index) => {
@@ -435,14 +576,14 @@ function rowToCells(headers: string[], row: string[]): Record<string, string> {
 }
 
 /**
- * Parse a CSV that holds all four sections.
+ * Parse a CSV that holds all grouped-import sections.
  *
  * Accepted layouts:
  * 1. Flat table with a `type` (or `section`) column whose values are
- *    serviceGroup / service / provider / timeSlot.
+ *    serviceGroup / service / provider / timeSlot / timeSlotLabel.
  * 2. Section blocks introduced by a header row such as `[serviceGroups]`,
- *    `[services]`, `[providers]`, `[timeSlots]` (or `Services:`, etc.), each
- *    followed by its own column header row.
+ *    `[services]`, `[providers]`, `[timeSlots]`, `[timeSlotLabels]`
+ *    (or `Services:`, etc.), each followed by its own column header row.
  */
 export function parseGroupedImportCsv(text: string): GroupedImportData {
   const rows = parseCsvRows(text);
@@ -460,7 +601,13 @@ export function parseGroupedImportCsv(text: string): GroupedImportData {
   };
 
   const hasSectionHeaders = rows.some((row) => sectionHeaderFor(row) !== null);
-  const result: GroupedImportData = { serviceGroups: [], services: [], providers: [], timeSlots: [] };
+  const result: GroupedImportData = {
+    serviceGroups: [],
+    services: [],
+    providers: [],
+    timeSlots: [],
+    timeSlotLabels: [],
+  };
 
   if (hasSectionHeaders) {
     let currentSection: SectionKey | null = null;
@@ -474,7 +621,7 @@ export function parseGroupedImportCsv(text: string): GroupedImportData {
         continue;
       }
       if (!currentSection) {
-        throw new Error(`Row ${i + 1}: Data must appear under a [serviceGroups], [services], [providers], or [timeSlots] section.`);
+        throw new Error(`Row ${i + 1}: Data must appear under a [serviceGroups], [services], [providers], [timeSlots], or [timeSlotLabels] section.`);
       }
       if (!headers) {
         headers = row.map(canonicalHeader);
@@ -484,9 +631,10 @@ export function parseGroupedImportCsv(text: string): GroupedImportData {
       if (currentSection === "serviceGroups") result.serviceGroups.push(mapServiceGroupCells(cells));
       else if (currentSection === "services") result.services.push(mapServiceCells(cells));
       else if (currentSection === "providers") result.providers.push(mapProviderCells(cells));
+      else if (currentSection === "timeSlotLabels") result.timeSlotLabels.push(mapTimeSlotLabelCells(cells));
       else result.timeSlots.push(mapTimeSlotCells(cells));
     }
-    return result;
+    return finalizeGroupedImport(result);
   }
 
   // Flat table: a type/section column is required.
@@ -496,7 +644,7 @@ export function parseGroupedImportCsv(text: string): GroupedImportData {
   );
   if (!typeColumn) {
     throw new Error(
-      'CSV must include a "type" column (serviceGroup, service, provider, timeSlot) or section headers like [serviceGroups], [services], [providers], and [timeSlots].'
+      'CSV must include a "type" column (serviceGroup, service, provider, timeSlot, timeSlotLabel) or section headers like [serviceGroups], [services], [providers], [timeSlots], and [timeSlotLabels].'
     );
   }
 
@@ -506,15 +654,16 @@ export function parseGroupedImportCsv(text: string): GroupedImportData {
     const section = mapSectionType(rawType);
     if (!section) {
       throw new Error(
-        `Row ${i + 1}: Unknown type "${rawType.trim()}". Use serviceGroup, service, provider, or timeSlot.`
+        `Row ${i + 1}: Unknown type "${rawType.trim()}". Use serviceGroup, service, provider, timeSlot, or timeSlotLabel.`
       );
     }
     if (section === "serviceGroups") result.serviceGroups.push(mapServiceGroupCells(cells));
     else if (section === "services") result.services.push(mapServiceCells(cells));
     else if (section === "providers") result.providers.push(mapProviderCells(cells));
+    else if (section === "timeSlotLabels") result.timeSlotLabels.push(mapTimeSlotLabelCells(cells));
     else result.timeSlots.push(mapTimeSlotCells(cells));
   }
-  return result;
+  return finalizeGroupedImport(result);
 }
 
 /** Parse JSON text containing the grouped import object. */
@@ -564,7 +713,11 @@ export const GROUPED_IMPORT_JSON_SAMPLE = JSON.stringify(
     ],
     timeSlots: [
       { provider: "Dr. Abrar Haider", day: "Sunday", startTime: "08:00", endTime: "23:00", duration: 30, capacity: 1 },
-      { provider: "Dr. Sara Ali", day: "Monday", startTime: "09:00", endTime: "17:00", duration: 30, capacity: 2 },
+      { provider: "Dr. Sara Ali", day: "السبت", startTime: "09:00", endTime: "17:00", duration: 30, capacity: 2 },
+    ],
+    timeSlotLabels: [
+      { name: "الأحد", day: "Sunday", serviceGroup: "Eng_Service" },
+      { name: "السبت", day: "Saturday", serviceGroup: "Eng_Service" },
     ],
   },
   null,
@@ -579,6 +732,8 @@ export const GROUPED_IMPORT_CSV_SAMPLE = [
   sampleCsvRow(["service", "Dental", "Dental checkups", "Eng_Service", "", "", "", "", "", "", "", "", ""]),
   sampleCsvRow(["provider", "Dr. Abrar Haider", "General practitioner", "", "1234567890", "abrar@example.com", "General Medicine", "", "", "", "", "", ""]),
   sampleCsvRow(["provider", "Dr. Sara Ali", "Dental surgeon", "", "", "", "Dental", "", "", "", "", "", ""]),
+  sampleCsvRow(["timeSlotLabel", "الأحد", "", "Eng_Service", "", "", "", "", "Sunday", "", "", "", ""]),
+  sampleCsvRow(["timeSlotLabel", "السبت", "", "Eng_Service", "", "", "", "", "Saturday", "", "", "", ""]),
   sampleCsvRow(["timeSlot", "", "", "", "", "", "", "Dr. Abrar Haider", "Sunday", "08:00", "23:00", "30", "1"]),
-  sampleCsvRow(["timeSlot", "", "", "", "", "", "", "Dr. Sara Ali", "Monday", "09:00", "17:00", "30", "2"]),
+  sampleCsvRow(["timeSlot", "", "", "", "", "", "", "Dr. Sara Ali", "السبت", "09:00", "17:00", "30", "2"]),
 ].join("\n");

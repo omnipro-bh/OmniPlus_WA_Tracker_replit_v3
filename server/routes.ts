@@ -25,7 +25,7 @@ import { computePageAccess, sanitizePageAccessOverrides, allPagesAllowed } from 
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
-import { normalizeGroupedImport, parseDayOfWeek } from "@shared/booking-import";
+import { DEFAULT_DAY_NAMES, findTimeSlotLabelDay, normalizeGroupedImport, parseDayOfWeek } from "@shared/booking-import";
 import { z } from "zod";
 import type { InsertUser, InsertChannel, InsertTemplate, InsertJob, InsertMessage, InsertWorkflow, InsertOfflinePayment, InsertPlan } from "@shared/schema";
 import { 
@@ -6412,8 +6412,11 @@ export function registerRoutes(app: Express) {
         services: serviceRows,
         providers: providerRows,
         timeSlots: slotRows,
+        timeSlotLabels: labelRows,
       } = data;
-      if (groupRows.length + serviceRows.length + providerRows.length + slotRows.length === 0) {
+      if (
+        groupRows.length + serviceRows.length + providerRows.length + slotRows.length + labelRows.length === 0
+      ) {
         return res.status(400).json({ error: "No data to import" });
       }
 
@@ -6467,6 +6470,68 @@ export function registerRoutes(app: Express) {
           await ensureGroup(name, row.description);
         } catch {
           errors.push(`Service group ${i + 1}: Failed to create service group "${name}"`);
+        }
+      }
+
+      // 1b. Custom time-slot labels (day -> label) for service groups.
+      const labelsByGroup = new Map<number, Map<number, string>>();
+      for (let i = 0; i < labelRows.length; i++) {
+        const row = labelRows[i];
+        const label = (row.name || "").toString().trim();
+        if (!label) {
+          errors.push(`Time slot label ${i + 1}: Label is required`);
+          continue;
+        }
+        const dayOfWeek = parseDayOfWeek(row.day);
+        if (dayOfWeek === null) {
+          errors.push(`Time slot label ${i + 1}: Invalid day of week`);
+          continue;
+        }
+
+        const groupRef = row.serviceGroup?.trim();
+        let groupId: number | null = defaultGroupId;
+        if (groupRef) {
+          try {
+            groupId = await ensureGroup(groupRef);
+          } catch {
+            errors.push(`Time slot label ${i + 1}: Failed to create service group "${groupRef}"`);
+            continue;
+          }
+        }
+        if (groupId === null) {
+          errors.push(`Time slot label ${i + 1}: Service group is required`);
+          continue;
+        }
+
+        let dayLabels = labelsByGroup.get(groupId);
+        if (!dayLabels) {
+          dayLabels = new Map<number, string>();
+          labelsByGroup.set(groupId, dayLabels);
+        }
+        dayLabels.set(dayOfWeek, label);
+      }
+
+      let appliedTimeSlotLabels = 0;
+      for (const [groupId, dayLabels] of Array.from(labelsByGroup.entries())) {
+        const group = await storage.getBookingService(groupId);
+        if (!group) {
+          errors.push(`Time slot labels: Service group ${groupId} was not found`);
+          continue;
+        }
+        const slotLabels = Array.from({ length: 7 }, (_, day) => {
+          const existing = group.slotLabels?.[day];
+          return typeof existing === "string" && existing.trim()
+            ? existing.trim()
+            : DEFAULT_DAY_NAMES[day];
+        });
+        for (const [day, label] of Array.from(dayLabels.entries())) {
+          slotLabels[day] = label;
+        }
+        try {
+          await storage.updateBookingService(groupId, { slotLabels });
+          appliedTimeSlotLabels += dayLabels.size;
+        } catch {
+          errors.push(`Time slot labels: Failed to update service group "${group.name}"`);
         }
       }
 
@@ -6577,11 +6642,6 @@ export function registerRoutes(app: Express) {
       // 4. Time slots — must reference an existing provider by name
       for (let i = 0; i < slotRows.length; i++) {
         const row = slotRows[i];
-        const dayOfWeek = parseDayOfWeek(row.day);
-        if (dayOfWeek === null) {
-          errors.push(`Time slot ${i + 1}: Invalid day of week`);
-          continue;
-        }
         const startTime = (row.startTime || "").toString().trim();
         const endTime = (row.endTime || "").toString().trim();
         if (!startTime || !endTime) {
@@ -6608,6 +6668,20 @@ export function registerRoutes(app: Express) {
           continue;
         }
 
+        let dayOfWeek: number | null =
+          row.dayOfWeek !== undefined ? row.dayOfWeek : parseDayOfWeek(row.day);
+        if (dayOfWeek === null) {
+          const dept = await storage.getBookingDepartment(staff.departmentId);
+          if (dept?.serviceId) {
+            const group = await storage.getBookingService(dept.serviceId);
+            dayOfWeek = findTimeSlotLabelDay(row.day, group?.slotLabels);
+          }
+        }
+        if (dayOfWeek === null) {
+          errors.push(`Time slot ${i + 1}: Invalid day of week`);
+          continue;
+        }
+
         const slotDuration = parseInt(String(row.duration ?? "30"), 10);
         const capacity = parseInt(String(row.capacity ?? "1"), 10);
         try {
@@ -6631,6 +6705,7 @@ export function registerRoutes(app: Express) {
           services: createdServices.length,
           providers: createdProviders.length,
           timeSlots: createdSlots.length,
+          timeSlotLabels: appliedTimeSlotLabels,
         },
         errors,
       });

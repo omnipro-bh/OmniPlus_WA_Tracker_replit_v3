@@ -4,19 +4,22 @@ import assert from 'node:assert/strict';
 import {
   GROUPED_IMPORT_CSV_SAMPLE,
   GROUPED_IMPORT_JSON_SAMPLE,
+  findTimeSlotLabelDay,
   normalizeGroupedImport,
   parseDayOfWeek,
   parseGroupedImportCsv,
   parseGroupedImportFile,
   parseGroupedImportJson,
+  resolveTimeSlotDay,
 } from '../shared/booking-import';
 
-test('JSON sample parses all four sections with expected counts', () => {
+test('JSON sample parses all five sections with expected counts', () => {
   const data = parseGroupedImportFile(GROUPED_IMPORT_JSON_SAMPLE, 'sample.json');
   assert.equal(data.serviceGroups.length, 2);
   assert.equal(data.services.length, 2);
   assert.equal(data.providers.length, 2);
   assert.equal(data.timeSlots.length, 2);
+  assert.equal(data.timeSlotLabels.length, 2);
   assert.equal(data.serviceGroups[0].name, 'Ara_service');
   assert.equal(data.serviceGroups[0].description, 'Arabic services');
   assert.equal(data.serviceGroups[1].name, 'Eng_Service');
@@ -27,6 +30,13 @@ test('JSON sample parses all four sections with expected counts', () => {
   assert.equal(data.providers[0].description, 'General practitioner');
   assert.equal(data.providers[1].description, 'Dental surgeon');
   assert.equal(data.timeSlots[0].day, 'Sunday');
+  assert.equal(data.timeSlots[0].dayOfWeek, 0);
+  assert.equal(data.timeSlots[1].day, 'السبت');
+  assert.equal(data.timeSlots[1].dayOfWeek, 6);
+  assert.equal(data.timeSlotLabels[0].name, 'الأحد');
+  assert.equal(data.timeSlotLabels[0].day, 'Sunday');
+  assert.equal(data.timeSlotLabels[0].serviceGroup, 'Eng_Service');
+  assert.equal(data.timeSlotLabels[1].name, 'السبت');
   assert.equal(data.timeSlots[0].startTime, '08:00');
   assert.equal(data.timeSlots[0].endTime, '23:00');
   assert.equal(data.timeSlots[0].duration, 30);
@@ -128,7 +138,7 @@ test('invalid JSON and blank files throw friendly errors', () => {
   assert.throws(() => parseGroupedImportFile('{ invalid', 'file.json'), /Invalid JSON/);
 });
 
-test('CSV sample with type column parses all four sections', () => {
+test('CSV sample with type column parses all five sections', () => {
   const data = parseGroupedImportFile(GROUPED_IMPORT_CSV_SAMPLE, 'sample.csv');
   assert.equal(data.serviceGroups.length, 2);
   assert.equal(data.serviceGroups[0].name, 'Ara_service');
@@ -141,9 +151,20 @@ test('CSV sample with type column parses all four sections', () => {
   assert.equal(data.providers[0].description, 'General practitioner');
   assert.equal(data.providers[0].service, 'General Medicine');
   assert.equal(data.providers[1].description, 'Dental surgeon');
+  assert.equal(data.timeSlotLabels.length, 2);
+  assert.equal(data.timeSlotLabels[0].name, 'الأحد');
+  assert.equal(data.timeSlotLabels[0].day, 'Sunday');
+  assert.equal(data.timeSlotLabels[0].serviceGroup, 'Eng_Service');
+  assert.equal(data.timeSlotLabels[1].name, 'السبت');
+  assert.equal(data.timeSlotLabels[1].day, 'Saturday');
+  assert.equal(data.timeSlotLabels[1].serviceGroup, 'Eng_Service');
   assert.equal(data.timeSlots.length, 2);
   assert.equal(data.timeSlots[0].provider, 'Dr. Abrar Haider');
   assert.equal(data.timeSlots[0].day, 'Sunday');
+  assert.equal(data.timeSlots[0].dayOfWeek, 0);
+  assert.equal(data.timeSlots[1].provider, 'Dr. Sara Ali');
+  assert.equal(data.timeSlots[1].day, 'السبت');
+  assert.equal(data.timeSlots[1].dayOfWeek, 6);
   assert.equal(data.timeSlots[0].startTime, '08:00');
   assert.equal(data.timeSlots[0].endTime, '23:00');
   assert.equal(data.timeSlots[0].duration, '30');
@@ -216,6 +237,88 @@ test('section-block CSV parses per-section headers', () => {
   assert.equal(data.timeSlots.length, 1);
   assert.equal(data.timeSlots[0].provider, 'Dr. Abrar Haider');
   assert.equal(data.timeSlots[0].day, 'Sunday');
+});
+
+test('CSV timeSlotLabel rows map custom labels and timeSlot rows accept either form', () => {
+  const csv = [
+    'type,name,description,serviceGroup,phone,email,service,provider,day,startTime,endTime,duration,capacity',
+    'serviceGroup,Ara_service,Arabic services,,,,,,,,,,',
+    'service,General Medicine,Consultations,Ara_service,,,,,,,,,',
+    'provider,Dr. One,,,123,one@example.com,General Medicine,,,,,,',
+    'timeSlotLabel,السبت,,Ara_service,,,,,Saturday,,,,',
+    'timeSlotLabel,الأحد,,Ara_service,,,,,Sunday,,,,',
+    'timeSlot,,,,,,,Dr. One,السبت,09:00,17:00,30,1',
+    'timeSlot,,,,,,,Dr. One,Sunday,10:00,18:00,45,2',
+  ].join('\n');
+  const data = parseGroupedImportCsv(csv);
+  assert.equal(data.timeSlotLabels.length, 2);
+  assert.deepEqual(data.timeSlotLabels[0], {
+    name: 'السبت',
+    day: 'Saturday',
+    serviceGroup: 'Ara_service',
+  });
+  assert.equal(data.timeSlots.length, 2);
+  assert.equal(data.timeSlots[0].day, 'السبت');
+  assert.equal(data.timeSlots[0].dayOfWeek, 6);
+  assert.equal(data.timeSlots[0].startTime, '09:00');
+  assert.equal(data.timeSlots[1].day, 'Sunday');
+  assert.equal(data.timeSlots[1].dayOfWeek, 0);
+  assert.equal(data.timeSlots[1].duration, '45');
+});
+
+test('section-block CSV supports [timeSlotLabels] and custom label lookup', () => {
+  const csv = [
+    '[serviceGroups]',
+    'name,description',
+    'Ara_service,Arabic services',
+    '[services]',
+    'name,serviceGroup',
+    'General Medicine,Ara_service',
+    '[providers]',
+    'name,service',
+    'Dr. One,General Medicine',
+    '[timeSlotLabels]',
+    'name,day,serviceGroup',
+    'السبت,Saturday,Ara_service',
+    '[timeSlots]',
+    'day,startTime,endTime,duration,capacity,provider',
+    'السبت,09:00,17:00,30,1,Dr. One',
+  ].join('\n');
+  const data = parseGroupedImportCsv(csv);
+  assert.equal(data.timeSlotLabels.length, 1);
+  assert.equal(data.timeSlotLabels[0].name, 'السبت');
+  assert.equal(data.timeSlotLabels[0].day, 'Saturday');
+  assert.equal(data.timeSlotLabels[0].serviceGroup, 'Ara_service');
+  assert.equal(data.timeSlots.length, 1);
+  assert.equal(data.timeSlots[0].dayOfWeek, 6);
+});
+
+test('JSON timeSlotLabels support aliases and nested group labels', () => {
+  const data = normalizeGroupedImport({
+    serviceGroups: [{ name: 'Ara_service', timeSlotLabels: [{ name: 'السبت', day: 'Saturday' }] }],
+    time_slot_labels: [{ label: 'الأحد', weekday: 'Sunday', group_name: 'Ara_service' }],
+    timeSlots: [
+      { day: 'السبت', start: '09:00', to: '17:00', provider: 'Dr. One' },
+      { day: 'Monday', start: '10:00', to: '18:00', provider: 'Dr. One' },
+    ],
+  });
+  assert.equal(data.timeSlotLabels.length, 2);
+  assert.equal(data.timeSlotLabels[0].serviceGroup, 'Ara_service');
+  assert.equal(data.timeSlotLabels[1].name, 'الأحد');
+  assert.equal(data.timeSlotLabels[1].day, 'Sunday');
+  assert.equal(data.timeSlotLabels[1].serviceGroup, 'Ara_service');
+  assert.equal(data.timeSlots[0].dayOfWeek, 6);
+  assert.equal(data.timeSlots[1].dayOfWeek, 1);
+});
+
+test('resolveTimeSlotDay and findTimeSlotLabelDay handle custom labels', () => {
+  const labels = [{ name: 'السبت', day: 'Saturday', serviceGroup: 'Ara_service' }];
+  assert.equal(resolveTimeSlotDay('السبت', labels), 6);
+  assert.equal(resolveTimeSlotDay('Saturday', labels), 6);
+  assert.equal(resolveTimeSlotDay('Funday', labels), null);
+  assert.equal(findTimeSlotLabelDay('السبت', ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'السبت']), 6);
+  assert.equal(findTimeSlotLabelDay('Monday', ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']), 1);
+  assert.equal(findTimeSlotLabelDay('Funday', ['Sunday']), null);
 });
 
 test('flat CSV without type column or section headers throws', () => {
