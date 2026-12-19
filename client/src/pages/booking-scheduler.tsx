@@ -27,7 +27,7 @@ import { BookingDetailDrawer } from "@/components/booking-detail-drawer";
 import { resolveCalcValues } from "@/lib/calc";
 import { Booking, CustomField } from "@/lib/booking-types";
 import { formatDateRangeLong, formatDateRangeShort, dayCount, formatDateTimeRangeLong, formatEndDayWindow, END_DAY_SAME } from "@/lib/booking-date";
-import { parseGroupedImportFile, GROUPED_IMPORT_CSV_SAMPLE, GROUPED_IMPORT_JSON_SAMPLE, type GroupedImportData } from "@shared/booking-import";
+import { parseGroupedImportFile, normalizeImportMatchKey, GROUPED_IMPORT_CSV_SAMPLE, GROUPED_IMPORT_JSON_SAMPLE, type GroupedImportData } from "@shared/booking-import";
 
 interface BookingService {
   id: number;
@@ -1181,6 +1181,29 @@ export default function BookingScheduler() {
       importAllData.timeSlots.length +
       importAllData.timeSlotLabels.length
     : 0;
+
+  const importAllImportedGroupNames = (() => {
+    if (!importAllData) return [] as string[];
+    const seen = new Set<string>();
+    const names: string[] = [];
+    const add = (raw?: string) => {
+      const name = (raw || '').trim();
+      const key = normalizeImportMatchKey(name);
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      names.push(name);
+    };
+    importAllData.serviceGroups.forEach((group) => add(group.name));
+    importAllData.services.forEach((service) => add(service.serviceGroup));
+    importAllData.timeSlotLabels.forEach((label) => add(label.serviceGroup));
+    return names;
+  })();
+  const importAllFallbackLabelGroup =
+    importAllImportedGroupNames.length === 1
+      ? importAllImportedGroupNames[0]
+      : selectedService?.name ?? null;
+  const importAllHasUngroupedLabels =
+    importAllData?.timeSlotLabels.some((row) => !row.serviceGroup?.trim()) ?? false;
 
   return (
     <div className="py-6 space-y-6">
@@ -2789,7 +2812,13 @@ export default function BookingScheduler() {
                           {importAllData.timeSlotLabels.slice(0, 5).map((row, i) => (
                             <TableRow key={i}>
                               <TableCell className="py-1.5 text-xs">
-                                {row.serviceGroup || <span className="text-destructive">(missing)</span>}
+                                {row.serviceGroup || (importAllFallbackLabelGroup ? (
+                                  <span className="text-muted-foreground" title="No serviceGroup on this row; labels apply to this group">
+                                    {importAllFallbackLabelGroup}
+                                  </span>
+                                ) : (
+                                  <span className="text-destructive">(missing)</span>
+                                ))}
                               </TableCell>
                               <TableCell className="py-1.5 text-xs text-muted-foreground">{String(row.day)}</TableCell>
                               <TableCell className="py-1.5 text-xs">
@@ -2805,6 +2834,13 @@ export default function BookingScheduler() {
                         </p>
                       )}
                     </div>
+                    {importAllHasUngroupedLabels && !importAllFallbackLabelGroup && (
+                      <p className="text-xs text-destructive">
+                        {importAllImportedGroupNames.length > 1
+                          ? "This file references multiple Service Groups. Select a Service Group or add serviceGroup to the label rows, or the label rows will be rejected."
+                          : "Select a Service Group or add serviceGroup to the label rows, or the label rows will be rejected."}
+                      </p>
+                    )}
                   </div>
                 )}
 

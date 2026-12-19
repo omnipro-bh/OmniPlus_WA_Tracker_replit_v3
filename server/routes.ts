@@ -25,7 +25,7 @@ import { computePageAccess, sanitizePageAccessOverrides, allPagesAllowed } from 
 import { getClientIp, checkIpThrottled, recordIpAttempt, checkTokenLocked, recordTokenFailure, recordTokenSuccess, checkWriteThrottled, recordWrite } from "./share-rate-limit";
 import { renderBookingTemplate, formatBookingDateRange } from "./booking-template";
 import { compileFormula, detectCalcCycle } from "@shared/calc-formula";
-import { DEFAULT_DAY_NAMES, findTimeSlotLabelDay, normalizeGroupedImport, normalizeImportMatchKey, parseDayOfWeek } from "@shared/booking-import";
+import { DEFAULT_DAY_NAMES, findTimeSlotLabelDay, normalizeGroupedImport, normalizeImportMatchKey, parseDayOfWeek, resolveTimeSlotLabelGroupTarget } from "@shared/booking-import";
 import { z } from "zod";
 import type { InsertUser, InsertChannel, InsertTemplate, InsertJob, InsertMessage, InsertWorkflow, InsertOfflinePayment, InsertPlan } from "@shared/schema";
 import { 
@@ -6474,67 +6474,8 @@ export function registerRoutes(app: Express) {
         }
       }
 
-      // 1b. Custom time-slot labels (day -> label) for service groups.
-      const labelsByGroup = new Map<number, Map<number, string>>();
-      for (let i = 0; i < labelRows.length; i++) {
-        const row = labelRows[i];
-        const label = (row.name || "").toString().trim();
-        if (!label) {
-          errors.push(`Time slot label ${i + 1}: Label is required`);
-          continue;
-        }
-        const dayOfWeek = parseDayOfWeek(row.day);
-        if (dayOfWeek === null) {
-          errors.push(`Time slot label ${i + 1}: Invalid day of week`);
-          continue;
-        }
-
-        const groupRef = row.serviceGroup?.trim();
-        let groupId: number | null = defaultGroupId;
-        if (groupRef) {
-          try {
-            groupId = await ensureGroup(groupRef);
-          } catch {
-            errors.push(`Time slot label ${i + 1}: Failed to create service group "${groupRef}"`);
-            continue;
-          }
-        }
-        if (groupId === null) {
-          errors.push(`Time slot label ${i + 1}: Service group is required`);
-          continue;
-        }
-
-        let dayLabels = labelsByGroup.get(groupId);
-        if (!dayLabels) {
-          dayLabels = new Map<number, string>();
-          labelsByGroup.set(groupId, dayLabels);
-        }
-        dayLabels.set(dayOfWeek, label);
-      }
-
-      let appliedTimeSlotLabels = 0;
-      for (const [groupId, dayLabels] of Array.from(labelsByGroup.entries())) {
-        const group = await storage.getBookingService(groupId);
-        if (!group) {
-          errors.push(`Time slot labels: Service group ${groupId} was not found`);
-          continue;
-        }
-        const slotLabels = Array.from({ length: 7 }, (_, day) => {
-          const existing = group.slotLabels?.[day];
-          return typeof existing === "string" && existing.trim()
-            ? existing.trim()
-            : DEFAULT_DAY_NAMES[day];
-        });
-        for (const [day, label] of Array.from(dayLabels.entries())) {
-          slotLabels[day] = label;
-        }
-        try {
-          await storage.updateBookingService(groupId, { slotLabels });
-          appliedTimeSlotLabels += dayLabels.size;
-        } catch {
-          errors.push(`Time slot labels: Failed to update service group "${group.name}"`);
-        }
-      }
+      // 1b. Custom time-slot labels (day -> label) for service groups are applied
+      // after services below so every group referenced by this import exists.
 
       // 2. Services (booking departments), linked to their service group by name
       for (let i = 0; i < serviceRows.length; i++) {
@@ -6573,6 +6514,99 @@ export function registerRoutes(app: Express) {
           if (!serviceByName.has(key)) serviceByName.set(key, dept);
         } catch {
           errors.push(`Service ${i + 1}: Failed to create service "${name}"`);
+        }
+      }
+
+      // 2b. Custom time-slot labels (day -> label) for service groups.
+      // Distinct Service Group names referenced anywhere in this import. Label
+      // rows that omit `serviceGroup` belong to the single group the import
+      // itself defines/references (e.g. a fresh 4-level import with no Service
+      // Group selected in the UI). Otherwise they fall back to the explicitly
+      // selected group (`serviceId`), then to the user's only existing group.
+      const importedGroupNames: string[] = [];
+      const importedGroupNameKeys = new Set<string>();
+      const collectImportedGroupName = (raw: unknown) => {
+        const name = (raw ?? "").toString().trim();
+        const key = normalizeImportMatchKey(name);
+        if (!key || importedGroupNameKeys.has(key)) return;
+        importedGroupNameKeys.add(key);
+        importedGroupNames.push(name);
+      };
+      for (const row of groupRows) collectImportedGroupName(row.name);
+      for (const row of serviceRows) collectImportedGroupName(row.serviceGroup);
+      for (const row of labelRows) collectImportedGroupName(row.serviceGroup);
+
+      const labelsByGroup = new Map<number, Map<number, string>>();
+      for (let i = 0; i < labelRows.length; i++) {
+        const row = labelRows[i];
+        const label = (row.name || "").toString().trim();
+        if (!label) {
+          errors.push(`Time slot label ${i + 1}: Label is required`);
+          continue;
+        }
+        const dayOfWeek = parseDayOfWeek(row.day);
+        if (dayOfWeek === null) {
+          errors.push(`Time slot label ${i + 1}: Invalid day of week`);
+          continue;
+        }
+
+        const target = resolveTimeSlotLabelGroupTarget({
+          rowGroupName: row.serviceGroup,
+          importedGroupNames,
+          hasSelectedGroup: defaultGroupId !== null,
+          existingGroupCount: existingGroups.length,
+        });
+        if (target.kind === "error") {
+          errors.push(`Time slot label ${i + 1}: ${target.message}`);
+          continue;
+        }
+        let groupId: number | null;
+        if (target.kind === "row" || target.kind === "imported") {
+          try {
+            groupId = await ensureGroup(target.groupName);
+          } catch {
+            errors.push(`Time slot label ${i + 1}: Failed to create service group "${target.groupName}"`);
+            continue;
+          }
+        } else if (target.kind === "selected") {
+          groupId = defaultGroupId;
+        } else {
+          groupId = existingGroups.length === 1 ? existingGroups[0].id : null;
+        }
+        if (groupId === null) {
+          errors.push(`Time slot label ${i + 1}: Service group is required`);
+          continue;
+        }
+
+        let dayLabels = labelsByGroup.get(groupId);
+        if (!dayLabels) {
+          dayLabels = new Map<number, string>();
+          labelsByGroup.set(groupId, dayLabels);
+        }
+        dayLabels.set(dayOfWeek, label);
+      }
+
+      let appliedTimeSlotLabels = 0;
+      for (const [groupId, dayLabels] of Array.from(labelsByGroup.entries())) {
+        const group = await storage.getBookingService(groupId);
+        if (!group) {
+          errors.push(`Time slot labels: Service group ${groupId} was not found`);
+          continue;
+        }
+        const slotLabels = Array.from({ length: 7 }, (_, day) => {
+          const existing = group.slotLabels?.[day];
+          return typeof existing === "string" && existing.trim()
+            ? existing.trim()
+            : DEFAULT_DAY_NAMES[day];
+        });
+        for (const [day, label] of Array.from(dayLabels.entries())) {
+          slotLabels[day] = label;
+        }
+        try {
+          await storage.updateBookingService(groupId, { slotLabels });
+          appliedTimeSlotLabels += dayLabels.size;
+        } catch {
+          errors.push(`Time slot labels: Failed to update service group "${group.name}"`);
         }
       }
 

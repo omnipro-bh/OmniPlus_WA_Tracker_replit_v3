@@ -12,6 +12,7 @@ import {
   parseGroupedImportFile,
   parseGroupedImportJson,
   resolveTimeSlotDay,
+  resolveTimeSlotLabelGroupTarget,
 } from '../shared/booking-import';
 
 test('JSON sample parses all five sections with expected counts', () => {
@@ -447,4 +448,95 @@ test('label lookups normalize invisible characters and custom label aliases', ()
   assert.equal(data.timeSlotLabels[0].name, 'الاحد');
   assert.equal(data.timeSlotLabels[0].day, 'Sunday');
   assert.equal(data.timeSlotLabels[0].serviceGroup, 'الأقسام العربية');
+});
+
+test('label group resolution uses row serviceGroup first, then the single imported group', () => {
+  assert.deepEqual(
+    resolveTimeSlotLabelGroupTarget({
+      rowGroupName: '  Arabic Clinic ',
+      importedGroupNames: ['Arabic Clinic', 'Other'],
+      hasSelectedGroup: true,
+      existingGroupCount: 4,
+    }),
+    { kind: 'row', groupName: 'Arabic Clinic' },
+  );
+
+  // Fresh 4-level import with labels lacking serviceGroup and no selected group:
+  assert.deepEqual(
+    resolveTimeSlotLabelGroupTarget({
+      importedGroupNames: ['الأقسام العربية'],
+      hasSelectedGroup: false,
+      existingGroupCount: 9,
+    }),
+    { kind: 'imported', groupName: 'الأقسام العربية' },
+  );
+
+  // Single imported group wins over an unrelated selected group so labels are
+  // not written to the wrong Service Group.
+  assert.deepEqual(
+    resolveTimeSlotLabelGroupTarget({
+      importedGroupNames: ['الأقسام العربية'],
+      hasSelectedGroup: true,
+      existingGroupCount: 9,
+    }),
+    { kind: 'imported', groupName: 'الأقسام العربية' },
+  );
+});
+
+test('label group resolution falls back to selected group, then only existing group', () => {
+  // Labels-only file (no groups mentioned) with an explicit selection:
+  assert.deepEqual(
+    resolveTimeSlotLabelGroupTarget({
+      importedGroupNames: [],
+      hasSelectedGroup: true,
+      existingGroupCount: 3,
+    }),
+    { kind: 'selected' },
+  );
+
+  // Labels-only file for a user with exactly one existing group:
+  assert.deepEqual(
+    resolveTimeSlotLabelGroupTarget({
+      importedGroupNames: [],
+      hasSelectedGroup: false,
+      existingGroupCount: 1,
+    }),
+    { kind: 'onlyExisting' },
+  );
+
+  // Multiple imported groups with a selected group stays backwards compatible:
+  assert.deepEqual(
+    resolveTimeSlotLabelGroupTarget({
+      importedGroupNames: ['Group A', 'Group B'],
+      hasSelectedGroup: true,
+      existingGroupCount: 3,
+    }),
+    { kind: 'selected' },
+  );
+});
+
+test('label group resolution rejects ambiguous imports with guidance', () => {
+  const multiImported = resolveTimeSlotLabelGroupTarget({
+    importedGroupNames: ['Group A', 'Group B'],
+    hasSelectedGroup: false,
+    existingGroupCount: 3,
+  });
+  assert.equal(multiImported.kind, 'error');
+  assert.match((multiImported as { message: string }).message, /multiple service groups are imported/);
+
+  const multiExisting = resolveTimeSlotLabelGroupTarget({
+    importedGroupNames: [],
+    hasSelectedGroup: false,
+    existingGroupCount: 3,
+  });
+  assert.equal(multiExisting.kind, 'error');
+  assert.match((multiExisting as { message: string }).message, /multiple Service Groups exist/);
+
+  const noGroup = resolveTimeSlotLabelGroupTarget({
+    importedGroupNames: [],
+    hasSelectedGroup: false,
+    existingGroupCount: 0,
+  });
+  assert.equal(noGroup.kind, 'error');
+  assert.match((noGroup as { message: string }).message, /Service group is required/);
 });

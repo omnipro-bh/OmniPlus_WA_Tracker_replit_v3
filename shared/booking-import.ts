@@ -56,6 +56,59 @@ export interface GroupedImportTimeSlotLabel {
   serviceGroup?: string;
 }
 
+export interface TimeSlotLabelGroupContext {
+  /** Explicit `serviceGroup` on the label row, if any. */
+  rowGroupName?: string;
+  /** Distinct Service Group names referenced anywhere in the import. */
+  importedGroupNames: string[];
+  /** Whether the request selected a Service Group (`serviceId`) in the UI. */
+  hasSelectedGroup: boolean;
+  /** How many Service Groups the user owned before this import. */
+  existingGroupCount: number;
+}
+
+export type TimeSlotLabelGroupTarget =
+  | { kind: "row"; groupName: string }
+  | { kind: "imported"; groupName: string }
+  | { kind: "selected" }
+  | { kind: "onlyExisting" }
+  | { kind: "error"; message: string };
+
+/**
+ * Decide which Service Group a `timeSlotLabel` row updates.
+ *
+ * Priority: the row's own `serviceGroup`, then the single Service Group the
+ * import itself defines/references (a fresh 4-level import with labels but no
+ * `serviceGroup` column and no selected Service Group), then the explicitly
+ * selected Service Group, then the user's only existing Service Group.
+ * Anything else is ambiguous and rejected with guidance.
+ */
+export function resolveTimeSlotLabelGroupTarget(
+  ctx: TimeSlotLabelGroupContext,
+): TimeSlotLabelGroupTarget {
+  const rowGroup = (ctx.rowGroupName || "").trim();
+  if (rowGroup) return { kind: "row", groupName: rowGroup };
+  if (ctx.importedGroupNames.length === 1) {
+    return { kind: "imported", groupName: ctx.importedGroupNames[0] };
+  }
+  if (ctx.hasSelectedGroup) return { kind: "selected" };
+  if (ctx.importedGroupNames.length > 1) {
+    return {
+      kind: "error",
+      message:
+        "Service group is required (multiple service groups are imported; add serviceGroup to each label row or select a Service Group)",
+    };
+  }
+  if (ctx.existingGroupCount === 1) return { kind: "onlyExisting" };
+  return {
+    kind: "error",
+    message:
+      ctx.existingGroupCount > 1
+        ? "Service group is required (multiple Service Groups exist; select a Service Group or add serviceGroup to the label rows)"
+        : "Service group is required (add serviceGroup to the label rows or select a Service Group)",
+  };
+}
+
 export interface GroupedImportData {
   serviceGroups: GroupedImportServiceGroup[];
   services: GroupedImportService[];
