@@ -5995,9 +5995,9 @@ export function registerRoutes(app: Express) {
     }
   });
 
-  app.post("/api/booking/departments/:deptId/staff", requireAuth, async (req: AuthRequest, res: Response) => {
+  const createBookingStaffHandler = async (req: AuthRequest, res: Response) => {
     try {
-      const deptId = parseInt(req.params.deptId);
+      const deptId = parseInt(String(req.params.deptId ?? req.body?.departmentId));
       if (isNaN(deptId)) return res.status(400).json({ error: "Invalid service ID" });
 
       const dept = await storage.getBookingDepartment(deptId);
@@ -6008,7 +6008,7 @@ export function registerRoutes(app: Express) {
         return res.status(403).json({ error: "Not authorized" });
       }
 
-      const { name, phone, email } = req.body;
+      const { name, description, phone, email } = req.body;
       if (!name || typeof name !== "string" || name.trim().length === 0) {
         return res.status(400).json({ error: "Provider name is required" });
       }
@@ -6017,6 +6017,7 @@ export function registerRoutes(app: Express) {
         userId: effectiveUserId,
         departmentId: deptId,
         name: name.trim(),
+        description: typeof description === "string" ? description.trim() || null : null,
         phone: phone || null,
         email: email || null,
       });
@@ -6025,9 +6026,12 @@ export function registerRoutes(app: Express) {
       console.error("Create staff error:", error);
       res.status(500).json({ error: "Failed to create provider" });
     }
-  });
+  };
 
-  app.put("/api/booking/staff/:id", requireAuth, async (req: AuthRequest, res: Response) => {
+  app.post("/api/booking/departments/:deptId/staff", requireAuth, createBookingStaffHandler);
+  app.post("/api/booking/staff", requireAuth, createBookingStaffHandler);
+
+  const updateBookingStaffHandler = async (req: AuthRequest, res: Response) => {
     try {
       const staffId = parseInt(req.params.id);
       if (isNaN(staffId)) return res.status(400).json({ error: "Invalid ID" });
@@ -6040,13 +6044,40 @@ export function registerRoutes(app: Express) {
         return res.status(403).json({ error: "Not authorized" });
       }
 
-      const updated = await storage.updateBookingStaff(staffId, req.body);
+      const { name, description, phone, email, isActive } = req.body;
+      const updates: Partial<schema.BookingStaff> = {};
+      if (name !== undefined) {
+        if (typeof name !== "string" || name.trim().length === 0) {
+          return res.status(400).json({ error: "Provider name is required" });
+        }
+        updates.name = name.trim();
+      }
+      if (description !== undefined) {
+        updates.description = typeof description === "string" ? description.trim() || null : null;
+      }
+      if (phone !== undefined) {
+        updates.phone = typeof phone === "string" && phone.trim() ? phone.trim() : null;
+      }
+      if (email !== undefined) {
+        updates.email = typeof email === "string" && email.trim() ? email.trim() : null;
+      }
+      if (isActive !== undefined) {
+        updates.isActive = Boolean(isActive);
+      }
+      if (Object.keys(updates).length === 0) {
+        return res.status(400).json({ error: "No fields to update" });
+      }
+
+      const updated = await storage.updateBookingStaff(staffId, updates);
       res.json(updated);
     } catch (error: any) {
       console.error("Update staff error:", error);
       res.status(500).json({ error: "Failed to update provider" });
     }
-  });
+  };
+
+  app.put("/api/booking/staff/:id", requireAuth, updateBookingStaffHandler);
+  app.patch("/api/booking/staff/:id", requireAuth, updateBookingStaffHandler);
 
   app.delete("/api/booking/staff/:id", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
@@ -6259,6 +6290,7 @@ export function registerRoutes(app: Express) {
       for (let i = 0; i < rows.length; i++) {
         const row = rows[i];
         const name = (row.name || '').toString().trim();
+        const description = (row.description || '').toString().trim();
         const phone = (row.phone || '').toString().trim();
         const email = (row.email || '').toString().trim();
 
@@ -6272,6 +6304,7 @@ export function registerRoutes(app: Express) {
             userId: effectiveUserId,
             departmentId,
             name,
+            description: description || null,
             phone: phone || null,
             email: email || null,
           });
@@ -6520,6 +6553,7 @@ export function registerRoutes(app: Express) {
             userId: effectiveUserId,
             departmentId: dept.id,
             name,
+            description: row.description,
             phone: row.phone,
             email: row.email,
           });

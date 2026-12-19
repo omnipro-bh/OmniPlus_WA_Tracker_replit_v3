@@ -1565,6 +1565,7 @@ export const bookingStaff = pgTable("booking_staff", {
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   departmentId: integer("department_id").notNull().references(() => bookingDepartments.id, { onDelete: "cascade" }),
   name: varchar("name", { length: 255 }).notNull(),
+  description: text("description"),
   phone: varchar("phone", { length: 50 }),
   email: varchar("email", { length: 255 }),
   isActive: boolean("is_active").notNull().default(true),
@@ -2164,6 +2165,7 @@ export const insertBookingDepartmentSchema = createInsertSchema(bookingDepartmen
 
 export const insertBookingStaffSchema = createInsertSchema(bookingStaff, {
   name: z.string().min(1, "Staff name is required"),
+  description: z.string().nullable().optional(),
   phone: z.string().optional(),
   email: z.string().email().optional().or(z.literal("")),
 });

@@ -24,6 +24,8 @@ test('JSON sample parses all four sections with expected counts', () => {
   assert.equal(data.services[0].description, 'Consultations');
   assert.equal(data.services[0].serviceGroup, 'Eng_Service');
   assert.equal(data.providers[0].service, 'General Medicine');
+  assert.equal(data.providers[0].description, 'General practitioner');
+  assert.equal(data.providers[1].description, 'Dental surgeon');
   assert.equal(data.timeSlots[0].day, 'Sunday');
   assert.equal(data.timeSlots[0].startTime, '08:00');
   assert.equal(data.timeSlots[0].endTime, '23:00');
@@ -93,11 +95,12 @@ test('services nested inside a service group inherit the group name', () => {
 test('accepts snake_case keys and aliases', () => {
   const data = normalizeGroupedImport({
     services: [{ name: 'Med', desc: 'General' }],
-    providers: [{ staff_name: 'Dr. Two', phone_number: '123', email_address: 'two@example.com', service_name: 'Med' }],
+    providers: [{ staff_name: 'Dr. Two', desc: 'Cardiologist', phone_number: '123', email_address: 'two@example.com', service_name: 'Med' }],
     time_slots: [{ day_of_week: '3', start: '10:00', to: '16:00', slot_duration: '45', max: 2, staff_name: 'Dr. Two' }],
   });
   assert.equal(data.services[0].description, 'General');
   assert.equal(data.providers[0].name, 'Dr. Two');
+  assert.equal(data.providers[0].description, 'Cardiologist');
   assert.equal(data.providers[0].phone, '123');
   assert.equal(data.providers[0].service, 'Med');
   assert.equal(data.providers[0].email, 'two@example.com');
@@ -135,7 +138,9 @@ test('CSV sample with type column parses all four sections', () => {
   assert.equal(data.services[0].serviceGroup, 'Eng_Service');
   assert.equal(data.providers.length, 2);
   assert.equal(data.providers[0].name, 'Dr. Abrar Haider');
+  assert.equal(data.providers[0].description, 'General practitioner');
   assert.equal(data.providers[0].service, 'General Medicine');
+  assert.equal(data.providers[1].description, 'Dental surgeon');
   assert.equal(data.timeSlots.length, 2);
   assert.equal(data.timeSlots[0].provider, 'Dr. Abrar Haider');
   assert.equal(data.timeSlots[0].day, 'Sunday');

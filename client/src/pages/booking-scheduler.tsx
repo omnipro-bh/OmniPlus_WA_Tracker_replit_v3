@@ -54,6 +54,7 @@ interface BookingStaff {
   userId: number;
   departmentId: number;
   name: string;
+  description: string | null;
   phone: string | null;
   email: string | null;
   isActive: boolean;
@@ -121,8 +122,15 @@ export default function BookingScheduler() {
   const [deptName, setDeptName] = useState("");
   const [deptDesc, setDeptDesc] = useState("");
   const [staffName, setStaffName] = useState("");
+  const [staffDescription, setStaffDescription] = useState("");
   const [staffPhone, setStaffPhone] = useState("");
   const [staffEmail, setStaffEmail] = useState("");
+  const [editStaffOpen, setEditStaffOpen] = useState(false);
+  const [editingStaffId, setEditingStaffId] = useState<number | null>(null);
+  const [editStaffName, setEditStaffName] = useState("");
+  const [editStaffDescription, setEditStaffDescription] = useState("");
+  const [editStaffPhone, setEditStaffPhone] = useState("");
+  const [editStaffEmail, setEditStaffEmail] = useState("");
   const [slotDay, setSlotDay] = useState("1");
   const [slotStart, setSlotStart] = useState("09:00");
   const [slotEnd, setSlotEnd] = useState("17:00");
@@ -290,7 +298,7 @@ export default function BookingScheduler() {
       content = 'name,description\nCardiology,Heart and cardiovascular health\nGeneral Medicine,General health checkups\nDentistry,Dental care and treatment';
       filename = 'departments_sample.csv';
     } else if (type === 'staff') {
-      content = 'name,phone,email\nDr. John Smith,+1234567890,john@example.com\nDr. Sarah Johnson,,sarah@example.com\nDr. Mike Brown,+0987654321,';
+      content = 'name,description,phone,email\nDr. John Smith,General practitioner,+1234567890,john@example.com\nDr. Sarah Johnson,Dental surgeon,,sarah@example.com\nDr. Mike Brown,Cardiologist,+0987654321,';
       filename = 'staff_sample.csv';
     } else {
       // Sample shows multiple formats: English name, Arabic name, and numeric (0=Sunday)
@@ -582,7 +590,7 @@ export default function BookingScheduler() {
   });
 
   const createStaffMutation = useMutation({
-    mutationFn: async (data: { name: string; phone?: string; email?: string }) => {
+    mutationFn: async (data: { name: string; description?: string; phone?: string; email?: string }) => {
       if (!selectedDepartment) throw new Error("No service selected");
       return await apiRequest('POST', `/api/booking/departments/${selectedDepartment.id}/staff`, data);
     },
@@ -590,12 +598,30 @@ export default function BookingScheduler() {
       queryClient.invalidateQueries({ queryKey: ['/api/booking/departments', selectedDepartment?.id, 'staff'] });
       setNewStaffOpen(false);
       setStaffName("");
+      setStaffDescription("");
       setStaffPhone("");
       setStaffEmail("");
       toast({ title: "Provider added", description: "Provider has been added successfully." });
     },
     onError: (error: any) => {
       toast({ title: "Error", description: error.message || "Failed to add provider", variant: "destructive" });
+    },
+  });
+
+  const updateStaffMutation = useMutation({
+    mutationFn: async ({ id, data }: { id: number; data: { name: string; description?: string; phone?: string; email?: string } }) => {
+      const res = await apiRequest('PATCH', `/api/booking/staff/${id}`, data);
+      return await res.json();
+    },
+    onSuccess: (updated: BookingStaff) => {
+      queryClient.invalidateQueries({ queryKey: ['/api/booking/departments', selectedDepartment?.id, 'staff'] });
+      setEditStaffOpen(false);
+      setEditingStaffId(null);
+      if (selectedStaff?.id === updated.id) setSelectedStaff(updated);
+      toast({ title: "Provider updated", description: "Provider details have been saved." });
+    },
+    onError: (error: any) => {
+      toast({ title: "Error", description: error.message || "Failed to update provider", variant: "destructive" });
     },
   });
 
@@ -1561,6 +1587,16 @@ export default function BookingScheduler() {
                           />
                         </div>
                         <div>
+                          <Label htmlFor="staff-description">Description (optional)</Label>
+                          <Textarea
+                            id="staff-description"
+                            value={staffDescription}
+                            onChange={(e) => setStaffDescription(e.target.value)}
+                            placeholder="Shown under the provider name in WhatsApp lists (e.g., General practitioner)"
+                            data-testid="input-staff-description"
+                          />
+                        </div>
+                        <div>
                           <Label htmlFor="staff-phone">Phone (optional)</Label>
                           <Input
                             id="staff-phone"
@@ -1586,6 +1622,7 @@ export default function BookingScheduler() {
                         <Button
                           onClick={() => createStaffMutation.mutate({ 
                             name: staffName, 
+                            description: staffDescription || undefined,
                             phone: staffPhone || undefined, 
                             email: staffEmail || undefined 
                           })}
@@ -1593,6 +1630,86 @@ export default function BookingScheduler() {
                           data-testid="button-submit-staff"
                         >
                           {createStaffMutation.isPending ? "Adding..." : "Add Provider"}
+                        </Button>
+                      </DialogFooter>
+                    </DialogContent>
+                  </Dialog>
+                  <Dialog
+                    open={editStaffOpen}
+                    onOpenChange={(open) => {
+                      setEditStaffOpen(open);
+                      if (!open) setEditingStaffId(null);
+                    }}
+                  >
+                    <DialogContent>
+                      <DialogHeader>
+                        <DialogTitle>Edit Provider</DialogTitle>
+                        <DialogDescription>Update provider details.</DialogDescription>
+                      </DialogHeader>
+                      <div className="space-y-4">
+                        <div>
+                          <Label htmlFor="edit-staff-name">Name</Label>
+                          <Input
+                            id="edit-staff-name"
+                            value={editStaffName}
+                            onChange={(e) => setEditStaffName(e.target.value)}
+                            placeholder="Provider name"
+                            data-testid="input-edit-staff-name"
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor="edit-staff-description">Description (optional)</Label>
+                          <Textarea
+                            id="edit-staff-description"
+                            value={editStaffDescription}
+                            onChange={(e) => setEditStaffDescription(e.target.value)}
+                            placeholder="Shown under the provider name in WhatsApp lists (e.g., General practitioner)"
+                            data-testid="input-edit-staff-description"
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor="edit-staff-phone">Phone (optional)</Label>
+                          <Input
+                            id="edit-staff-phone"
+                            value={editStaffPhone}
+                            onChange={(e) => setEditStaffPhone(e.target.value)}
+                            placeholder="Phone number"
+                            data-testid="input-edit-staff-phone"
+                          />
+                        </div>
+                        <div>
+                          <Label htmlFor="edit-staff-email">Email (optional)</Label>
+                          <Input
+                            id="edit-staff-email"
+                            type="email"
+                            value={editStaffEmail}
+                            onChange={(e) => setEditStaffEmail(e.target.value)}
+                            placeholder="Email address"
+                            data-testid="input-edit-staff-email"
+                          />
+                        </div>
+                      </div>
+                      <DialogFooter>
+                        <Button variant="outline" onClick={() => setEditStaffOpen(false)}>
+                          Cancel
+                        </Button>
+                        <Button
+                          onClick={() => {
+                            if (editingStaffId === null) return;
+                            updateStaffMutation.mutate({
+                              id: editingStaffId,
+                              data: {
+                                name: editStaffName,
+                                description: editStaffDescription.trim(),
+                                phone: editStaffPhone.trim(),
+                                email: editStaffEmail.trim(),
+                              },
+                            });
+                          }}
+                          disabled={editingStaffId === null || !editStaffName.trim() || updateStaffMutation.isPending}
+                          data-testid="button-save-staff"
+                        >
+                          {updateStaffMutation.isPending ? "Saving..." : "Save Changes"}
                         </Button>
                       </DialogFooter>
                     </DialogContent>
@@ -1624,20 +1741,43 @@ export default function BookingScheduler() {
                               <Users className="h-4 w-4 text-muted-foreground" />
                               <span className="font-medium">{member.name}</span>
                             </div>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (confirm('Delete this provider?')) {
-                                  deleteStaffMutation.mutate(member.id);
-                                }
-                              }}
-                              data-testid={`button-delete-staff-${member.id}`}
-                            >
-                              <Trash2 className="h-4 w-4 text-destructive" />
-                            </Button>
+                            <div className="flex items-center">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingStaffId(member.id);
+                                  setEditStaffName(member.name);
+                                  setEditStaffDescription(member.description || "");
+                                  setEditStaffPhone(member.phone || "");
+                                  setEditStaffEmail(member.email || "");
+                                  setEditStaffOpen(true);
+                                }}
+                                data-testid={`button-edit-staff-${member.id}`}
+                              >
+                                <Edit className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (confirm('Delete this provider?')) {
+                                    deleteStaffMutation.mutate(member.id);
+                                  }
+                                }}
+                                data-testid={`button-delete-staff-${member.id}`}
+                              >
+                                <Trash2 className="h-4 w-4 text-destructive" />
+                              </Button>
+                            </div>
                           </div>
+                          {member.description && (
+                            <p className="text-xs text-muted-foreground mt-1" data-testid={`text-staff-description-${member.id}`}>
+                              {member.description}
+                            </p>
+                          )}
                           <div className="flex gap-3 mt-1 text-xs text-muted-foreground">
                             {member.phone && (
                               <span className="flex items-center gap-1">
@@ -2580,6 +2720,7 @@ export default function BookingScheduler() {
                         <TableHeader>
                           <TableRow>
                             <TableHead className="h-8 text-xs">Name</TableHead>
+                            <TableHead className="h-8 text-xs">Description</TableHead>
                             <TableHead className="h-8 text-xs">Service</TableHead>
                             <TableHead className="h-8 text-xs">Phone</TableHead>
                             <TableHead className="h-8 text-xs">Email</TableHead>
@@ -2591,6 +2732,7 @@ export default function BookingScheduler() {
                               <TableCell className="py-1.5 text-xs">
                                 {row.name || <span className="text-destructive">(missing name)</span>}
                               </TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">{row.description || '-'}</TableCell>
                               <TableCell className="py-1.5 text-xs text-muted-foreground">
                                 {row.service || (row.serviceIndex !== undefined ? `#${row.serviceIndex + 1}` : <span className="text-destructive">(missing)</span>)}
                               </TableCell>
@@ -2743,6 +2885,7 @@ export default function BookingScheduler() {
                   <TableHeader>
                     <TableRow>
                       <TableHead>Name</TableHead>
+                      <TableHead>Description</TableHead>
                       <TableHead>Phone</TableHead>
                       <TableHead>Email</TableHead>
                     </TableRow>
@@ -2751,6 +2894,7 @@ export default function BookingScheduler() {
                     {importPreview.slice(0, 10).map((row, i) => (
                       <TableRow key={i}>
                         <TableCell>{row.name || '-'}</TableCell>
+                        <TableCell className="text-muted-foreground">{row.description || '-'}</TableCell>
                         <TableCell className="text-muted-foreground">{row.phone || '-'}</TableCell>
                         <TableCell className="text-muted-foreground">{row.email || '-'}</TableCell>
                       </TableRow>

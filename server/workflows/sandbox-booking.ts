@@ -32,6 +32,7 @@
  */
 
 import { getNextNodeByHandle } from "./httpNodeExecutor";
+import { buildProviderListRows } from "./booking-provider-rows";
 import type { BookingNodeResult, TraceEntry } from "./flowRunner";
 import type {
   SandboxAwaiting,
@@ -424,11 +425,7 @@ function advanceAppointment(
       text: config.staffPromptMessage || DEFAULT_STAFF_PROMPT,
       buttonLabel: config.staffButtonLabel || DEFAULT_STAFF_LABEL,
       sectionTitle: "Providers",
-      rows: providers.map((p) => ({
-        id: `booking_staff_${p.id}`,
-        title: p.name,
-        description: p.specialty || "",
-      })),
+      rows: buildProviderListRows(providers),
     });
     traceAwaiting(trace, nodeId, nodeType, "select_staff", {
       departmentId: serviceId,

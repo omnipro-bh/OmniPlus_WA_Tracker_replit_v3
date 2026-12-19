@@ -24,6 +24,7 @@ export interface GroupedImportService {
 
 export interface GroupedImportProvider {
   name: string;
+  description?: string;
   phone?: string;
   email?: string;
   /** Name of the service (booking department) this provider belongs to. */
@@ -173,6 +174,7 @@ function normalizeProviderRow(raw: unknown, fallbackService?: string): GroupedIm
       ])) ?? "",
     phone: toText(pick(raw, ["phone", "phoneNumber", "phone_number", "tel", "telephone", "mobile"])),
     email: toText(pick(raw, ["email", "emailAddress", "email_address", "e-mail", "mail"])),
+    description: toText(pick(raw, ["description", "desc", "details"])),
     service:
       toText(pick(raw, [
         "service", "serviceName", "service_name",
@@ -399,6 +401,7 @@ function mapServiceCells(cells: Record<string, string>): GroupedImportService {
 function mapProviderCells(cells: Record<string, string>): GroupedImportProvider {
   return omitUndefined({
     name: readCell(cells, ["name", "provider", "providername", "staff", "staffname", "title"]) ?? "",
+    description: readCell(cells, ["description", "desc", "details"]),
     phone: readCell(cells, ["phone", "phonenumber", "tel", "telephone", "mobile"]),
     email: readCell(cells, ["email", "emailaddress", "mail"]),
     service: readCell(cells, ["service", "servicename", "department", "departmentname"]),
@@ -556,8 +559,8 @@ export const GROUPED_IMPORT_JSON_SAMPLE = JSON.stringify(
       { name: "Dental", description: "Dental checkups", serviceGroup: "Eng_Service" },
     ],
     providers: [
-      { name: "Dr. Abrar Haider", phone: "1234567890", email: "abrar@example.com", service: "General Medicine" },
-      { name: "Dr. Sara Ali", service: "Dental" },
+      { name: "Dr. Abrar Haider", description: "General practitioner", phone: "1234567890", email: "abrar@example.com", service: "General Medicine" },
+      { name: "Dr. Sara Ali", description: "Dental surgeon", service: "Dental" },
     ],
     timeSlots: [
       { provider: "Dr. Abrar Haider", day: "Sunday", startTime: "08:00", endTime: "23:00", duration: 30, capacity: 1 },
@@ -574,8 +577,8 @@ export const GROUPED_IMPORT_CSV_SAMPLE = [
   sampleCsvRow(["serviceGroup", "Eng_Service", "English services", "", "", "", "", "", "", "", "", "", ""]),
   sampleCsvRow(["service", "General Medicine", "Consultations", "Eng_Service", "", "", "", "", "", "", "", "", ""]),
   sampleCsvRow(["service", "Dental", "Dental checkups", "Eng_Service", "", "", "", "", "", "", "", "", ""]),
-  sampleCsvRow(["provider", "Dr. Abrar Haider", "", "", "1234567890", "abrar@example.com", "General Medicine", "", "", "", "", "", ""]),
-  sampleCsvRow(["provider", "Dr. Sara Ali", "", "", "", "", "Dental", "", "", "", "", "", ""]),
+  sampleCsvRow(["provider", "Dr. Abrar Haider", "General practitioner", "", "1234567890", "abrar@example.com", "General Medicine", "", "", "", "", "", ""]),
+  sampleCsvRow(["provider", "Dr. Sara Ali", "Dental surgeon", "", "", "", "Dental", "", "", "", "", "", ""]),
   sampleCsvRow(["timeSlot", "", "", "", "", "", "", "Dr. Abrar Haider", "Sunday", "08:00", "23:00", "30", "1"]),
   sampleCsvRow(["timeSlot", "", "", "", "", "", "", "Dr. Sara Ali", "Monday", "09:00", "17:00", "30", "2"]),
 ].join("\n");

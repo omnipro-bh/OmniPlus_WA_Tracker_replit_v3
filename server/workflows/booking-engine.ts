@@ -35,6 +35,7 @@ import utc from "dayjs/plugin/utc.js";
 import timezone from "dayjs/plugin/timezone.js";
 import { storage } from "../storage";
 import { getNextNodeByHandle } from "./httpNodeExecutor";
+import { buildProviderListRows } from "./booking-provider-rows";
 import type { BookingNodeResult } from "./flowRunner";
 
 dayjs.extend(utc);
@@ -656,11 +657,7 @@ export async function runBookingStep(
           sections: [
             {
               title: "Staff",
-              rows: staff.map((s: any) => ({
-                id: `booking_staff_${s.id}`,
-                title: s.name,
-                description: s.specialty || "",
-              })),
+              rows: buildProviderListRows(staff),
             },
           ],
         });
