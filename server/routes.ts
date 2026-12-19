@@ -6363,7 +6363,7 @@ export function registerRoutes(app: Express) {
     }
   });
 
-  // --- Grouped CSV/JSON Import (Services + Providers + Time Slots in one file) ---
+  // --- Grouped CSV/JSON Import (Service Groups + Services + Providers + Time Slots in one file) ---
   app.post("/api/booking/import/all", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const effectiveUserId = getEffectiveUserId(req);
@@ -6374,15 +6374,21 @@ export function registerRoutes(app: Express) {
         return res.status(400).json({ error: err?.message || "Invalid import data" });
       }
 
-      const { services: serviceRows, providers: providerRows, timeSlots: slotRows } = data;
-      if (serviceRows.length + providerRows.length + slotRows.length === 0) {
+      const {
+        serviceGroups: groupRows,
+        services: serviceRows,
+        providers: providerRows,
+        timeSlots: slotRows,
+      } = data;
+      if (groupRows.length + serviceRows.length + providerRows.length + slotRows.length === 0) {
         return res.status(400).json({ error: "No data to import" });
       }
 
       const errors: string[] = [];
 
-      // Optional grouping: each service can name an existing service group
-      // (booking_services); otherwise it inherits the request's selected group.
+      // Service Groups (booking_services) are created first. Existing groups
+      // are reused by name (case-insensitive); a service referencing a group
+      // that is neither listed nor known automatically creates that group.
       const existingGroups = await storage.getBookingServicesForUser(effectiveUserId);
       const groupByName = new Map(existingGroups.map((group) => [group.name.trim().toLowerCase(), group.id]));
       let defaultGroupId: number | null = null;
@@ -6392,6 +6398,7 @@ export function registerRoutes(app: Express) {
         if (match) defaultGroupId = match.id;
       }
 
+      const createdGroups: schema.BookingService[] = [];
       const createdServices: schema.BookingDepartment[] = [];
       const createdProviders: schema.BookingStaff[] = [];
       const createdSlots: schema.BookingStaffSlot[] = [];
@@ -6400,7 +6407,37 @@ export function registerRoutes(app: Express) {
       const providerByIndex = new Map<number, schema.BookingStaff>();
       const providerByName = new Map<string, schema.BookingStaff>();
 
-      // 1. Services (booking departments)
+      const ensureGroup = async (rawName: string, description?: string): Promise<number> => {
+        const name = rawName.trim();
+        const key = name.toLowerCase();
+        const existingId = groupByName.get(key);
+        if (existingId !== undefined) return existingId;
+        const created = await storage.createBookingService({
+          userId: effectiveUserId,
+          name,
+          description,
+        });
+        createdGroups.push(created);
+        groupByName.set(key, created.id);
+        return created.id;
+      };
+
+      // 1. Service Groups (booking_services)
+      for (let i = 0; i < groupRows.length; i++) {
+        const row = groupRows[i];
+        const name = (row.name || "").toString().trim();
+        if (!name) {
+          errors.push(`Service group ${i + 1}: Service group name is required`);
+          continue;
+        }
+        try {
+          await ensureGroup(name, row.description);
+        } catch {
+          errors.push(`Service group ${i + 1}: Failed to create service group "${name}"`);
+        }
+      }
+
+      // 2. Services (booking departments), linked to their service group by name
       for (let i = 0; i < serviceRows.length; i++) {
         const row = serviceRows[i];
         const name = (row.name || "").toString().trim();
@@ -6408,14 +6445,28 @@ export function registerRoutes(app: Express) {
           errors.push(`Service ${i + 1}: Service name is required`);
           continue;
         }
-        const groupKey = row.serviceGroup?.trim().toLowerCase();
-        const groupId = groupKey ? (groupByName.get(groupKey) ?? defaultGroupId) : defaultGroupId;
+
+        const groupRef = row.serviceGroup?.trim();
+        let groupId: number | null = defaultGroupId;
+        if (groupRef) {
+          try {
+            groupId = await ensureGroup(groupRef);
+          } catch {
+            errors.push(`Service ${i + 1}: Failed to create service group "${groupRef}"`);
+            continue;
+          }
+        }
+        if (groupId === null) {
+          errors.push(`Service ${i + 1}: Service group is required`);
+          continue;
+        }
+
         try {
           const dept = await storage.createBookingDepartment({
             userId: effectiveUserId,
             name,
             description: row.description,
-            serviceId: groupId ?? undefined,
+            serviceId: groupId,
           });
           createdServices.push(dept);
           serviceByIndex.set(i, dept);
@@ -6436,7 +6487,7 @@ export function registerRoutes(app: Express) {
         return existingServices.find((dept) => dept.name.trim().toLowerCase() === name);
       };
 
-      // 2. Providers (booking staff)
+      // 3. Providers (booking staff) — must reference an existing service by name
       for (let i = 0; i < providerRows.length; i++) {
         const row = providerRows[i];
         const name = (row.name || "").toString().trim();
@@ -6449,7 +6500,7 @@ export function registerRoutes(app: Express) {
         if (row.serviceIndex !== undefined) {
           dept = serviceByIndex.get(row.serviceIndex);
           if (!dept) {
-            errors.push(`Provider ${i + 1}: Service at index ${row.serviceIndex} was not imported`);
+            errors.push(`Provider ${i + 1}: Service at index ${row.serviceIndex} was not found`);
             continue;
           }
         } else if (row.service && row.service.trim()) {
@@ -6460,11 +6511,8 @@ export function registerRoutes(app: Express) {
             continue;
           }
         } else {
-          dept = createdServices[0];
-          if (!dept) {
-            errors.push(`Provider ${i + 1}: A service is required before importing providers`);
-            continue;
-          }
+          errors.push(`Provider ${i + 1}: Service is required`);
+          continue;
         }
 
         try {
@@ -6492,7 +6540,7 @@ export function registerRoutes(app: Express) {
         return existingStaff.find((member) => member.name.trim().toLowerCase() === name);
       };
 
-      // 3. Time slots (booking staff slots)
+      // 4. Time slots — must reference an existing provider by name
       for (let i = 0; i < slotRows.length; i++) {
         const row = slotRows[i];
         const dayOfWeek = parseDayOfWeek(row.day);
@@ -6511,7 +6559,7 @@ export function registerRoutes(app: Express) {
         if (row.providerIndex !== undefined) {
           staff = providerByIndex.get(row.providerIndex);
           if (!staff) {
-            errors.push(`Time slot ${i + 1}: Provider at index ${row.providerIndex} was not imported`);
+            errors.push(`Time slot ${i + 1}: Provider at index ${row.providerIndex} was not found`);
             continue;
           }
         } else if (row.provider && row.provider.trim()) {
@@ -6522,11 +6570,8 @@ export function registerRoutes(app: Express) {
             continue;
           }
         } else {
-          staff = createdProviders[0];
-          if (!staff) {
-            errors.push(`Time slot ${i + 1}: A provider is required before importing time slots`);
-            continue;
-          }
+          errors.push(`Time slot ${i + 1}: Provider is required`);
+          continue;
         }
 
         const slotDuration = parseInt(String(row.duration ?? "30"), 10);
@@ -6548,6 +6593,7 @@ export function registerRoutes(app: Express) {
 
       res.json({
         imported: {
+          serviceGroups: createdGroups.length,
           services: createdServices.length,
           providers: createdProviders.length,
           timeSlots: createdSlots.length,

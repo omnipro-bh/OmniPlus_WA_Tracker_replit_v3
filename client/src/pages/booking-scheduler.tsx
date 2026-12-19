@@ -369,11 +369,12 @@ export default function BookingScheduler() {
       const text = String(event.target?.result ?? '');
       try {
         const data = parseGroupedImportFile(text, file.name);
-        const total = data.services.length + data.providers.length + data.timeSlots.length;
+        const total =
+          data.serviceGroups.length + data.services.length + data.providers.length + data.timeSlots.length;
         setImportAllFileName(file.name);
         if (total === 0) {
           setImportAllData(null);
-          setImportAllError("No services, providers, or time slots were found in the file.");
+          setImportAllError("No service groups, services, providers, or time slots were found in the file.");
           return;
         }
         setImportAllData(data);
@@ -711,16 +712,16 @@ export default function BookingScheduler() {
       resetImportAll();
       const counts = result.imported || {};
       const errors: string[] = Array.isArray(result.errors) ? result.errors : [];
-      const summary = `${counts.services ?? 0} service(s), ${counts.providers ?? 0} provider(s), ${counts.timeSlots ?? 0} time slot(s)`;
+      const importedTotal =
+        (counts.serviceGroups ?? 0) + (counts.services ?? 0) + (counts.providers ?? 0) + (counts.timeSlots ?? 0);
+      const summary = `${counts.serviceGroups ?? 0} service group(s), ${counts.services ?? 0} service(s), ${counts.providers ?? 0} provider(s), ${counts.timeSlots ?? 0} time slot(s)`;
       const detail = errors.length
-        ? `${errors.length} item(s) skipped: ${errors.slice(0, 2).join('; ')}${errors.length > 2 ? '…' : ''}`
+        ? `${errors.length} item(s) rejected: ${errors.slice(0, 2).join('; ')}${errors.length > 2 ? '…' : ''}`
         : undefined;
       toast({
-        title: errors.length && !(counts.services || counts.providers || counts.timeSlots)
-          ? "Nothing imported"
-          : "Import complete",
+        title: errors.length && !importedTotal ? "Nothing imported" : "Import complete",
         description: detail ? `${summary}. ${detail}` : summary,
-        variant: errors.length && !(counts.services || counts.providers || counts.timeSlots) ? "destructive" : undefined,
+        variant: errors.length && !importedTotal ? "destructive" : undefined,
       });
     },
     onError: (error: any) => {
@@ -1137,7 +1138,10 @@ export default function BookingScheduler() {
   }
 
   const importAllTotal = importAllData
-    ? importAllData.services.length + importAllData.providers.length + importAllData.timeSlots.length
+    ? importAllData.serviceGroups.length +
+      importAllData.services.length +
+      importAllData.providers.length +
+      importAllData.timeSlots.length
     : 0;
 
   return (
@@ -2383,7 +2387,7 @@ export default function BookingScheduler() {
         </div>
       )}
 
-      {/* Import All Dialog (Services + Providers + Time Slots in one file) */}
+      {/* Import All Dialog (Service Groups + Services + Providers + Time Slots in one file) */}
       <Dialog
         open={importAllOpen}
         onOpenChange={(open) => {
@@ -2395,25 +2399,32 @@ export default function BookingScheduler() {
           <DialogHeader>
             <DialogTitle>Import All</DialogTitle>
             <DialogDescription>
-              Upload one CSV or JSON file to import services, providers, and time slots together.
+              Upload one JSON file to import service groups, services, providers, and time slots together.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="rounded-md border bg-muted/30 p-3 space-y-2 text-xs text-muted-foreground">
-              <p className="font-medium text-foreground">File format</p>
+              <p className="font-medium text-foreground">Import hierarchy</p>
               <p>
-                <span className="font-medium text-foreground">JSON</span>: top-level{" "}
-                <code>services</code>, <code>providers</code>, and <code>timeSlots</code> arrays.
-                Providers can reference a service with <code>service</code> (name) or{" "}
-                <code>serviceIndex</code>; time slots can reference a provider with{" "}
-                <code>provider</code> (name) or <code>providerIndex</code>. Unreferenced items attach
-                to the first service/provider in the file.
+                <span className="font-medium text-foreground">Service Groups → Services → Providers → Time Slots.</span>{" "}
+                Each service references its group with <code>serviceGroup</code> (name); providers
+                reference a service with <code>service</code> (name); time slots reference a provider
+                with <code>provider</code> (name).
               </p>
               <p>
-                <span className="font-medium text-foreground">CSV</span>: include a{" "}
-                <code>type</code> column (<code>service</code>, <code>provider</code>,{" "}
-                <code>timeSlot</code>), or group rows under <code>[services]</code>,{" "}
-                <code>[providers]</code>, and <code>[timeSlots]</code> sections.
+                <span className="font-medium text-foreground">JSON</span> is the recommended format:
+                top-level <code>serviceGroups</code>, <code>services</code>, <code>providers</code>,
+                and <code>timeSlots</code> arrays. If a service references a service group that
+                doesn't exist, the group is created automatically. A provider referencing an unknown
+                service, or a time slot referencing an unknown provider, is rejected with a clear
+                error.
+              </p>
+              <p>
+                <span className="font-medium text-foreground">CSV</span> is also accepted: use a{" "}
+                <code>type</code> column (<code>serviceGroup</code>, <code>service</code>,{" "}
+                <code>provider</code>, <code>timeSlot</code>) or the matching{" "}
+                <code>[serviceGroups]</code>, <code>[services]</code>, <code>[providers]</code>,{" "}
+                <code>[timeSlots]</code> section headers.
               </p>
               <div className="flex flex-wrap gap-2 pt-1">
                 <Button
@@ -2468,7 +2479,13 @@ export default function BookingScheduler() {
 
             {importAllData && importAllTotal > 0 && (
               <div className="space-y-3">
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-4 gap-2">
+                  <div className="rounded-md border p-2 text-center">
+                    <div className="text-lg font-semibold" data-testid="count-import-service-groups">
+                      {importAllData.serviceGroups.length}
+                    </div>
+                    <div className="text-xs text-muted-foreground">Service Groups</div>
+                  </div>
                   <div className="rounded-md border p-2 text-center">
                     <div className="text-lg font-semibold" data-testid="count-import-services">
                       {importAllData.services.length}
@@ -2489,6 +2506,37 @@ export default function BookingScheduler() {
                   </div>
                 </div>
 
+                {importAllData.serviceGroups.length > 0 && (
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold">Service Groups</p>
+                    <div className="border rounded-md overflow-hidden">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="h-8 text-xs">Name</TableHead>
+                            <TableHead className="h-8 text-xs">Description</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {importAllData.serviceGroups.slice(0, 5).map((row, i) => (
+                            <TableRow key={i}>
+                              <TableCell className="py-1.5 text-xs">
+                                {row.name || <span className="text-destructive">(missing name)</span>}
+                              </TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">{row.description || '-'}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                      {importAllData.serviceGroups.length > 5 && (
+                        <p className="text-xs text-muted-foreground text-center py-1.5">
+                          + {importAllData.serviceGroups.length - 5} more
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {importAllData.services.length > 0 && (
                   <div className="space-y-1">
                     <p className="text-xs font-semibold">Services</p>
@@ -2508,7 +2556,9 @@ export default function BookingScheduler() {
                                 {row.name || <span className="text-destructive">(missing name)</span>}
                               </TableCell>
                               <TableCell className="py-1.5 text-xs text-muted-foreground">{row.description || '-'}</TableCell>
-                              <TableCell className="py-1.5 text-xs text-muted-foreground">{row.serviceGroup || '-'}</TableCell>
+                              <TableCell className="py-1.5 text-xs text-muted-foreground">
+                                {row.serviceGroup || <span className="text-destructive">(missing)</span>}
+                              </TableCell>
                             </TableRow>
                           ))}
                         </TableBody>
@@ -2542,7 +2592,7 @@ export default function BookingScheduler() {
                                 {row.name || <span className="text-destructive">(missing name)</span>}
                               </TableCell>
                               <TableCell className="py-1.5 text-xs text-muted-foreground">
-                                {row.service || (row.serviceIndex !== undefined ? `#${row.serviceIndex + 1}` : 'First service')}
+                                {row.service || (row.serviceIndex !== undefined ? `#${row.serviceIndex + 1}` : <span className="text-destructive">(missing)</span>)}
                               </TableCell>
                               <TableCell className="py-1.5 text-xs text-muted-foreground">{row.phone || '-'}</TableCell>
                               <TableCell className="py-1.5 text-xs text-muted-foreground">{row.email || '-'}</TableCell>
@@ -2583,7 +2633,7 @@ export default function BookingScheduler() {
                               <TableCell className="py-1.5 text-xs text-muted-foreground">{row.duration || '30'} min</TableCell>
                               <TableCell className="py-1.5 text-xs text-muted-foreground">{row.capacity || '1'}</TableCell>
                               <TableCell className="py-1.5 text-xs text-muted-foreground">
-                                {row.provider || (row.providerIndex !== undefined ? `#${row.providerIndex + 1}` : 'First provider')}
+                                {row.provider || (row.providerIndex !== undefined ? `#${row.providerIndex + 1}` : <span className="text-destructive">(missing)</span>)}
                               </TableCell>
                             </TableRow>
                           ))}

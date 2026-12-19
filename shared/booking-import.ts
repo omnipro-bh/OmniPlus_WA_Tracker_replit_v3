@@ -1,14 +1,20 @@
 /**
  * Grouped booking import ("Import All").
  *
- * One file (JSON or CSV) can carry services (booking departments), providers
- * (booking staff), and time slots (booking staff slots). Relationships are
- * resolved by name or by zero-based index; when omitted, the item attaches to
- * the first service/provider created from the same file.
+ * One file (JSON or CSV) can carry the full booking hierarchy:
+ * Service Groups -> Services (booking departments) -> Providers (booking staff)
+ * -> Time Slots (booking staff slots). Relationships are resolved by name
+ * (or by zero-based index for providers/slots). Missing service groups are
+ * auto-created on import; missing service/provider references are rejected.
  *
  * Shared by the client (file parsing + preview) and the server (request
  * normalization), so both sides agree on accepted keys and aliases.
  */
+
+export interface GroupedImportServiceGroup {
+  name: string;
+  description?: string;
+}
 
 export interface GroupedImportService {
   name: string;
@@ -39,6 +45,7 @@ export interface GroupedImportTimeSlot {
 }
 
 export interface GroupedImportData {
+  serviceGroups: GroupedImportServiceGroup[];
   services: GroupedImportService[];
   providers: GroupedImportProvider[];
   timeSlots: GroupedImportTimeSlot[];
@@ -127,7 +134,19 @@ function omitUndefined<T extends Record<string, unknown>>(value: T): T {
   return out as T;
 }
 
-function normalizeServiceRow(raw: unknown): GroupedImportService {
+function normalizeServiceGroupRow(raw: unknown): GroupedImportServiceGroup {
+  if (!isRecord(raw)) return { name: "" };
+  return omitUndefined({
+    name:
+      toText(pick(raw, [
+        "name", "serviceGroup", "service_group", "serviceGroupName", "service_group_name",
+        "group", "groupName", "group_name",
+      ])) ?? "",
+    description: toText(pick(raw, ["description", "desc", "details"])),
+  });
+}
+
+function normalizeServiceRow(raw: unknown, fallbackGroup?: string): GroupedImportService {
   if (!isRecord(raw)) return { name: "" };
   return omitUndefined({
     name:
@@ -136,7 +155,11 @@ function normalizeServiceRow(raw: unknown): GroupedImportService {
         "department", "departmentName", "department_name",
       ])) ?? "",
     description: toText(pick(raw, ["description", "desc", "details"])),
-    serviceGroup: toText(pick(raw, ["serviceGroup", "service_group", "group", "groupName", "group_name"])),
+    serviceGroup:
+      toText(pick(raw, [
+        "serviceGroup", "service_group", "serviceGroupName", "service_group_name",
+        "group", "groupName", "group_name",
+      ])) ?? fallbackGroup,
   });
 }
 
@@ -217,23 +240,42 @@ function findSectionEntry(
  */
 export function normalizeGroupedImport(raw: unknown): GroupedImportData {
   if (!isRecord(raw)) {
-    throw new Error('The file must contain a JSON object with "services", "providers", and "timeSlots".');
+    throw new Error('The file must contain a JSON object with "serviceGroups", "services", "providers", and "timeSlots".');
   }
+  const rawGroups = findSectionEntry(raw, ["serviceGroups", "service_groups", "groups"], "serviceGroups").value;
   const rawServices = findSectionEntry(raw, ["services", "departments"], "services").value;
   const rawProviders = findSectionEntry(raw, ["providers", "staff"], "providers").value;
   const rawTimeSlots = findSectionEntry(raw, ["timeSlots", "time_slots", "slots"], "timeSlots").value;
 
-  const services: GroupedImportService[] = [];
-  const providers: GroupedImportProvider[] = [];
-  const timeSlots: GroupedImportTimeSlot[] = [];
-
-  // Services first, collecting nested providers.
+  const serviceGroups: GroupedImportServiceGroup[] = [];
+  const pendingServices: Array<{ raw: unknown; fallbackGroup?: string }> = [];
   const pendingProviders: Array<{ raw: unknown; fallbackService?: string }> = [];
+  const pendingTimeSlots: Array<{ raw: unknown; fallbackProvider?: string }> = [];
+
+  // 1. Service Groups (top-level), collecting nested services.
+  for (const rawGroup of rawGroups) {
+    const group = normalizeServiceGroupRow(rawGroup);
+    serviceGroups.push(group);
+    if (isRecord(rawGroup)) {
+      const nested = pick(rawGroup, ["services", "departments"]);
+      if (Array.isArray(nested)) {
+        for (const nestedService of nested) {
+          pendingServices.push({ raw: nestedService, fallbackGroup: group.name || undefined });
+        }
+      }
+    }
+  }
   for (const rawService of rawServices) {
-    const service = normalizeServiceRow(rawService);
+    pendingServices.push({ raw: rawService });
+  }
+
+  // 2. Services, collecting nested providers.
+  const services: GroupedImportService[] = [];
+  for (const entry of pendingServices) {
+    const service = normalizeServiceRow(entry.raw, entry.fallbackGroup);
     services.push(service);
-    if (isRecord(rawService)) {
-      const nested = pick(rawService, ["providers", "staff"]);
+    if (isRecord(entry.raw)) {
+      const nested = pick(entry.raw, ["providers", "staff"]);
       if (Array.isArray(nested)) {
         for (const nestedProvider of nested) {
           pendingProviders.push({ raw: nestedProvider, fallbackService: service.name || undefined });
@@ -245,8 +287,8 @@ export function normalizeGroupedImport(raw: unknown): GroupedImportData {
     pendingProviders.push({ raw: rawProvider });
   }
 
-  // Providers next, collecting nested time slots.
-  const pendingTimeSlots: Array<{ raw: unknown; fallbackProvider?: string }> = [];
+  // 3. Providers, collecting nested time slots.
+  const providers: GroupedImportProvider[] = [];
   for (const entry of pendingProviders) {
     const provider = normalizeProviderRow(entry.raw, entry.fallbackService);
     providers.push(provider);
@@ -262,15 +304,19 @@ export function normalizeGroupedImport(raw: unknown): GroupedImportData {
   for (const rawSlot of rawTimeSlots) {
     pendingTimeSlots.push({ raw: rawSlot });
   }
+
+  // 4. Time Slots.
+  const timeSlots: GroupedImportTimeSlot[] = [];
   for (const entry of pendingTimeSlots) {
     timeSlots.push(normalizeTimeSlotRow(entry.raw, entry.fallbackProvider));
   }
 
-  return { services, providers, timeSlots };
+  return { serviceGroups, services, providers, timeSlots };
 }
 
 function mapSectionType(value: string): SectionKey | null {
   const normalized = value.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (["servicegroup", "servicegroups", "group", "groups"].includes(normalized)) return "serviceGroups";
   if (["service", "services", "department", "departments"].includes(normalized)) return "services";
   if (["provider", "providers", "staff", "staffmember", "staffmembers"].includes(normalized)) return "providers";
   if (["slot", "slots", "timeslot", "timeslots", "availability"].includes(normalized)) return "timeSlots";
@@ -335,6 +381,13 @@ function hasHeader(cells: Record<string, string>, aliases: string[]): boolean {
   return aliases.some((alias) => cells[alias] !== undefined);
 }
 
+function mapServiceGroupCells(cells: Record<string, string>): GroupedImportServiceGroup {
+  return omitUndefined({
+    name: readCell(cells, ["name", "servicegroup", "group", "groupname", "title"]) ?? "",
+    description: readCell(cells, ["description", "desc", "details"]),
+  });
+}
+
 function mapServiceCells(cells: Record<string, string>): GroupedImportService {
   return omitUndefined({
     name: readCell(cells, ["name", "service", "servicename", "department", "departmentname", "title"]) ?? "",
@@ -379,14 +432,14 @@ function rowToCells(headers: string[], row: string[]): Record<string, string> {
 }
 
 /**
- * Parse a CSV that holds all three sections.
+ * Parse a CSV that holds all four sections.
  *
  * Accepted layouts:
  * 1. Flat table with a `type` (or `section`) column whose values are
- *    service / provider / timeSlot.
- * 2. Section blocks introduced by a header row such as `[services]`,
- *    `[providers]`, `[timeSlots]` (or `Services:`, etc.), each followed by its
- *    own column header row.
+ *    serviceGroup / service / provider / timeSlot.
+ * 2. Section blocks introduced by a header row such as `[serviceGroups]`,
+ *    `[services]`, `[providers]`, `[timeSlots]` (or `Services:`, etc.), each
+ *    followed by its own column header row.
  */
 export function parseGroupedImportCsv(text: string): GroupedImportData {
   const rows = parseCsvRows(text);
@@ -404,7 +457,7 @@ export function parseGroupedImportCsv(text: string): GroupedImportData {
   };
 
   const hasSectionHeaders = rows.some((row) => sectionHeaderFor(row) !== null);
-  const result: GroupedImportData = { services: [], providers: [], timeSlots: [] };
+  const result: GroupedImportData = { serviceGroups: [], services: [], providers: [], timeSlots: [] };
 
   if (hasSectionHeaders) {
     let currentSection: SectionKey | null = null;
@@ -418,14 +471,15 @@ export function parseGroupedImportCsv(text: string): GroupedImportData {
         continue;
       }
       if (!currentSection) {
-        throw new Error(`Row ${i + 1}: Data must appear under a [services], [providers], or [timeSlots] section.`);
+        throw new Error(`Row ${i + 1}: Data must appear under a [serviceGroups], [services], [providers], or [timeSlots] section.`);
       }
       if (!headers) {
         headers = row.map(canonicalHeader);
         continue;
       }
       const cells = rowToCells(headers, row);
-      if (currentSection === "services") result.services.push(mapServiceCells(cells));
+      if (currentSection === "serviceGroups") result.serviceGroups.push(mapServiceGroupCells(cells));
+      else if (currentSection === "services") result.services.push(mapServiceCells(cells));
       else if (currentSection === "providers") result.providers.push(mapProviderCells(cells));
       else result.timeSlots.push(mapTimeSlotCells(cells));
     }
@@ -439,7 +493,7 @@ export function parseGroupedImportCsv(text: string): GroupedImportData {
   );
   if (!typeColumn) {
     throw new Error(
-      'CSV must include a "type" column (service, provider, timeSlot) or section headers like [services], [providers], and [timeSlots].'
+      'CSV must include a "type" column (serviceGroup, service, provider, timeSlot) or section headers like [serviceGroups], [services], [providers], and [timeSlots].'
     );
   }
 
@@ -449,10 +503,11 @@ export function parseGroupedImportCsv(text: string): GroupedImportData {
     const section = mapSectionType(rawType);
     if (!section) {
       throw new Error(
-        `Row ${i + 1}: Unknown type "${rawType.trim()}". Use service, provider, or timeSlot.`
+        `Row ${i + 1}: Unknown type "${rawType.trim()}". Use serviceGroup, service, provider, or timeSlot.`
       );
     }
-    if (section === "services") result.services.push(mapServiceCells(cells));
+    if (section === "serviceGroups") result.serviceGroups.push(mapServiceGroupCells(cells));
+    else if (section === "services") result.services.push(mapServiceCells(cells));
     else if (section === "providers") result.providers.push(mapProviderCells(cells));
     else result.timeSlots.push(mapTimeSlotCells(cells));
   }
@@ -492,17 +547,21 @@ const sampleCsvRow = (values: string[]) => values.map(csvCell).join(",");
 
 export const GROUPED_IMPORT_JSON_SAMPLE = JSON.stringify(
   {
+    serviceGroups: [
+      { name: "Ara_service", description: "Arabic services" },
+      { name: "Eng_Service", description: "English services" },
+    ],
     services: [
-      { name: "General Medicine", description: "Consultations" },
-      { name: "Dental Care", description: "Dental checkups and treatment" },
+      { name: "General Medicine", description: "Consultations", serviceGroup: "Eng_Service" },
+      { name: "Dental", description: "Dental checkups", serviceGroup: "Eng_Service" },
     ],
     providers: [
-      { name: "Dr. Abrar Haider", phone: "+1234567890", email: "abrar@example.com", service: "General Medicine" },
-      { name: "Dr. Sara Ali", service: "Dental Care" },
+      { name: "Dr. Abrar Haider", phone: "1234567890", email: "abrar@example.com", service: "General Medicine" },
+      { name: "Dr. Sara Ali", service: "Dental" },
     ],
     timeSlots: [
-      { day: "Sunday", startTime: "08:00", endTime: "23:00", duration: 30, capacity: 1, provider: "Dr. Abrar Haider" },
-      { day: "Monday", startTime: "09:00", endTime: "17:00", duration: 30, capacity: 2, provider: "Dr. Sara Ali" },
+      { provider: "Dr. Abrar Haider", day: "Sunday", startTime: "08:00", endTime: "23:00", duration: 30, capacity: 1 },
+      { provider: "Dr. Sara Ali", day: "Monday", startTime: "09:00", endTime: "17:00", duration: 30, capacity: 2 },
     ],
   },
   null,
@@ -511,10 +570,12 @@ export const GROUPED_IMPORT_JSON_SAMPLE = JSON.stringify(
 
 export const GROUPED_IMPORT_CSV_SAMPLE = [
   SAMPLE_CSV_HEADER.join(","),
-  sampleCsvRow(["service", "General Medicine", "Consultations", "", "", "", "", "", "", "", "", "", ""]),
-  sampleCsvRow(["service", "Dental Care", "Dental checkups and treatment", "", "", "", "", "", "", "", "", "", ""]),
-  sampleCsvRow(["provider", "Dr. Abrar Haider", "", "", "+1234567890", "abrar@example.com", "General Medicine", "", "", "", "", "", ""]),
-  sampleCsvRow(["provider", "Dr. Sara Ali", "", "", "", "", "Dental Care", "", "", "", "", "", ""]),
+  sampleCsvRow(["serviceGroup", "Ara_service", "Arabic services", "", "", "", "", "", "", "", "", "", ""]),
+  sampleCsvRow(["serviceGroup", "Eng_Service", "English services", "", "", "", "", "", "", "", "", "", ""]),
+  sampleCsvRow(["service", "General Medicine", "Consultations", "Eng_Service", "", "", "", "", "", "", "", "", ""]),
+  sampleCsvRow(["service", "Dental", "Dental checkups", "Eng_Service", "", "", "", "", "", "", "", "", ""]),
+  sampleCsvRow(["provider", "Dr. Abrar Haider", "", "", "1234567890", "abrar@example.com", "General Medicine", "", "", "", "", "", ""]),
+  sampleCsvRow(["provider", "Dr. Sara Ali", "", "", "", "", "Dental", "", "", "", "", "", ""]),
   sampleCsvRow(["timeSlot", "", "", "", "", "", "", "Dr. Abrar Haider", "Sunday", "08:00", "23:00", "30", "1"]),
   sampleCsvRow(["timeSlot", "", "", "", "", "", "", "Dr. Sara Ali", "Monday", "09:00", "17:00", "30", "2"]),
 ].join("\n");

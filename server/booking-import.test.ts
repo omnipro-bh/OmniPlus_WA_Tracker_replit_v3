@@ -11,13 +11,18 @@ import {
   parseGroupedImportJson,
 } from '../shared/booking-import';
 
-test('JSON sample parses all three sections with expected counts', () => {
+test('JSON sample parses all four sections with expected counts', () => {
   const data = parseGroupedImportFile(GROUPED_IMPORT_JSON_SAMPLE, 'sample.json');
+  assert.equal(data.serviceGroups.length, 2);
   assert.equal(data.services.length, 2);
   assert.equal(data.providers.length, 2);
   assert.equal(data.timeSlots.length, 2);
+  assert.equal(data.serviceGroups[0].name, 'Ara_service');
+  assert.equal(data.serviceGroups[0].description, 'Arabic services');
+  assert.equal(data.serviceGroups[1].name, 'Eng_Service');
   assert.equal(data.services[0].name, 'General Medicine');
   assert.equal(data.services[0].description, 'Consultations');
+  assert.equal(data.services[0].serviceGroup, 'Eng_Service');
   assert.equal(data.providers[0].service, 'General Medicine');
   assert.equal(data.timeSlots[0].day, 'Sunday');
   assert.equal(data.timeSlots[0].startTime, '08:00');
@@ -33,15 +38,20 @@ test('minimal spec example without references normalizes', () => {
     providers: [{ name: 'Dr. Abrar Haider' }],
     timeSlots: [{ day: 'Sunday', startTime: '08:00', endTime: '23:00', duration: 30, capacity: 1 }],
   }));
+  assert.equal(data.serviceGroups.length, 0);
   assert.equal(data.services.length, 1);
   assert.equal(data.providers.length, 1);
   assert.equal(data.timeSlots.length, 1);
+  assert.equal(data.services[0].serviceGroup, undefined);
   assert.equal(data.providers[0].service, undefined);
   assert.equal(data.timeSlots[0].provider, undefined);
 });
 
-test('nested services/providers/timeSlots flatten with parent references', () => {
+test('nested serviceGroups/services/providers/timeSlots flatten with parent references', () => {
   const data = normalizeGroupedImport({
+    serviceGroups: [
+      { name: 'Eng_Service' },
+    ],
     services: [
       {
         name: 'General Medicine',
@@ -54,11 +64,30 @@ test('nested services/providers/timeSlots flatten with parent references', () =>
       },
     ],
   });
+  assert.equal(data.serviceGroups.length, 1);
+  assert.equal(data.services[0].serviceGroup, undefined);
   assert.equal(data.providers.length, 1);
   assert.equal(data.providers[0].service, 'General Medicine');
   assert.equal(data.timeSlots.length, 1);
   assert.equal(data.timeSlots[0].provider, 'Dr. One');
   assert.equal(data.timeSlots[0].startTime, '09:00');
+});
+
+test('services nested inside a service group inherit the group name', () => {
+  const data = normalizeGroupedImport({
+    serviceGroups: [
+      {
+        name: 'Ara_service',
+        services: [
+          { name: 'General Medicine', providers: [{ name: 'Dr. One' }] },
+        ],
+      },
+    ],
+  });
+  assert.equal(data.serviceGroups.length, 1);
+  assert.equal(data.services.length, 1);
+  assert.equal(data.services[0].serviceGroup, 'Ara_service');
+  assert.equal(data.providers[0].service, 'General Medicine');
 });
 
 test('accepts snake_case keys and aliases', () => {
@@ -83,6 +112,7 @@ test('rejects non-object JSON and non-array sections', () => {
   assert.throws(() => normalizeGroupedImport([]), /JSON object/);
   assert.throws(() => normalizeGroupedImport('nope'), /JSON object/);
   assert.throws(() => normalizeGroupedImport({ services: 'nope' }), /must be an array/);
+  assert.throws(() => normalizeGroupedImport({ serviceGroups: 'nope' }), /must be an array/);
   assert.throws(
     () => normalizeGroupedImport({ services: [], providers: [{ name: 'A' }], timeSlots: {} }),
     /must be an array/
@@ -95,14 +125,18 @@ test('invalid JSON and blank files throw friendly errors', () => {
   assert.throws(() => parseGroupedImportFile('{ invalid', 'file.json'), /Invalid JSON/);
 });
 
-test('CSV sample with type column parses all three sections', () => {
+test('CSV sample with type column parses all four sections', () => {
   const data = parseGroupedImportFile(GROUPED_IMPORT_CSV_SAMPLE, 'sample.csv');
+  assert.equal(data.serviceGroups.length, 2);
+  assert.equal(data.serviceGroups[0].name, 'Ara_service');
+  assert.equal(data.serviceGroups[0].description, 'Arabic services');
   assert.equal(data.services.length, 2);
-  assert.equal(data.providers.length, 2);
-  assert.equal(data.timeSlots.length, 2);
   assert.equal(data.services[0].name, 'General Medicine');
+  assert.equal(data.services[0].serviceGroup, 'Eng_Service');
+  assert.equal(data.providers.length, 2);
   assert.equal(data.providers[0].name, 'Dr. Abrar Haider');
   assert.equal(data.providers[0].service, 'General Medicine');
+  assert.equal(data.timeSlots.length, 2);
   assert.equal(data.timeSlots[0].provider, 'Dr. Abrar Haider');
   assert.equal(data.timeSlots[0].day, 'Sunday');
   assert.equal(data.timeSlots[0].startTime, '08:00');
@@ -113,15 +147,19 @@ test('CSV sample with type column parses all three sections', () => {
 
 test('flat CSV handles quoting, BOM, CRLF and header aliases', () => {
   const csv = [
-    'Section,Name,service_name,Description,Phone Number,E-mail,Day Of Week,Start Time,End Time,Slot Duration,Max,Provider Name',
-    'service,Cardiology,,Heart care,,,,,,,,',
-    'provider,Dr. A,Cardiology,,555,a@example.com,,,,,,',
-    'slot,,,,,,Monday,09:00,17:00,45,2,Dr. A',
+    'Section,Name,service_name,Description,Phone Number,E-mail,Day Of Week,Start Time,End Time,Slot Duration,Max,Provider Name,Service Group',
+    'serviceGroup,Ara_service,,,,,,,,,,,',
+    'service,Cardiology,,Heart care,,,,,,,,,Ara_service',
+    'provider,Dr. A,Cardiology,,555,a@example.com,,,,,,,',
+    'slot,,,,,,Monday,09:00,17:00,45,2,Dr. A,',
   ].join('\r\n');
   const data = parseGroupedImportCsv('\uFEFF' + csv);
+  assert.equal(data.serviceGroups.length, 1);
+  assert.equal(data.serviceGroups[0].name, 'Ara_service');
   assert.equal(data.services.length, 1);
   assert.equal(data.services[0].name, 'Cardiology');
   assert.equal(data.services[0].description, 'Heart care');
+  assert.equal(data.services[0].serviceGroup, 'Ara_service');
   assert.equal(data.providers[0].name, 'Dr. A');
   assert.equal(data.providers[0].service, 'Cardiology');
   assert.equal(data.providers[0].phone, '555');
@@ -134,19 +172,26 @@ test('flat CSV handles quoting, BOM, CRLF and header aliases', () => {
 
 test('quoted CSV values with commas are preserved', () => {
   const csv = [
-    'type,name,description',
-    'service,"General Medicine","Consultations, follow-ups"',
+    'type,name,description,serviceGroup',
+    'serviceGroup,Eng_Service,English services,',
+    'service,"General Medicine","Consultations, follow-ups",Eng_Service',
   ].join('\n');
   const data = parseGroupedImportCsv(csv);
+  assert.equal(data.serviceGroups.length, 1);
   assert.equal(data.services[0].name, 'General Medicine');
   assert.equal(data.services[0].description, 'Consultations, follow-ups');
+  assert.equal(data.services[0].serviceGroup, 'Eng_Service');
 });
 
 test('section-block CSV parses per-section headers', () => {
   const csv = [
-    '[services]',
+    '[serviceGroups]',
     'name,description',
-    'General Medicine,Consultations',
+    'Eng_Service,English services',
+    '',
+    '[services]',
+    'name,description,serviceGroup',
+    'General Medicine,Consultations,Eng_Service',
     '',
     '[providers]',
     'name,email,service',
@@ -157,7 +202,10 @@ test('section-block CSV parses per-section headers', () => {
     'Sunday,08:00,23:00,30,1,Dr. Abrar Haider',
   ].join('\n');
   const data = parseGroupedImportCsv(csv);
+  assert.equal(data.serviceGroups.length, 1);
+  assert.equal(data.serviceGroups[0].name, 'Eng_Service');
   assert.equal(data.services.length, 1);
+  assert.equal(data.services[0].serviceGroup, 'Eng_Service');
   assert.equal(data.providers.length, 1);
   assert.equal(data.providers[0].service, 'General Medicine');
   assert.equal(data.timeSlots.length, 1);
