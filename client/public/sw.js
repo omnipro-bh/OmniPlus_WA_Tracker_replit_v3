@@ -53,7 +53,7 @@ self.addEventListener("fetch", (event) => {
  * suppressed to avoid a duplicate.
  */
 self.addEventListener("push", (event) => {
-  let data = { title: "OmniPlus", body: "", url: "/inbox", tag: undefined, icon: "/icon-192.png" };
+  let data = { title: "OmniPlus", body: "", url: "/inbox", tag: undefined, icon: "/icon-192.png", channelId: null };
   try {
     if (event.data) data = { ...data, ...event.data.json() };
   } catch {
@@ -62,19 +62,72 @@ self.addEventListener("push", (event) => {
 
   event.waitUntil(
     (async () => {
-      const visible = await isAppFocused();
-      if (visible) return;
+      const me = await fetchCurrentUser();
+      const allowed = isChannelAllowed(me?.channelIds, data.channelId);
 
-      return self.registration.showNotification(data.title || "OmniPlus", {
-        body: data.body || undefined,
-        icon: data.icon || "/icon-192.png",
-        badge: "/icon-192.png",
-        tag: data.tag || undefined,
-        data: { url: data.url || "/inbox" },
-      });
+      // Older builds stored agent subscriptions under the owner's user id.
+      // Re-claim this browser's subscription for the signed-in identity on
+      // every push so channel-scoped targeting can exclude the right devices.
+      if (allowed) {
+        const visible = await isAppFocused();
+        if (!visible) {
+          await self.registration.showNotification(data.title || "OmniPlus", {
+            body: data.body || undefined,
+            icon: data.icon || "/icon-192.png",
+            badge: "/icon-192.png",
+            tag: data.tag || undefined,
+            data: { url: data.url || "/inbox" },
+          });
+        }
+      }
+      await reclaimSubscription();
     })()
   );
 });
+
+/**
+ * Resolve the signed-in identity for this origin. Returns null when offline or
+ * unauthenticated; callers then fall back to delivering the notification.
+ */
+async function fetchCurrentUser() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 4000);
+  try {
+    const res = await fetch("/api/me", {
+      credentials: "include",
+      cache: "no-store",
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    return await res.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function isChannelAllowed(channelIds, channelId) {
+  if (!channelId) return true;
+  if (!Array.isArray(channelIds) || channelIds.length === 0) return true;
+  return channelIds.some((value) => Number(value) === Number(channelId));
+}
+
+/** Re-save the existing browser subscription under the signed-in identity. */
+async function reclaimSubscription() {
+  try {
+    const subscription = await self.registration.pushManager.getSubscription();
+    if (!subscription) return;
+    await fetch("/api/push/subscribe", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ subscription: subscription.toJSON() }),
+    });
+  } catch {
+    // Best-effort; the next push or app load retries.
+  }
+}
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();

@@ -986,6 +986,8 @@ export function registerRoutes(app: Express) {
         createdAt: identityUser.createdAt,
         isAgent: identityUser.role === "agent" || identityUser.parentUserId != null,
         parentUserId: identityUser.parentUserId ?? null,
+        // Channel access belongs to the signed-in identity, not the tenant owner.
+        channelIds: identityUser.channelIds ?? null,
         inboxAccess: !!currentPlan?.inboxAccess,
         newsletterAccess: !!currentPlan?.newsletterAccess,
         agentLimit: currentPlan?.agentLimit ?? 0,

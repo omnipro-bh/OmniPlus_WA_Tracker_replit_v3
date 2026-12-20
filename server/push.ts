@@ -125,6 +125,7 @@ export async function notifyTenant(
     url: notification.url || "/inbox",
     tag: notification.tag,
     icon: "/icon-192.png",
+    channelId: channelId ?? null,
   });
 
   await Promise.allSettled(
