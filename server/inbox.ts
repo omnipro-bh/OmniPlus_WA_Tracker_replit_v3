@@ -579,12 +579,16 @@ export async function processWhapiInboxPayload(
 
   if (stored > 0 && lastInbound) {
     // Fire-and-forget: a push failure must never fail the webhook ack.
-    notifyTenant(channel.userId, {
-      title: `New message from ${lastInbound.name}`,
-      body: lastInbound.snippet || undefined,
-      url: "/inbox",
-      tag: `inbox-${channel.id}-${lastInbound.phone}`,
-    }).catch((error: any) => {
+    notifyTenant(
+      channel.userId,
+      {
+        title: `New message from ${lastInbound.name}`,
+        body: lastInbound.snippet || undefined,
+        url: "/inbox",
+        tag: `inbox-${channel.id}-${lastInbound.phone}`,
+      },
+      channel.id
+    ).catch((error: any) => {
       console.error("[Inbox] Push notify failed:", error?.message || error);
     });
   }

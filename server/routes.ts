@@ -4,7 +4,7 @@ import { db } from "./db";
 import { eq, and, inArray, desc, asc, gte, sql } from "drizzle-orm";
 import { workflows, conversationStates, workflowExecutions, firstMessageFlags, users, messages, jobs, termsDocuments, sentMessages, CUSTOM_FIELDS_DEFAULT_LIMIT, CUSTOM_FIELDS_MAX_LIMIT } from "@shared/schema";
 import * as schema from "@shared/schema";
-import { hashPassword, comparePassword, generateToken, sessionCookieMaxAgeMs, requireAuth, requireAdmin, requireOwner, effectiveUserId, signShareSession, requireShareSession, signChatSession, verifyChatSession, requireChatSession, clearChatSessionCookie, chatSessionCookieOptions, CHAT_SESSION_COOKIE, type AuthRequest, type ShareRequest, type ChatRequest } from "./auth";
+import { hashPassword, comparePassword, generateToken, sessionCookieMaxAgeMs, requireAuth, requireAdmin, requireOwner, effectiveUserId, identityUserId, signShareSession, requireShareSession, signChatSession, verifyChatSession, requireChatSession, clearChatSessionCookie, chatSessionCookieOptions, CHAT_SESSION_COOKIE, type AuthRequest, type ShareRequest, type ChatRequest } from "./auth";
 import { generateToken as generateShareToken, hashToken as hashShareToken, assignSlot, serializeShareLink, timingEqualizeCompare, projectBooking, filterBookingsByConfig, buildCsvHeader, buildCsvRow, getShareBookingsForLink, enrichBookingsForUser } from "./share-links";
 import { createWebChatLink, rotateWebChatLink, serializeWebChatLink } from "./chat-links";
 import { registerApiV1Routes } from "./api-v1";
@@ -832,9 +832,9 @@ export function registerRoutes(app: Express) {
     res.json({ publicKey });
   });
 
-  // Store a device subscription for the signed-in tenant. `effectiveUserId`
-  // tags the subscription to the account, so an inbound message reaches every
-  // device on the account (owner and agents).
+  // Store a device subscription for the signed-in identity (owner or agent),
+  // so channel-scoped fan-out can tell whose device this is. An agent is
+  // notified only for channels their `users.channelIds` allows.
   app.post("/api/push/subscribe", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const sub = req.body?.subscription ?? req.body;
@@ -847,7 +847,7 @@ export function registerRoutes(app: Express) {
       }
 
       await saveSubscription(
-        effectiveUserId(req),
+        identityUserId(req),
         endpoint,
         { p256dh, auth },
         req.headers["user-agent"]

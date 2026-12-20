@@ -96,6 +96,30 @@ export async function enablePush(): Promise<PushState> {
   }
 }
 
+/**
+ * Re-attribute this browser's existing subscription to the signed-in user.
+ *
+ * Older builds stored every agent's subscription under the owner's id, which
+ * made all devices receive all channel pushes. Re-saving the existing browser
+ * subscription updates its `user_id` to the current identity without asking
+ * for permission or creating a duplicate endpoint.
+ */
+export async function syncPushSubscription(): Promise<boolean> {
+  if (!pushSupported() || permissionState() !== "granted") return true;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    const subscription = await registration.pushManager.getSubscription();
+    if (!subscription) return true;
+    await apiRequest("POST", "/api/push/subscribe", {
+      subscription: subscription.toJSON(),
+    });
+    return true;
+  } catch {
+    // Best-effort; the next app load retries.
+    return false;
+  }
+}
+
 /** Unsubscribe this device and remove the stored row. */
 export async function disablePush(): Promise<void> {
   if (!pushSupported()) return;

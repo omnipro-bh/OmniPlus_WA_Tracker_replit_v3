@@ -6,9 +6,15 @@
  * degrades to a log line instead of crashing the server at boot. VAPID details
  * are set once on first use.
  */
-import { eq } from "drizzle-orm";
-import { pushSubscriptions, type PushSubscription, type PushSubscriptionKeys } from "@shared/schema";
+import { eq, inArray, or } from "drizzle-orm";
+import {
+  pushSubscriptions,
+  users,
+  type PushSubscription,
+  type PushSubscriptionKeys,
+} from "@shared/schema";
 import { db } from "./db";
+import { selectPushRecipients } from "./push-recipients";
 
 type WebPushLib = {
   setVapidDetails: (subject: string, publicKey: string, privateKey: string) => void;
@@ -46,19 +52,19 @@ async function getWebPush(): Promise<WebPushLib | null> {
   }
 }
 
-/** Store (or re-point) a device subscription for a tenant account. */
+/** Store (or re-point) a device subscription for the signed-in identity. */
 export async function saveSubscription(
-  tenantUserId: number,
+  subscriberUserId: number,
   endpoint: string,
   keys: PushSubscriptionKeys,
   userAgent?: string | null
 ): Promise<void> {
   await db
     .insert(pushSubscriptions)
-    .values({ userId: tenantUserId, endpoint, keys, userAgent: userAgent ?? null })
+    .values({ userId: subscriberUserId, endpoint, keys, userAgent: userAgent ?? null })
     .onConflictDoUpdate({
       target: pushSubscriptions.endpoint,
-      set: { userId: tenantUserId, keys, userAgent: userAgent ?? null, updatedAt: new Date() },
+      set: { userId: subscriberUserId, keys, userAgent: userAgent ?? null, updatedAt: new Date() },
     });
 }
 
@@ -71,21 +77,37 @@ export async function deleteSubscription(endpoint: string): Promise<number> {
   return rows.length;
 }
 
+export async function resolvePushRecipientIds(
+  tenantUserId: number,
+  channelId?: number | null
+): Promise<number[]> {
+  const candidates = await db
+    .select({ id: users.id, status: users.status, channelIds: users.channelIds })
+    .from(users)
+    .where(or(eq(users.id, tenantUserId), eq(users.parentUserId, tenantUserId)));
+  return selectPushRecipients(candidates, tenantUserId, channelId);
+}
+
 /**
- * Send a push to every subscribed device on a tenant account. Failures are
- * logged, never thrown; a `404`/`410` from the push service means the device
- * is gone, so the row is dropped.
+ * Send a push to the subscribed devices of the owner and eligible agents.
+ * When `channelId` is provided, agents restricted to other channels are
+ * excluded. Failures are logged, never thrown; a `404`/`410` from the push
+ * service means the device is gone, so the row is dropped.
  */
 export async function notifyTenant(
   tenantUserId: number,
-  notification: { title: string; body?: string; url?: string; tag?: string }
+  notification: { title: string; body?: string; url?: string; tag?: string },
+  channelId?: number | null
 ): Promise<void> {
   if (!isPushConfigured()) return;
+
+  const recipientIds = await resolvePushRecipientIds(tenantUserId, channelId);
+  if (recipientIds.length === 0) return;
 
   const subscriptions = await db
     .select()
     .from(pushSubscriptions)
-    .where(eq(pushSubscriptions.userId, tenantUserId));
+    .where(inArray(pushSubscriptions.userId, recipientIds));
 
   if (subscriptions.length === 0) return;
 

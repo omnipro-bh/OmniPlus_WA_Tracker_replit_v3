@@ -3,6 +3,7 @@ import { useInboxActivityFeed } from "@/hooks/use-inbox-activity";
 import { useInboxPresence } from "@/lib/inbox-presence";
 import { useAuth } from "@/lib/auth-context";
 import { useToast } from "@/hooks/use-toast";
+import { syncPushSubscription } from "@/lib/push";
 
 /** Enough memory to survive clock skew/overlapping polls, small enough to be free. */
 const SEEN_MESSAGE_LIMIT = 250;
@@ -37,8 +38,29 @@ function displayName(message: { contactName: string | null; contactPhone: string
 export function InboxNotificationWatcher() {
   const { data } = useInboxActivityFeed();
   const { activeChat } = useInboxPresence();
-  const { isAuthenticated } = useAuth();
+  const { isAuthenticated, user } = useAuth();
   const { toast } = useToast();
+
+  // Claim an existing browser push subscription for the signed-in identity
+  // (once per tab/user). This migrates subscriptions previously stored under
+  // the tenant owner id so channel-scoped targeting can distinguish agents.
+  useEffect(() => {
+    if (!isAuthenticated || !user?.id) return;
+    const key = "omniplus:push-synced-user";
+    try {
+      if (sessionStorage.getItem(key) === String(user.id)) return;
+    } catch {
+      // sessionStorage unavailable; still sync once below.
+    }
+    void syncPushSubscription().then((ok) => {
+      if (!ok) return;
+      try {
+        sessionStorage.setItem(key, String(user.id));
+      } catch {
+        // Ignore storage failures; re-syncing on reload is harmless.
+      }
+    });
+  }, [isAuthenticated, user?.id]);
 
   // Capture the app's base <title> once, at first render, before any route can
   // change it — so the unread prefix can be cleanly added and removed.
