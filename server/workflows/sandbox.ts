@@ -31,7 +31,7 @@ import { enforceContextCeiling, getNextNodeBySingleEdge, MAX_CAPTURE_LENGTH } fr
 import { executeHttpNode } from "./httpNodeExecutor";
 import { executeGoogleSheetsWorkflowNode } from "./googleSheetsExecutor";
 import { executeAiAgentWorkflowNode, type AiTrace } from "./aiAgentExecutor";
-import { resolveCaptureTemplate } from "./capture";
+import { resolveCaptureTemplate, resolveCaptureVariableName } from "./capture";
 import {
   FLOW_STEP_LIMITS,
   type FlowHost,
@@ -655,6 +655,19 @@ export function captureSandboxText(
   }
 
   const nextContext: Record<string, any> = { ...context, [variableName]: fitted.value };
+
+  // Mirror the answer under the input node's Display Label too (Display Label → variable rule).
+  const labelVariableName = resolveCaptureVariableName(node);
+  if (labelVariableName && labelVariableName !== variableName) {
+    const labelFitted = enforceContextCeiling(nextContext, labelVariableName, fitted.value);
+    if (labelFitted.truncated) {
+      console.warn(
+        `[Sandbox] Context ceiling reached; truncated "${labelVariableName}" to ${labelFitted.value.length} chars`
+      );
+    }
+    nextContext[labelVariableName] = labelFitted.value;
+  }
+
   const nextNodeId = getNextNodeBySingleEdge(node.id, edges);
   return { kind: "advance", nextContext, nextNodeId };
 }

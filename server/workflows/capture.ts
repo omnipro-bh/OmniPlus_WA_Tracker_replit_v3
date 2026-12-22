@@ -1,15 +1,25 @@
 /**
- * Capture Settings → workflow variable bridge.
+ * Display Label → workflow variable bridge.
  *
- * Capture Settings (Start Capture / End Capture) historically stored clicked
- * button/list values only as raw click records in `context.capturedClicks`
- * (and later in the Data Capture table). Later message nodes render
- * `{{variable}}` from the workflow context, so those clicks were invisible to
- * templates.
+ * On every button/list option click (live webhook, Test Panel sandbox and
+ * web-chat) the clicked option text is stored in the workflow context under a
+ * variable derived from the source node's Display Label (`node.data.label`):
  *
- * This module keeps the existing capture behaviour untouched and additionally
- * mirrors a captured selection into the workflow variable context under the
- * configured capture name (for example `service`, `provider`, `day`, ...).
+ *   - spaces become `_`
+ *   - non-alphanumeric characters (except `_`) become `_`
+ *   - leading/trailing `_` are trimmed
+ *   - case is preserved (`Dental Services` → `Dental_Services`)
+ *
+ * This is independent of Capture Settings: it runs whether or not a Data
+ * Capture sequence is active. Existing Data Capture recording (`capturedClicks`)
+ * is kept unchanged.
+ *
+ * `input.text` replies are mirrored under the input node's Display Label too
+ * (in addition to the node's configured `variableName`), so templates can use
+ * the same `{{Display_Label}}` syntax for typed values such as Patient Name.
+ *
+ * Later message nodes render `{{variable}}` from the workflow context first,
+ * then fall back to captured-click / booking-state sources as before.
  *
  * Pure helpers only — no Express, drizzle or whapi imports — so the live
  * webhook, sandbox Test Panel and web-chat paths all share the exact same
@@ -22,7 +32,7 @@ import {
 } from "@shared/workflow-validation";
 import { resolveTemplate } from "./httpExecutor";
 
-/** Keys that must never be written through a user-configured capture name. */
+/** Keys that must never be written through a Display Label. */
 const UNSAFE_VARIABLE_NAMES = new Set([
   "__proto__",
   "constructor",
@@ -34,65 +44,24 @@ function isValidCaptureVariableName(name: string): boolean {
   return VARIABLE_NAME_RE.test(name) && !UNSAFE_VARIABLE_NAMES.has(name);
 }
 
-/** Candidate property names for a configured capture variable. */
-const CAPTURE_NAME_KEYS = [
-  "captureVariableName",
-  "captureVariable",
-  "captureVar",
-  "captureName",
-  "captureAs",
-  "captureKey",
-  "captureField",
-  "captureTo",
-  "variableName",
-  "variable",
-  "varName",
-  "saveAs",
-  "saveTo",
-  "storeAs",
-  "storeTo",
-  "assignTo",
-  "outputVariable",
-  "outputName",
-  "outputKey",
-  "targetVariable",
-  "contextVariable",
-  "fieldName",
-  "field",
-  "captureFieldName",
-  "captureProperty",
-  "storeVariable",
-  "saveVariable",
-  "destinationVariable",
-  "targetKey",
-] as const;
-
-/** Candidate container keys holding nested capture configuration. */
-const CAPTURE_CONTAINER_KEYS = [
-  "captureSettings",
-  "captureSetting",
-  "captureConfig",
-  "capture",
-  "dataCapture",
-  "dataCollection",
-  "captureMapping",
-] as const;
-
-/** Keys accepted inside a nested capture config (includes `name`/`as`). */
-const NESTED_CAPTURE_NAME_KEYS = [
-  ...CAPTURE_NAME_KEYS,
-  "name",
-  "as",
-  "key",
-  "target",
-] as const;
+/**
+ * Convert a node Display Label into a workflow variable name.
+ * Returns an empty string when the label contains no usable characters.
+ */
+export function slugifyDisplayLabel(label: unknown): string {
+  if (typeof label !== "string") return "";
+  return label
+    .replace(/\s/g, "_")
+    .replace(/[^A-Za-z0-9_]/g, "_")
+    .replace(/^_+|_+$/g, "");
+}
 
 export interface CaptureClick {
   buttonId: string;
   buttonTitle: string;
   timestamp: string;
   nodeId: string;
-  /** Workflow variable the selection was mirrored into, when configured. */
+  /** Display Label variable the selection was mirrored into, when valid. */
   variableName?: string;
 }
 
@@ -102,7 +71,7 @@ export interface CapturedSelectionInput {
   nodeId?: string | null;
   buttonId?: string;
   buttonTitle?: string;
-  /** Skip mirroring the title into a context variable (e.g. Save button). */
+  /** Skip mirroring the title into a context variable. */
   mapVariable?: boolean;
   /** Override clock for deterministic tests. */
   timestamp?: string;
@@ -120,97 +89,44 @@ export interface CaptureSource {
   node: any | null;
 }
 
-function normalizeVariableName(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const trimmed = value.trim();
-  if (!trimmed || !isValidCaptureVariableName(trimmed)) return null;
-  return trimmed;
-}
-
-function firstVariableName(
-  obj: any,
-  keys: readonly string[]
-): string | null {
-  if (!obj || typeof obj !== "object") return null;
-  for (const key of keys) {
-    const name = normalizeVariableName(obj[key]);
-    if (name) return name;
-  }
-  return null;
+function captureNodeId(node: any): string {
+  return typeof node?.id === "string" && node.id ? node.id : "(unknown)";
 }
 
 /**
- * Find a named capture variable inside a node/option config. Supports the
- * flat aliases above plus nested `captureSettings: { variable: ... }` style
- * objects and option-id keyed mappings.
+ * Resolve the workflow variable name for a source node from its Display Label.
+ *
+ * Empty, unusable, invalid or reserved labels never fall back to the node id:
+ * the skip is logged and no variable is written.
  */
-function captureNameFromConfig(
-  config: any,
-  buttonId: string | undefined,
-  nested: boolean
-): string | null {
-  if (!config || typeof config !== "object") return null;
+export function resolveCaptureVariableName(node: any): string | null {
+  const nodeId = captureNodeId(node);
+  const label = node?.data?.label;
 
-  const direct = firstVariableName(
-    config,
-    nested ? NESTED_CAPTURE_NAME_KEYS : CAPTURE_NAME_KEYS
-  );
-  if (direct) return direct;
-
-  // Map keyed by option id: { captureVariables: { row_dental: "service" } }
-  const mapContainers = [
-    config.captureVariables,
-    config.captureMap,
-    config.captureMapping,
-    config.variableMap,
-  ];
-  if (buttonId) {
-    for (const map of mapContainers) {
-      if (map && typeof map === "object" && !Array.isArray(map)) {
-        const mapped = normalizeVariableName(map[buttonId]);
-        if (mapped) return mapped;
-      }
-    }
+  if (typeof label !== "string" || !label.trim()) {
+    console.warn(
+      `[Capture] Skipping variable capture: node "${nodeId}" has an empty Display Label`
+    );
+    return null;
   }
 
-  for (const containerKey of CAPTURE_CONTAINER_KEYS) {
-    const container = config[containerKey];
-    if (!container) continue;
-
-    if (Array.isArray(container)) {
-      // [{ buttonId|rowId|optionId|id: "row_x", variable: "service" }]
-      const entry = container.find((item: any) => {
-        if (!item || typeof item !== "object") return false;
-        const id = item.buttonId ?? item.rowId ?? item.optionId ?? item.id;
-        return !id || !buttonId || id === buttonId;
-      });
-      if (entry) {
-        const nestedName = firstVariableName(entry, NESTED_CAPTURE_NAME_KEYS);
-        if (nestedName) return nestedName;
-      }
-      continue;
-    }
-
-    if (typeof container === "object") {
-      const nestedName = captureNameFromConfig(container, buttonId, true);
-      if (nestedName) return nestedName;
-
-      // { captureSettings: { options: { row_x: "service" } } }
-      const optionsMap = container.options ?? container.fields;
-      if (buttonId && optionsMap && typeof optionsMap === "object") {
-        const mapped = normalizeVariableName(optionsMap[buttonId]);
-        if (mapped) return mapped;
-      }
-      // { captureSettings: { variables: { row_x: "service" } } }
-      const variablesMap = container.variables;
-      if (buttonId && variablesMap && typeof variablesMap === "object") {
-        const mapped = normalizeVariableName(variablesMap[buttonId]);
-        if (mapped) return mapped;
-      }
-    }
+  const trimmedLabel = label.trim();
+  const name = slugifyDisplayLabel(label);
+  if (!name) {
+    console.warn(
+      `[Capture] Skipping variable capture: node "${nodeId}" Display Label "${trimmedLabel}" has no usable characters`
+    );
+    return null;
   }
 
-  return null;
+  if (!isValidCaptureVariableName(name)) {
+    console.warn(
+      `[Capture] Skipping variable capture: node "${nodeId}" Display Label "${trimmedLabel}" resolves to invalid or reserved variable "${name}"`
+    );
+    return null;
+  }
+
+  return name;
 }
 
 /** Find the clicked option object inside an interactive node config. */
@@ -258,39 +174,6 @@ export function resolveCaptureSource(
   return { nodeId: sourceId, node };
 }
 
-/**
- * Resolve the workflow variable name configured for a captured selection.
- *
- * Precedence:
- *   1. option/button/row-level capture name
- *   2. node-level capture name (flat or nested Capture Settings)
- *   3. the existing Start Capture `captureSequenceName`, when it is already a
- *      valid variable identifier (e.g. `service`, `visit_type`)
- *   4. the active capture sequence name (`context.captureSequenceName`) while a
- *      capture is active, when it is a valid variable identifier
- */
-export function resolveCaptureVariableName(
-  node: any,
-  buttonId?: string,
-  activeSequenceName?: string | null
-): string | null {
-  const config = node?.data?.config || {};
-
-  const option = findCaptureOption(node, buttonId);
-  const optionName = captureNameFromConfig(option, buttonId, false);
-  if (optionName) return optionName;
-
-  const nodeName = captureNameFromConfig(config, buttonId, false);
-  if (nodeName) return nodeName;
-
-  // Backwards-compatible: if the existing Capture Settings sequence name is a
-  // plain variable name, expose captured selections under it too.
-  return (
-    normalizeVariableName(config.captureSequenceName) ??
-    normalizeVariableName(activeSequenceName)
-  );
-}
-
 /** Existing Data Capture save trigger (button title "Save" or "حفظ"). */
 export function isCaptureSaveAction(buttonTitle: string | undefined | null): boolean {
   const normalized = (buttonTitle || "").trim().toLowerCase();
@@ -303,14 +186,15 @@ export function isCaptureSaveAction(buttonTitle: string | undefined | null): boo
  *
  * - Keeps the existing `capturedClicks` recording while a capture sequence is
  *   active (`captureActive === true`).
- * - If a capture variable name is configured for the source node/option, sets
- *   that exact key in the context so later `{{name}}` templates resolve it.
+ * - Stores the clicked option text under the source node's Display Label
+ *   variable (independent of Capture Settings).
  *
  * Returns a new context object; the input context is not mutated.
  */
 export function applyCapturedSelection(
   context: Record<string, any> | null | undefined,
-  input: CapturedSelectionInput
+  input: CapturedSelectionInput,
+  precomputedVariableName?: string | null
 ): Record<string, any> {
   const ctx: Record<string, any> = { ...(context || {}) };
   const title =
@@ -322,12 +206,13 @@ export function applyCapturedSelection(
 
   if (!title) return ctx;
 
-  const activeSequenceName =
-    ctx.captureActive === true ? ctx.captureSequenceName : null;
-  const variableName =
-    input.mapVariable === false
-      ? null
-      : resolveCaptureVariableName(input.node, buttonId, activeSequenceName);
+  let variableName: string | null = null;
+  if (input.mapVariable !== false) {
+    variableName =
+      precomputedVariableName !== undefined
+        ? precomputedVariableName
+        : resolveCaptureVariableName(input.node);
+  }
 
   if (variableName) {
     ctx[variableName] = title;
@@ -358,7 +243,7 @@ function nonEmptyTitle(value: unknown): string | null {
 
 /**
  * Apply a clicked button/list selection to the workflow context using the
- * graph + route to find the source node, option title and capture name.
+ * graph + route to find the source node and option title.
  *
  * Returns the next context plus metadata the callers use to decide whether the
  * update needs persisting.
@@ -387,20 +272,19 @@ export function applyButtonCapture(
     "";
   const saveAction =
     options?.saveAction === true || isCaptureSaveAction(title);
-  const activeSequenceName =
-    base.captureActive === true ? base.captureSequenceName : null;
-  const variableName = saveAction
-    ? null
-    : resolveCaptureVariableName(source.node, buttonId, activeSequenceName);
+  const variableName = title ? resolveCaptureVariableName(source.node) : null;
 
-  const nextContext = applyCapturedSelection(base, {
-    node: saveAction ? undefined : source.node,
-    nodeId: source.nodeId,
-    buttonId,
-    buttonTitle: title,
-    mapVariable: !saveAction,
-    timestamp: options?.timestamp,
-  });
+  const nextContext = applyCapturedSelection(
+    base,
+    {
+      node: source.node,
+      nodeId: source.nodeId,
+      buttonId,
+      buttonTitle: title,
+      timestamp: options?.timestamp,
+    },
+    variableName
+  );
 
   const recordedClick = base.captureActive === true && !!title;
 

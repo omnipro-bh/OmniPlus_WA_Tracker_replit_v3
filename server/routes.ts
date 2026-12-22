@@ -89,6 +89,7 @@ import {
 import {
   applyButtonCapture,
   resolveCaptureTemplate,
+  resolveCaptureVariableName,
 } from "./workflows/capture";
 import { FLOW_STEP_LIMITS, resolveButtonRoute, runFlow, type FlowHost } from "./workflows/flowRunner";
 import {
@@ -13314,6 +13315,16 @@ export function registerRoutes(app: Express) {
             }
 
             const nextContext: any = { ...nameCheckContext, [variableName]: fitted.value };
+
+            // Mirror the answer under the input node's Display Label too (Display Label → variable rule).
+            const labelVariableName = resolveCaptureVariableName(awaitingNode);
+            if (labelVariableName && labelVariableName !== variableName) {
+              const labelFitted = enforceContextCeiling(nextContext, labelVariableName, fitted.value);
+              if (labelFitted.truncated) {
+                console.warn(`[Input.text] Context exceeded ${MAX_CONTEXT_BYTES} bytes; truncated "${labelVariableName}" to ${labelFitted.value.length} chars`);
+              }
+              nextContext[labelVariableName] = labelFitted.value;
+            }
 
             // Advance the cursor before resuming so a flow that ends immediately
             // can never re-capture the next message with this same node.
