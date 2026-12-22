@@ -86,7 +86,10 @@ import {
   aiStudioPersonaKey,
   AI_SHEET_TAB_SCHEMA,
 } from "@shared/ai-defaults";
-import { resolveTemplate } from "./workflows/httpExecutor";
+import {
+  applyButtonCapture,
+  resolveCaptureTemplate,
+} from "./workflows/capture";
 import { FLOW_STEP_LIMITS, resolveButtonRoute, runFlow, type FlowHost } from "./workflows/flowRunner";
 import {
   enforceContextCeiling,
@@ -9702,10 +9705,15 @@ export function registerRoutes(app: Express) {
           return res.status(400).json({ error: "button_not_routed" });
         }
 
+        // CAPTURE SETTINGS: mirror a clicked option into its configured workflow
+        // variable before the destination node renders (so {{service}},
+        // {{provider}}, ... resolve in downstream templates).
+        const captureResult = applyButtonCapture(body.context, definition, route, buttonId);
+
         const result = await runFlow({
           definition,
           startNodeId: route.nodeId,
-          context: body.context,
+          context: captureResult.context,
           host,
           userMessage: route.kind === "ai" ? route.title : undefined,
         });
@@ -13678,34 +13686,27 @@ export function registerRoutes(app: Express) {
               
               let state = conversationState[0];
               
-              // DATA CAPTURE: Track button clicks if capture is active
-              const stateContext = (state.context || {}) as any;
+              // DATA CAPTURE: Track button clicks and mirror configured Capture
+              // Settings selections into workflow variables so later message
+              // nodes can resolve {{name}} (e.g. Review Booking).
+              let stateContext = (state.context || {}) as any;
+              const appliedCapture = applyButtonCapture(stateContext, definition, buttonRoute, buttonId, {
+                title: clickedButtonTitle || undefined,
+              });
+              const legacyCaptureActive = appliedCapture.recordedClick;
               console.log(`[Data Capture] Context check - captureActive: ${stateContext.captureActive}, clickedButtonTitle: ${clickedButtonTitle}`);
               console.log(`[Data Capture] Full context:`, JSON.stringify(stateContext));
-              if (stateContext.captureActive && clickedButtonTitle) {
-                // Check if this is a save action (ends capture)
-                const saveKeywords = ["save", "حفظ"];
-                const isSaveAction = saveKeywords.some(
-                  kw => clickedButtonTitle.toLowerCase().trim() === kw.toLowerCase()
-                );
-                
-                // Always record the click (including the save button click)
+              if (appliedCapture.variableName || appliedCapture.recordedClick) {
+                stateContext = appliedCapture.context;
                 const capturedClicks = stateContext.capturedClicks || [];
-                capturedClicks.push({
-                  buttonId: buttonId,
-                  buttonTitle: clickedButtonTitle,
-                  timestamp: new Date().toISOString(),
-                  nodeId: buttonRoute.kind === 'node' ? buttonRoute.sourceId : buttonRoute.nodeId, // The node the button was on
-                });
-                
-                console.log(`[Data Capture] Recorded click: "${clickedButtonTitle}" (total: ${capturedClicks.length})`);
-                
-                // Update state with new click
-                stateContext.capturedClicks = capturedClicks;
                 state = { ...state, context: stateContext };
-                
+
+                if (legacyCaptureActive) {
+                  console.log(`[Data Capture] Recorded click: "${appliedCapture.title}" (total: ${capturedClicks.length})`);
+                }
+
                 // If save action, save the captured data and clear capture state
-                if (isSaveAction && stateContext.captureSequenceName) {
+                if (legacyCaptureActive && appliedCapture.saveAction && stateContext.captureSequenceName) {
                   console.log(`[Data Capture] Save action detected - saving ${capturedClicks.length} clicks for sequence "${stateContext.captureSequenceName}"`);
                   
                   try {
@@ -14937,7 +14938,7 @@ export function registerRoutes(app: Express) {
     // placeholders is returned unchanged.
     const ctx = context || {};
     const resolve = (value: any): any => {
-      if (typeof value === 'string') return resolveTemplate(value, ctx);
+      if (typeof value === 'string') return resolveCaptureTemplate(value, ctx);
       if (Array.isArray(value)) return value.map(resolve);
       if (value && typeof value === 'object') {
         const out: Record<string, any> = {};

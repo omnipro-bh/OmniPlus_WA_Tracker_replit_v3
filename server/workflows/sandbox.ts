@@ -31,7 +31,7 @@ import { enforceContextCeiling, getNextNodeBySingleEdge, MAX_CAPTURE_LENGTH } fr
 import { executeHttpNode } from "./httpNodeExecutor";
 import { executeGoogleSheetsWorkflowNode } from "./googleSheetsExecutor";
 import { executeAiAgentWorkflowNode, type AiTrace } from "./aiAgentExecutor";
-import { resolveTemplate } from "./httpExecutor";
+import { resolveCaptureTemplate } from "./capture";
 import {
   FLOW_STEP_LIMITS,
   type FlowHost,
@@ -202,7 +202,7 @@ export function buildSandboxMessage(node: any, nodeId: string, context?: any): S
   // variables resolve to an empty string; plain text is unchanged.
   const ctx = context || {};
   const resolve = (value: any): any => {
-    if (typeof value === 'string') return resolveTemplate(value, ctx);
+    if (typeof value === 'string') return resolveCaptureTemplate(value, ctx);
     if (Array.isArray(value)) return value.map(resolve);
     if (value && typeof value === 'object') {
       const out: Record<string, any> = {};

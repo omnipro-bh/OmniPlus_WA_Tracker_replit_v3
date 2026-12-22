@@ -49,6 +49,7 @@ import type {
 import { storage } from "../storage";
 import { resolveWebChatLinkByToken } from "../chat-links";
 import { captureSandboxText, resolveSandboxStartNode } from "./sandbox";
+import { applyButtonCapture } from "./capture";
 import {
   INTERACTIVE_NODE_TYPES,
   findButtonTitle,
@@ -975,10 +976,27 @@ export async function handleChatMessage(
       bookingEnabled,
     });
 
+    // CAPTURE SETTINGS: mirror a clicked option into its configured workflow
+    // variable before the destination node renders.
+    const baseContext = stripStopMarker(conv.context);
+    const captureResult = applyButtonCapture(
+      baseContext,
+      definition,
+      route,
+      input.buttonId,
+      { title: optionTitle }
+    );
+    if (captureResult.variableName || captureResult.recordedClick) {
+      await db
+        .update(conversationStates)
+        .set({ context: captureResult.context, updatedAt: new Date() })
+        .where(eq(conversationStates.id, conv.id));
+    }
+
     const result = await runFlow({
       definition,
       startNodeId: route.nodeId,
-      context: stripStopMarker(conv.context),
+      context: captureResult.context,
       host,
       userMessage: route.kind === "ai" ? route.title : undefined,
     });

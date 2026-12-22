@@ -40,14 +40,28 @@ export interface HttpExecutionResult {
 }
 
 /**
- * Resolve template variables like {{variableName}} or {{path.to.value}}
+ * Resolve template variables like {{variableName}} or {{path.to.value}}.
+ *
+ * The workflow context is always checked first. Optional fallback contexts are
+ * consulted only when the primary context does not define the variable.
  */
-export function resolveTemplate(template: string, context: HttpExecutionContext): string {
+export function resolveTemplate(
+  template: string,
+  context: HttpExecutionContext,
+  fallbacks: HttpExecutionContext[] = []
+): string {
   if (!template) return '';
   
   return template.replace(/\{\{([^}]+)\}\}/g, (match, path) => {
     const trimmedPath = path.trim();
-    const value = getNestedValue(context, trimmedPath);
+    let value = getNestedValue(context, trimmedPath);
+    if ((value === undefined || value === null) && fallbacks.length > 0) {
+      for (const fallback of fallbacks) {
+        if (!fallback) continue;
+        value = getNestedValue(fallback, trimmedPath);
+        if (value !== undefined && value !== null) break;
+      }
+    }
     return value !== undefined && value !== null ? String(value) : '';
   });
 }
