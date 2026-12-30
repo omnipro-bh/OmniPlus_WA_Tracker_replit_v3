@@ -790,17 +790,19 @@ export default function Channels() {
               <CardFooter className="flex gap-2">
                 {channel.provider !== "waia" && (
                   <>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => fullHistoryMutation.mutate(channel.id)}
-                      disabled={fullHistoryMutation.isPending || !channel.whapiChannelToken}
-                      title="Cache older messages so they appear in the inbox"
-                      data-testid={`button-full-history-${channel.id}`}
-                    >
-                      <RefreshCw className="h-4 w-4 mr-2" />
-                      Enable full history
-                    </Button>
+                    {user?.inboxAccess === true && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => fullHistoryMutation.mutate(channel.id)}
+                        disabled={fullHistoryMutation.isPending || !channel.whapiChannelToken}
+                        title="Cache older messages so they appear in the inbox"
+                        data-testid={`button-full-history-${channel.id}`}
+                      >
+                        <RefreshCw className="h-4 w-4 mr-2" />
+                        Enable full history
+                      </Button>
+                    )}
                     <Button
                       variant="outline"
                       size="sm"
