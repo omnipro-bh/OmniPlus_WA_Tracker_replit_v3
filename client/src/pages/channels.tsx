@@ -787,7 +787,7 @@ export default function Channels() {
                   </>
                 )}
               </CardContent>
-              <CardFooter className="flex gap-2">
+              <CardFooter className="flex flex-wrap items-center justify-start gap-2">
                 {channel.provider !== "waia" && (
                   <>
                     {user?.inboxAccess === true && (
