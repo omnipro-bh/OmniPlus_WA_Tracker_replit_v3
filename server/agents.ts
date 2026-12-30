@@ -3,6 +3,7 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./db";
 import { channels, chatContacts, departments, users } from "@shared/schema";
 import { storage } from "./storage";
+import { pruneStaleChannelIdsForAgents } from "./channel-access";
 import {
   effectiveUserId,
   hashPassword,
@@ -180,6 +181,11 @@ export function registerAgentRoutes(app: Express) {
     async (req: AuthRequest, res: Response) => {
       try {
         const ownerId = effectiveUserId(req);
+        // Self-heal existing stale channel ids (deleted/paused/unauthorized)
+        // before returning agents to the Team page.
+        await pruneStaleChannelIdsForAgents(ownerId).catch((error: any) => {
+          console.warn("[Agents] Stale channel cleanup failed:", error?.message || error);
+        });
         const rows = await db
           .select()
           .from(users)

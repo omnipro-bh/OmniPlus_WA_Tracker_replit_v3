@@ -500,8 +500,19 @@ export interface InboxPayload {
       timestamp: number | null;
     }> | null;
   } | null;
-  /** A product from the business catalog (provider sends IDs only). */
-  product?: { catalogId: string | null; productId: string } | null;
+  /** A product from the business catalog (provider sends IDs only). Outbound
+   * rows saved by the Inbox also carry catalog metadata for display. */
+  product?: {
+    catalogId: string | null;
+    productId: string;
+    name?: string | null;
+    description?: string | null;
+    price?: number | null;
+    currency?: string | null;
+    imageUrl?: string | null;
+    url?: string | null;
+    availability?: string | null;
+  } | null;
   /** A catalog link. */
   catalog?: { title: string | null; body: string | null; url: string | null } | null;
   order?: {

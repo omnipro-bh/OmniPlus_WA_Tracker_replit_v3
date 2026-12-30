@@ -75,7 +75,17 @@ type EventPayload = {
   }> | null;
 };
 
-type ProductPayload = { catalogId: string | null; productId: string };
+type ProductPayload = {
+  catalogId: string | null;
+  productId: string;
+  name?: string | null;
+  description?: string | null;
+  price?: number | null;
+  currency?: string | null;
+  imageUrl?: string | null;
+  url?: string | null;
+  availability?: string | null;
+};
 type CatalogPayload = { title: string | null; body: string | null; url: string | null };
 type OrderPayload = {
   orderId: string | null;
@@ -750,6 +760,16 @@ export function ProductCard({
   channelId: number;
   outbound: boolean;
 }) {
+  const [viewOpen, setViewOpen] = useState(false);
+  const hasEmbeddedDetails = Boolean(
+    product.name ||
+      product.description ||
+      product.imageUrl ||
+      product.url ||
+      (product.price !== null && product.price !== undefined) ||
+      product.availability
+  );
+
   const { data, isLoading } = useQuery<{ product: ProductInfo | null }>({
     queryKey: ["/api/catalog/products", product.productId, channelId],
     queryFn: async () => {
@@ -760,20 +780,38 @@ export function ProductCard({
       if (!res.ok) return { product: null };
       return (await res.json()) as { product: ProductInfo | null };
     },
-    enabled: channelId > 0 && Boolean(product.productId),
+    // Newly sent rows already carry catalog metadata; only older id-only rows
+    // need the lazy provider lookup.
+    enabled: channelId > 0 && Boolean(product.productId) && !hasEmbeddedDetails,
     staleTime: 5 * 60 * 1000,
     retry: 1,
   });
 
-  const info = data?.product ?? null;
-  const price = info ? formatMoney(info.price, info.currency) : null;
+  const info = hasEmbeddedDetails ? null : data?.product ?? null;
+  const name = product.name || info?.name || null;
+  const description = product.description || info?.description || null;
+  const rawPrice = product.price ?? info?.price ?? null;
+  const currency = product.currency ?? info?.currency ?? null;
+  const imageUrl = product.imageUrl || info?.imageUrl || null;
+  const url = product.url || info?.url || null;
+  const availability = product.availability || info?.availability || null;
+  const price = formatMoney(rawPrice, currency);
+  const canView = Boolean(
+    url || name || description || price || imageUrl || availability
+  );
 
   return (
-    <div className={cn("mb-1 flex items-start gap-2 rounded-md border px-2 py-1.5", cardTone(outbound))}>
-      {info?.imageUrl ? (
+    <div
+      className={cn(
+        "mb-1 flex items-start gap-2 rounded-md border px-2 py-1.5",
+        cardTone(outbound)
+      )}
+      data-testid="product-card"
+    >
+      {imageUrl ? (
         <img
-          src={info.imageUrl}
-          alt={info.name || "Product"}
+          src={imageUrl}
+          alt={name || "Product"}
           className="h-12 w-12 shrink-0 rounded object-cover"
         />
       ) : (
@@ -787,17 +825,95 @@ export function ProductCard({
         </span>
       )}
       <span className="min-w-0 flex-1">
-        <span className="block truncate text-xs font-medium">
-          {info?.name || (isLoading ? "Loading product…" : "Product")}
+        <span className="flex items-start justify-between gap-2">
+          <span className="block min-w-0 truncate text-xs font-medium">
+            {name || (isLoading ? "Loading product…" : "Product")}
+          </span>
+          {url ? (
+            <a
+              href={url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex shrink-0 items-center gap-0.5 text-[11px] font-medium underline underline-offset-2"
+              data-testid="product-view-link"
+            >
+              View <ExternalLink className="h-3 w-3" />
+            </a>
+          ) : canView ? (
+            <button
+              type="button"
+              onClick={() => setViewOpen(true)}
+              className="shrink-0 text-[11px] font-medium underline underline-offset-2"
+              data-testid="product-view-button"
+            >
+              View
+            </button>
+          ) : null}
         </span>
         {price && <span className="block text-[11px] opacity-80">{price}</span>}
-        {info?.description && (
-          <span className="block truncate text-[11px] opacity-70">{info.description}</span>
+        {description && (
+          <span className="block truncate text-[11px] opacity-70">{description}</span>
         )}
-        {!info?.name && (
+        {!name && (
           <span className="block truncate text-[10px] opacity-60">{product.productId}</span>
         )}
       </span>
+      {viewOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          role="presentation"
+          onClick={() => setViewOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={name || "Product"}
+            className="w-full max-w-sm rounded-lg bg-background p-4 text-foreground shadow-xl"
+            onClick={(event) => event.stopPropagation()}
+            data-testid="product-view-modal"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <h3 className="text-sm font-semibold">{name || "Product"}</h3>
+              <button
+                type="button"
+                onClick={() => setViewOpen(false)}
+                className="text-xs text-muted-foreground hover:text-foreground"
+              >
+                Close
+              </button>
+            </div>
+            {imageUrl && (
+              <img
+                src={imageUrl}
+                alt={name || "Product"}
+                className="mt-3 max-h-64 w-full rounded object-contain"
+              />
+            )}
+            {price && <p className="mt-2 text-xs font-medium">{price}</p>}
+            {availability && (
+              <p className="mt-1 text-[11px] text-muted-foreground">{availability}</p>
+            )}
+            {description && (
+              <p className="mt-2 whitespace-pre-wrap text-xs text-muted-foreground">
+                {description}
+              </p>
+            )}
+            <p className="mt-2 truncate text-[10px] text-muted-foreground">
+              ID: {product.productId}
+            </p>
+            {url && (
+              <a
+                href={url}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-2 inline-flex items-center gap-1 text-xs underline underline-offset-2"
+              >
+                Open product <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

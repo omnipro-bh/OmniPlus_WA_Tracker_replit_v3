@@ -274,7 +274,17 @@ type InboxPayload = {
       timestamp: number | null;
     }> | null;
   } | null;
-  product?: { catalogId: string | null; productId: string } | null;
+  product?: {
+    catalogId: string | null;
+    productId: string;
+    name?: string | null;
+    description?: string | null;
+    price?: number | null;
+    currency?: string | null;
+    imageUrl?: string | null;
+    url?: string | null;
+    availability?: string | null;
+  } | null;
   catalog?: { title: string | null; body: string | null; url: string | null } | null;
   order?: {
     orderId: string | null;

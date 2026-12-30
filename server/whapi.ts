@@ -2390,7 +2390,7 @@ function productImageUrl(data: any): string | null {
   return direct && /^https?:\/\//i.test(direct) ? direct : null;
 }
 
-function normalizeWhapiProduct(data: any, fallbackId = ""): WhapiProduct | null {
+export function normalizeWhapiProduct(data: any, fallbackId = ""): WhapiProduct | null {
   if (!data || typeof data !== "object") return null;
   const id = profileText(data.id) || profileText(data.product_retailer_id) || fallbackId;
   if (!id) return null;

@@ -1,6 +1,7 @@
 import { db } from "./db";
 import { eq, and, or, asc, desc, sql, like, inArray, gt } from "drizzle-orm";
 import * as schema from "@shared/schema";
+import { pruneChannelFromAgents } from "./channel-access";
 import type {
   User,
   InsertUser,
@@ -31,6 +32,38 @@ import type {
   Coupon,
   InsertCoupon,
 } from "@shared/schema";
+
+/**
+ * Remove an unassignable (paused/pending/unauthorized) channel from every
+ * agent's allow-list for its tenant. Runs after the channel update so all
+ * lifecycle flows (delete, expiry, logout, WAIA disconnect, worker pause) are
+ * covered in one place. Failures are logged and never block the channel change.
+ */
+async function pruneChannelFromAgentsSafely(ownerId: number, channelId: number): Promise<void> {
+  try {
+    const updated = await pruneChannelFromAgents(ownerId, channelId);
+    if (updated > 0) {
+      console.log(
+        `[ChannelAccess] Removed channel ${channelId} from ${updated} agent${updated === 1 ? "" : "s"}`
+      );
+    }
+  } catch (error: any) {
+    console.error(
+      `[ChannelAccess] Failed to prune channel ${channelId} from agents:`,
+      error?.message || error
+    );
+  }
+}
+
+async function pruneAgentsIfUnassignable(channel: {
+  id: number;
+  userId: number;
+  status: string;
+  authStatus: string;
+}): Promise<void> {
+  if (channel.status === "ACTIVE" && channel.authStatus === "AUTHORIZED") return;
+  await pruneChannelFromAgentsSafely(channel.userId, channel.id);
+}
 
 // Calendar view types (enriched slot + booking shapes returned by the calendar endpoint)
 export interface CalendarSlot {
@@ -714,11 +747,17 @@ export class DatabaseStorage implements IStorage {
       .set({ ...data, updatedAt: new Date() })
       .where(eq(schema.channels.id, id))
       .returning();
+    if (channel) await pruneAgentsIfUnassignable(channel);
     return channel || undefined;
   }
 
   async deleteChannel(id: number): Promise<void> {
+    const [channel] = await db
+      .select({ id: schema.channels.id, userId: schema.channels.userId })
+      .from(schema.channels)
+      .where(eq(schema.channels.id, id));
     await db.delete(schema.channels).where(eq(schema.channels.id, id));
+    if (channel) await pruneChannelFromAgentsSafely(channel.userId, channel.id);
   }
 
   // Templates

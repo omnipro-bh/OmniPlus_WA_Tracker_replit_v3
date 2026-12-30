@@ -16,7 +16,14 @@ import {
   buildVcard,
   getWhapiCatalog,
   getWhapiProduct,
+  type WhapiProduct,
 } from "./whapi";
+import {
+  buildProductPayload,
+  extractSentProductInfo,
+  indexCatalogProducts,
+  mergeWhapiProduct,
+} from "./catalog-products";
 import {
   deleteWhapiMessage,
   forwardWhapiMessage,
@@ -3866,6 +3873,30 @@ export function registerInboxRoutes(app: Express) {
           .orderBy(desc(chatMessages.createdAt))
           .limit(1);
 
+        // Resolve product metadata up front from the channel catalog (falling
+        // back to a per-product lookup). Send responses often carry only an id,
+        // so this is what lets the saved Inbox bubble show the real name/URL.
+        const channelToken = channel.whapiChannelToken;
+        const catalog = await getWhapiCatalog(channelToken);
+        const catalogProducts = indexCatalogProducts(catalog.products, catalog.collections);
+        const productInfoById = new Map<string, WhapiProduct | null>();
+        const missingProductIds: string[] = [];
+        for (const productId of productIds) {
+          const info = catalogProducts.get(productId) ?? null;
+          productInfoById.set(productId, info);
+          if (!info) missingProductIds.push(productId);
+        }
+        if (missingProductIds.length > 0) {
+          const fetched = await Promise.all(
+            missingProductIds.map((productId) =>
+              getWhapiProduct(channelToken, productId).catch(() => null)
+            )
+          );
+          missingProductIds.forEach((productId, index) => {
+            productInfoById.set(productId, fetched[index] ?? null);
+          });
+        }
+
         const now = new Date();
         const savedMessages: any[] = [];
 
@@ -3904,6 +3935,11 @@ export function registerInboxRoutes(app: Express) {
             kind: "product",
             productId,
           });
+          const productInfo = mergeWhapiProduct(
+            extractSentProductInfo(result, productId),
+            productInfoById.get(productId) ?? null
+          );
+          const productPayload = buildProductPayload(null, productId, productInfo);
           const [saved] = await db
             .insert(chatMessages)
             .values({
@@ -3914,13 +3950,10 @@ export function registerInboxRoutes(app: Express) {
               contactPhone: phone,
               contactName: knownContact?.contactName ?? null,
               direction: "out",
-              content: "Product",
+              content: productInfo?.name || "Product",
               messageType: "product",
               payload: {
-                product: {
-                  catalogId: null,
-                  productId,
-                },
+                product: productPayload,
               },
               sender: "agent",
               senderName,
