@@ -2345,6 +2345,278 @@ export interface WhapiProduct {
   availability: string | null;
 }
 
+/** A collection in the channel's WhatsApp Business catalog. */
+export interface WhapiCatalogCollection {
+  id: string;
+  name: string;
+  status: string | null;
+  products: WhapiProduct[];
+}
+
+/** WhatsApp Business profile details shown alongside the catalog. */
+export interface WhapiBusinessInfo {
+  name: string | null;
+  description: string | null;
+  address: string | null;
+  email: string | null;
+  websites: string[];
+  profilePicUrl: string | null;
+}
+
+/** Result of a catalog fetch, including failure diagnostics. */
+export interface WhapiCatalogResult {
+  products: WhapiProduct[];
+  collections: WhapiCatalogCollection[];
+  business: WhapiBusinessInfo | null;
+  /** HTTP status when the catalog listing failed (402 quota, 403/401 auth, 429 rate limit), or null. */
+  status: number | null;
+  /** Provider error text (for logs/diagnostics; never shown raw to users). */
+  error: string | null;
+  /** True when the provider answered 2xx but the catalog has no products or collections. */
+  empty: boolean;
+}
+
+function productImageUrl(data: any): string | null {
+  const images = Array.isArray(data?.images) ? data.images : [];
+  for (const image of images) {
+    const candidate =
+      typeof image === "string"
+        ? image
+        : profileText(image?.link) || profileText(image?.url) || profileText(image?.src);
+    if (candidate && /^https?:\/\//i.test(candidate)) return candidate;
+  }
+  const direct =
+    profileText(data?.image_url) || profileText(data?.image) || profileText(data?.picture);
+  return direct && /^https?:\/\//i.test(direct) ? direct : null;
+}
+
+function normalizeWhapiProduct(data: any, fallbackId = ""): WhapiProduct | null {
+  if (!data || typeof data !== "object") return null;
+  const id = profileText(data.id) || profileText(data.product_retailer_id) || fallbackId;
+  if (!id) return null;
+
+  const rawPrice = data.price;
+  const price =
+    rawPrice === null || rawPrice === undefined || rawPrice === ""
+      ? NaN
+      : Number(rawPrice);
+
+  return {
+    id,
+    name: profileText(data.name),
+    description: profileText(data.description),
+    price: Number.isFinite(price) ? price : null,
+    currency: profileText(data.currency),
+    imageUrl: productImageUrl(data),
+    url: profileText(data.url),
+    availability: profileText(data.availability),
+  };
+}
+
+function normalizeWhapiCollection(entry: any): WhapiCatalogCollection | null {
+  if (!entry || typeof entry !== "object") return null;
+  const id = profileText(entry.id);
+  if (!id) return null;
+  const embedded = Array.isArray(entry.products) ? entry.products : [];
+  const products = embedded
+    .map((product: any) => normalizeWhapiProduct(product))
+    .filter((product: WhapiProduct | null): product is WhapiProduct => product !== null);
+  return {
+    id,
+    name: profileText(entry.name) || "Collection",
+    status: profileText(entry.status),
+    products,
+  };
+}
+
+function normalizeWhapiBusiness(data: any): WhapiBusinessInfo | null {
+  if (!data || typeof data !== "object") return null;
+  const rawWebsites = Array.isArray(data.websites) ? data.websites : [];
+  const websites = rawWebsites
+    .map((site: any) =>
+      typeof site === "string"
+        ? site.trim()
+        : profileText(site?.url) || profileText(site?.website)
+    )
+    .filter((site: string | null): site is string => Boolean(site))
+    .slice(0, 5);
+  const business: WhapiBusinessInfo = {
+    name:
+      profileText(data.name) ||
+      profileText(data.business_name) ||
+      profileText(data.profile_name),
+    description: profileText(data.description) || profileText(data.about),
+    address: profileText(data.address),
+    email: profileText(data.email),
+    websites,
+    profilePicUrl:
+      profileText(data.profile_pic) ||
+      profileText(data.profile_pic_url) ||
+      profileText(data.pic) ||
+      profileText(data.picture) ||
+      profileText(data.logo),
+  };
+  const hasInfo =
+    business.name ||
+    business.description ||
+    business.address ||
+    business.email ||
+    business.websites.length > 0 ||
+    business.profilePicUrl;
+  return hasInfo ? business : null;
+}
+
+async function getWhapiCollectionProducts(
+  channelToken: string,
+  collectionId: string
+): Promise<WhapiProduct[]> {
+  try {
+    const data = await readWhapiJson(
+      `/business/collections/${encodeURIComponent(
+        collectionId
+      )}/products?products_count=30`,
+      channelToken
+    );
+    const list = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.products)
+        ? data.products
+        : [];
+    return list
+      .map((product: any) => normalizeWhapiProduct(product))
+      .filter((product: WhapiProduct | null): product is WhapiProduct => product !== null);
+  } catch (error: any) {
+    const status = typeof error?.status === "number" ? error.status : null;
+    console.warn(
+      `[Catalog] GET /business/collections/${collectionId}/products failed (${
+        status ?? "transport error"
+      }): ${error?.message ?? ""}`
+    );
+    return [];
+  }
+}
+
+/**
+ * Fetch the channel's catalog (`GET /business/products`, `/business/collections`
+ * and `/business`). All three endpoints are independent: a missing business
+ * profile never blocks products, and collection items are backfilled from the
+ * per-collection endpoint only when the list omits them.
+ */
+export async function getWhapiCatalog(
+  channelToken: string
+): Promise<WhapiCatalogResult> {
+  const [productsRes, collectionsRes, businessRes] = await Promise.allSettled([
+    readWhapiJson("/business/products?count=500", channelToken),
+    readWhapiJson("/business/collections?count=500", channelToken),
+    readWhapiJson("/business", channelToken),
+  ]);
+
+  const products: WhapiProduct[] = [];
+  const productFailure = productsRes.status === "rejected" ? productsRes.reason : null;
+  if (productsRes.status === "fulfilled") {
+    const rawProducts = Array.isArray(productsRes.value)
+      ? productsRes.value
+      : Array.isArray(productsRes.value?.products)
+        ? productsRes.value.products
+        : [];
+    const seen = new Set<string>();
+    for (const entry of rawProducts) {
+      const product = normalizeWhapiProduct(entry);
+      if (product && !seen.has(product.id)) {
+        seen.add(product.id);
+        products.push(product);
+      }
+    }
+  } else {
+    const status =
+      typeof productFailure?.status === "number" ? productFailure.status : null;
+    console.warn(
+      `[Catalog] GET /business/products failed (${status ?? "transport error"}): ${
+        productFailure?.message ?? ""
+      }`
+    );
+  }
+
+  const collections: WhapiCatalogCollection[] = [];
+  const missingProducts: WhapiCatalogCollection[] = [];
+  const collectionFailure =
+    collectionsRes.status === "rejected" ? collectionsRes.reason : null;
+  if (collectionsRes.status === "fulfilled") {
+    const rawCollections = Array.isArray(collectionsRes.value)
+      ? collectionsRes.value
+      : Array.isArray(collectionsRes.value?.collections)
+        ? collectionsRes.value.collections
+        : [];
+    for (const entry of rawCollections) {
+      const collection = normalizeWhapiCollection(entry);
+      if (!collection) continue;
+      const embedded = Array.isArray(entry?.products) ? entry.products : [];
+      if (embedded.length === 0) missingProducts.push(collection);
+      collections.push(collection);
+    }
+    // The list endpoint may omit items; fetch them (bounded) so the picker
+    // shows what each collection actually contains.
+    const targets = missingProducts.slice(0, 20);
+    if (targets.length > 0) {
+      const lists = await Promise.all(
+        targets.map((collection) =>
+          getWhapiCollectionProducts(channelToken, collection.id)
+        )
+      );
+      lists.forEach((list, index) => {
+        if (list.length > 0) targets[index].products = list;
+      });
+    }
+  } else {
+    const status =
+      typeof collectionFailure?.status === "number" ? collectionFailure.status : null;
+    console.warn(
+      `[Catalog] GET /business/collections failed (${status ?? "transport error"}): ${
+        collectionFailure?.message ?? ""
+      }`
+    );
+  }
+
+  let business: WhapiBusinessInfo | null = null;
+  if (businessRes.status === "fulfilled") {
+    business = normalizeWhapiBusiness(businessRes.value);
+  } else {
+    const status =
+      typeof businessRes.reason?.status === "number" ? businessRes.reason.status : null;
+    console.warn(
+      `[Catalog] GET /business failed (${status ?? "transport error"}): ${
+        businessRes.reason?.message ?? ""
+      }`
+    );
+  }
+
+  const hasData = products.length > 0 || collections.length > 0;
+  const primaryFailure = productFailure ?? collectionFailure;
+  const failedCompletely =
+    Boolean(productFailure && collectionFailure) ||
+    (Boolean(primaryFailure) && !hasData);
+  if (failedCompletely && primaryFailure) {
+    return {
+      products,
+      collections,
+      business,
+      status:
+        typeof primaryFailure?.status === "number" ? primaryFailure.status : null,
+      error: typeof primaryFailure?.message === "string" ? primaryFailure.message : null,
+      empty: false,
+    };
+  }
+
+  return {
+    products,
+    collections,
+    business,
+    status: null,
+    error: null,
+    empty: !hasData,
+  };
+}
+
 /**
  * Fetch one catalog product (`GET /business/products/{id}`).
  *
@@ -2361,25 +2633,38 @@ export async function getWhapiProduct(
       `/business/products/${encodeURIComponent(productId)}`,
       channelToken
     );
-    if (!data || typeof data !== "object") return null;
-
-    const images = Array.isArray(data.images) ? data.images : [];
-    const first = images.find((image: any) => image && typeof image === "object") as any;
-    const price = Number(data.price);
-
-    return {
-      id: profileText(data.id) || productId,
-      name: profileText(data.name),
-      description: profileText(data.description),
-      price: Number.isFinite(price) ? price : null,
-      currency: profileText(data.currency),
-      imageUrl: profileText(first?.link) || profileText(first?.url) || null,
-      url: profileText(data.url),
-      availability: profileText(data.availability),
-    };
+    return normalizeWhapiProduct(data, productId);
   } catch {
     return null;
   }
+}
+
+/**
+ * Send one catalog product to a chat (`POST /business/products/{id}`).
+ * Optional `catalogId` selects the business catalog when the account has more
+ * than one.
+ */
+export async function sendWhapiProduct(
+  channelToken: string,
+  payload: { to: string; productId: string; catalogId?: string }
+): Promise<any> {
+  const result = await writeWhapiJson(
+    `/business/products/${encodeURIComponent(payload.productId)}`,
+    channelToken,
+    {
+      method: "POST",
+      body: {
+        to: payload.to,
+        ...(payload.catalogId ? { catalog_id: payload.catalogId } : {}),
+      },
+    }
+  );
+  if (result && typeof result === "object" && result.sent === false) {
+    const error: any = new Error("Catalog item was not sent");
+    error.status = 502;
+    throw error;
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------

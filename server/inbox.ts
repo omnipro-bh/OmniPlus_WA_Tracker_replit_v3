@@ -11,7 +11,12 @@ import { storage } from "./storage";
 import * as messaging from "./messaging";
 import type { OutboundMessage } from "./messaging/types";
 import { inboxPacer } from "./inbox-pacing";
-import { fetchWhapiMedia, buildVcard, getWhapiProduct } from "./whapi";
+import {
+  fetchWhapiMedia,
+  buildVcard,
+  getWhapiCatalog,
+  getWhapiProduct,
+} from "./whapi";
 import {
   deleteWhapiMessage,
   forwardWhapiMessage,
@@ -33,6 +38,7 @@ import {
 import { isSubscriptionExempt } from "./demo-account";
 import {
   buildChatMessageRow,
+  catalogUnavailableMessage,
   getInboxSyncJob,
   neutralSyncError,
   refreshContactProfile,
@@ -3722,6 +3728,258 @@ export function registerInboxRoutes(app: Express) {
       } catch (error: any) {
         console.error("[Inbox] Product lookup error:", error?.message || error);
         res.json({ product: null });
+      }
+    }
+  );
+
+  // Catalog listing for the Inbox "Share catalog" dialog. The catalog belongs
+  // to the channel, not the contact, but the route lives under `/api/chats` so
+  // it inherits the Inbox plan gate and session auth.
+  app.get(
+    "/api/chats/:contactPhone/catalog",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.query.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+        if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+          return res.json({
+            products: [],
+            collections: [],
+            business: null,
+            empty: true,
+            status: null,
+            reason: "unsupported",
+            message: "Catalog is not available for this channel.",
+          });
+        }
+
+        const catalog = await getWhapiCatalog(channel.whapiChannelToken);
+        const summary = catalogUnavailableMessage(
+          catalog.status,
+          catalog.empty,
+          Boolean(catalog.error)
+        );
+        return res.json({
+          products: catalog.products,
+          collections: catalog.collections,
+          business: catalog.business,
+          empty: catalog.empty,
+          status: catalog.status,
+          reason: summary.reason,
+          message: summary.message,
+        });
+      } catch (error: any) {
+        console.error("[Inbox] Catalog load error:", error?.message || error);
+        res.status(502).json({ error: "Could not load the catalog. Please try again." });
+      }
+    }
+  );
+
+  // Send selected catalog products (and an optional text message) using the
+  // provider's product-send endpoint. Inbox pacing stays enforced through
+  // `sendInboxMessage`, like every other agent send.
+  app.post(
+    "/api/chats/:contactPhone/catalog/send",
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const userId = effectiveUserId(req);
+        const sender = await storage.getUser(identityUserId(req));
+        const senderName = sender?.name?.trim() || null;
+        const phone = normalizeInboxPhone(req.params.contactPhone);
+        if (!phone) {
+          return res.status(400).json({ error: "Invalid contact phone number" });
+        }
+
+        const channelId = parseOptionalId(req.body?.channelId);
+        if (!channelId) {
+          return res.status(400).json({ error: "channelId is required" });
+        }
+
+        const rawIds = Array.isArray(req.body?.productIds) ? req.body.productIds : [];
+        const productIds: string[] = Array.from(
+          new Set(
+            rawIds
+              .map((value: unknown) => String(value ?? "").trim())
+              .filter((value: string) => value.length > 0)
+          )
+        );
+        if (productIds.length === 0) {
+          return res.status(400).json({ error: "Select at least one catalog item" });
+        }
+        if (productIds.length > 20) {
+          return res
+            .status(400)
+            .json({ error: "Too many catalog items selected (max 20)" });
+        }
+        if (productIds.some((id) => !/^[A-Za-z0-9._:-]{1,64}$/.test(id))) {
+          return res.status(400).json({ error: "Invalid catalog item" });
+        }
+
+        const message = String(req.body?.message ?? "").trim();
+        if (message.length > MAX_MESSAGE_LENGTH) {
+          return res
+            .status(400)
+            .json({ error: `Message is too long (max ${MAX_MESSAGE_LENGTH} characters)` });
+        }
+
+        const channel = await storage.getChannel(channelId);
+        if (!channel || channel.userId !== userId) {
+          return res.status(404).json({ error: "Channel not found" });
+        }
+        if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
+          return res
+            .status(400)
+            .json({ error: "Catalog is only available for connected channels." });
+        }
+        const user = await storage.getUser(userId);
+        const sendError = channelSendError(channel, user?.email);
+        if (sendError) {
+          return res.status(400).json({ error: sendError });
+        }
+
+        const recipient = whapiChatId(phone, isGroupChatPhone(phone));
+        const [knownContact] = await db
+          .select({ contactName: chatMessages.contactName })
+          .from(chatMessages)
+          .where(
+            and(
+              eq(chatMessages.channelId, channel.id),
+              eq(chatMessages.contactPhone, phone),
+              sql`${chatMessages.contactName} IS NOT NULL`
+            )
+          )
+          .orderBy(desc(chatMessages.createdAt))
+          .limit(1);
+
+        const now = new Date();
+        const savedMessages: any[] = [];
+
+        if (message) {
+          const result = await sendInboxMessage(channel, recipient, {
+            kind: "text",
+            body: message,
+          });
+          const [saved] = await db
+            .insert(chatMessages)
+            .values({
+              userId,
+              channelId: channel.id,
+              provider: "whapi",
+              providerMessageId: providerMessageIdOf(result),
+              contactPhone: phone,
+              contactName: knownContact?.contactName ?? null,
+              direction: "out",
+              content: message,
+              messageType: "text",
+              sender: "agent",
+              senderName,
+              status: "sent",
+              readAt: now,
+            })
+            .onConflictDoUpdate({
+              target: [chatMessages.channelId, chatMessages.providerMessageId],
+              set: { status: "sent", updatedAt: now },
+            })
+            .returning();
+          if (saved) savedMessages.push(saved);
+        }
+
+        for (const productId of productIds) {
+          const result = await sendInboxMessage(channel, recipient, {
+            kind: "product",
+            productId,
+          });
+          const [saved] = await db
+            .insert(chatMessages)
+            .values({
+              userId,
+              channelId: channel.id,
+              provider: "whapi",
+              providerMessageId: providerMessageIdOf(result),
+              contactPhone: phone,
+              contactName: knownContact?.contactName ?? null,
+              direction: "out",
+              content: "Product",
+              messageType: "product",
+              payload: {
+                product: {
+                  catalogId: null,
+                  productId,
+                },
+              },
+              sender: "agent",
+              senderName,
+              status: "sent",
+              readAt: now,
+            })
+            .onConflictDoUpdate({
+              target: [chatMessages.channelId, chatMessages.providerMessageId],
+              set: { status: "sent", updatedAt: now },
+            })
+            .returning();
+          if (saved) savedMessages.push(saved);
+        }
+
+        await touchChatContact(channel, phone, { lastMessageAt: now });
+
+        const assigneeId = identityUserId(req);
+        await db
+          .update(chatContacts)
+          .set({ assignedTo: assigneeId, assignedAt: now, updatedAt: now })
+          .where(
+            and(
+              eq(chatContacts.channelId, channel.id),
+              eq(chatContacts.contactPhone, phone),
+              isNull(chatContacts.assignedTo)
+            )
+          );
+        await db
+          .update(chatContacts)
+          .set({ isBotActive: false, updatedAt: now })
+          .where(
+            and(
+              eq(chatContacts.channelId, channel.id),
+              eq(chatContacts.contactPhone, phone)
+            )
+          );
+
+        res.json({ success: true, sent: savedMessages.length, messages: savedMessages });
+      } catch (error: any) {
+        const rawStatus = typeof error?.status === "number" ? error.status : null;
+        const providerMessage =
+          rawStatus === 402
+            ? "Could not send the catalog item: plan or quota limit reached."
+            : rawStatus === 403
+              ? "Could not send the catalog item: permission denied."
+              : rawStatus === 401
+                ? "Could not send the catalog item: channel authorization failed."
+                : rawStatus === 429
+                  ? "Could not send the catalog item: too many requests, try again shortly."
+                  : neutralSyncError(error?.message) || "Failed to send catalog items";
+        console.error(
+          "[Inbox] Catalog send error:",
+          rawStatus ?? "transport",
+          providerMessage,
+          error?.message
+        );
+        const status =
+          rawStatus && rawStatus >= 400 && rawStatus < 500 ? 400 : 502;
+        res.status(status).json({ success: false, error: providerMessage });
       }
     }
   );

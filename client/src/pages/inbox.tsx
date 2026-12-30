@@ -61,6 +61,7 @@ import Picker from "@emoji-mart/react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -324,6 +325,43 @@ type InboxMessage = {
 
 type MessagesResponse = { messages: InboxMessage[]; hasMore: boolean };
 
+type CatalogProduct = {
+  id: string;
+  name: string | null;
+  description: string | null;
+  price: number | null;
+  currency: string | null;
+  imageUrl: string | null;
+  url: string | null;
+  availability: string | null;
+};
+
+type CatalogCollection = {
+  id: string;
+  name: string;
+  status: string | null;
+  products: CatalogProduct[];
+};
+
+type CatalogBusinessInfo = {
+  name: string | null;
+  description: string | null;
+  address: string | null;
+  email: string | null;
+  websites: string[];
+  profilePicUrl: string | null;
+};
+
+type CatalogResponse = {
+  products: CatalogProduct[];
+  collections: CatalogCollection[];
+  business: CatalogBusinessInfo | null;
+  empty: boolean;
+  status: number | null;
+  reason: string;
+  message: string | null;
+};
+
 type QuickReply = {
   id: number;
   shortcut: string;
@@ -394,6 +432,15 @@ async function getJson<T>(url: string): Promise<T> {
 
 function displayName(conversation: { contactName: string | null; contactPhone: string }): string {
   return conversation.contactName?.trim() || `+${conversation.contactPhone}`;
+}
+
+function formatCatalogPrice(amount: number | null, currency: string | null): string | null {
+  if (amount === null || !Number.isFinite(amount)) return null;
+  const value = amount.toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  return currency ? `${value} ${currency}` : value;
 }
 
 /** Tabs that stay visible; the rest live behind the "More" menu. */
@@ -585,6 +632,61 @@ function AttachMenuItem({
   );
 }
 
+/** One selectable catalog product inside the "Share catalog" dialog. */
+function CatalogProductRow({
+  product,
+  checked,
+  onToggle,
+}: {
+  product: CatalogProduct;
+  checked: boolean;
+  onToggle: (checked: boolean) => void;
+}) {
+  const price = formatCatalogPrice(product.price, product.currency);
+  return (
+    <div
+      className="flex items-start gap-2 rounded-md p-1.5 transition-colors hover:bg-accent/50"
+      data-testid={`catalog-product-row-${product.id}`}
+    >
+      <Checkbox
+        checked={checked}
+        onCheckedChange={(value) => onToggle(value === true)}
+        className="mt-0.5"
+        data-testid={`catalog-product-checkbox-${product.id}`}
+      />
+      <button
+        type="button"
+        className="flex min-w-0 flex-1 items-start gap-2 text-left"
+        onClick={() => onToggle(!checked)}
+      >
+        {product.imageUrl ? (
+          <img
+            src={product.imageUrl}
+            alt={product.name || "Product"}
+            className="h-10 w-10 shrink-0 rounded object-cover"
+            loading="lazy"
+          />
+        ) : (
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded bg-muted">
+            <ShoppingBag className="h-4 w-4 text-muted-foreground" />
+          </span>
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium">
+            {product.name || product.id}
+          </span>
+          {price && <span className="block text-xs text-muted-foreground">{price}</span>}
+          {product.description && (
+            <span className="block truncate text-xs text-muted-foreground">
+              {product.description}
+            </span>
+          )}
+        </span>
+      </button>
+    </div>
+  );
+}
+
 /** Below-`lg` (1024px) viewport detection for the Inbox's list/chat switching. */
 function useIsBelowLg() {
   const [below, setBelow] = useState(false);
@@ -695,6 +797,7 @@ export default function Inbox() {
   const [contactForm, setContactForm] = useState({ name: "", phone: "" });
   const [catalogDialogOpen, setCatalogDialogOpen] = useState(false);
   const [catalogForm, setCatalogForm] = useState({ url: "", message: "" });
+  const [selectedCatalogIds, setSelectedCatalogIds] = useState<string[]>([]);
   const [contactNotes, setContactNotes] = useState("");
   const [contactTags, setContactTags] = useState<string[]>([]);
   const [profileNotice, setProfileNotice] = useState<string | null>(null);
@@ -1055,6 +1158,26 @@ export default function Inbox() {
 
   const messages = messagesData?.messages ?? [];
   const newestMessageId = messages.length > 0 ? messages[messages.length - 1].id : null;
+
+  // The selected conversation's channel catalog, fetched only while the
+  // "Share catalog" dialog is open.
+  const catalogQuery = useQuery<CatalogResponse>({
+    queryKey: ["/api/chats", selectedPhone, "catalog", selectedChannelId],
+    queryFn: () =>
+      getJson(
+        `/api/chats/${encodeURIComponent(selectedPhone!)}/catalog?channelId=${selectedChannelId}`
+      ),
+    enabled: catalogDialogOpen && selectedPhone !== null && selectedChannelId !== null,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  useEffect(() => {
+    if (!catalogDialogOpen) {
+      setSelectedCatalogIds([]);
+      setCatalogForm({ url: "", message: "" });
+    }
+  }, [catalogDialogOpen]);
 
   // Polls and events in this chat, newest first, for the contact panel sections.
   const pollMessages = useMemo(
@@ -1434,6 +1557,44 @@ export default function Inbox() {
         description: reason,
         variant: "destructive",
       });
+    },
+  });
+
+  const catalogSendMutation = useMutation<
+    { success: boolean; sent: number },
+    any,
+    { phone: string; channelId: number; productIds: string[]; message: string }
+  >({
+    mutationFn: async (payload) => {
+      const res = await apiRequest(
+        "POST",
+        `/api/chats/${encodeURIComponent(payload.phone)}/catalog/send`,
+        {
+          channelId: payload.channelId,
+          productIds: payload.productIds,
+          message: payload.message || undefined,
+        }
+      );
+      return (await res.json()) as { success: boolean; sent: number };
+    },
+    onSuccess: (result) => {
+      const count = result.sent ?? 0;
+      toast({
+        title: "Catalog sent",
+        description: `${count} message${count === 1 ? "" : "s"} sent.`,
+      });
+      setCatalogDialogOpen(false);
+      queryClient.invalidateQueries({ queryKey: messagesKey });
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Catalog not sent",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+      queryClient.invalidateQueries({ queryKey: messagesKey });
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
     },
   });
 
@@ -2332,6 +2493,46 @@ export default function Inbox() {
     setContactForm({ name: "", phone: "" });
   };
 
+  const toggleCatalogProduct = (productId: string, selected: boolean) => {
+    setSelectedCatalogIds((previous) =>
+      selected
+        ? previous.includes(productId)
+          ? previous
+          : [...previous, productId]
+        : previous.filter((id) => id !== productId)
+    );
+  };
+
+  const toggleCatalogCollection = (collection: CatalogCollection, selected: boolean) => {
+    const ids = collection.products.map((product) => product.id);
+    setSelectedCatalogIds((previous) => {
+      const next = new Set(previous);
+      for (const id of ids) {
+        if (selected) next.add(id);
+        else next.delete(id);
+      }
+      return Array.from(next);
+    });
+  };
+
+  const sendCatalogSelection = () => {
+    if (!selectedPhone || !selectedChannelId) return;
+    if (selectedCatalogIds.length === 0) {
+      toast({
+        title: "Select a catalog item",
+        description: "Choose at least one item or collection to send.",
+        variant: "destructive",
+      });
+      return;
+    }
+    catalogSendMutation.mutate({
+      phone: selectedPhone,
+      channelId: selectedChannelId,
+      productIds: selectedCatalogIds,
+      message: catalogForm.message.trim(),
+    });
+  };
+
   const sendCatalog = () => {
     if (!selectedPhone || !selectedChannelId) return;
     const url = catalogForm.url.trim();
@@ -2745,6 +2946,25 @@ export default function Inbox() {
       </div>
     );
   };
+
+  // Catalog dialog derived state. Collections carry their own products; the
+  // top-level product list fills in anything that belongs to no collection,
+  // so every item appears exactly once.
+  const catalogData = catalogQuery.data;
+  const catalogProducts = catalogData?.products ?? [];
+  const catalogCollections = catalogData?.collections ?? [];
+  const selectedCatalogSet = new Set(selectedCatalogIds);
+  const collectionProductIds = new Set<string>();
+  for (const collection of catalogCollections) {
+    for (const product of collection.products) collectionProductIds.add(product.id);
+  }
+  const standaloneCatalogProducts = catalogProducts.filter(
+    (product) => !collectionProductIds.has(product.id)
+  );
+  const hasCatalogItems =
+    catalogCollections.length > 0 ||
+    catalogProducts.length > 0 ||
+    catalogCollections.some((collection) => collection.products.length > 0);
 
   return (
     <div className={cn(
@@ -4854,43 +5074,262 @@ export default function Inbox() {
       </Dialog>
 
       <Dialog open={catalogDialogOpen} onOpenChange={setCatalogDialogOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>Share catalog</DialogTitle>
             <DialogDescription>
-              Send a link to your product catalog. Paste the catalog or shop URL.
+              Select items from your connected catalog, or send a catalog link instead.
             </DialogDescription>
           </DialogHeader>
-          <div className="space-y-3">
-            <Input
-              placeholder="https://…"
-              inputMode="url"
-              value={catalogForm.url}
-              onChange={(event) =>
-                setCatalogForm((form) => ({ ...form, url: event.target.value }))
-              }
-              data-testid="input-catalog-url"
-            />
-            <Textarea
-              placeholder="Message (optional)"
-              rows={3}
-              value={catalogForm.message}
-              onChange={(event) =>
-                setCatalogForm((form) => ({ ...form, message: event.target.value }))
-              }
-              data-testid="input-catalog-message"
-            />
-            <p className="flex items-center gap-1 text-xs text-muted-foreground">
-              <Link2 className="h-3.5 w-3.5" />
-              The link is sent as a normal WhatsApp message.
-            </p>
+          <div className="space-y-4">
+            {catalogQuery.isLoading && (
+              <div
+                className="flex items-center gap-2 text-sm text-muted-foreground"
+                data-testid="catalog-loading"
+              >
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Loading catalog…
+              </div>
+            )}
+
+            {catalogQuery.isError && (
+              <div
+                className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-200"
+                data-testid="catalog-error"
+              >
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <span>
+                  Could not load the catalog right now. You can still send a catalog link
+                  below.
+                </span>
+              </div>
+            )}
+
+            {!catalogQuery.isLoading && !catalogQuery.isError && catalogData && (
+              <>
+                {catalogData.business && (
+                  <div
+                    className="flex items-start gap-2 rounded-md border bg-muted/30 p-2.5"
+                    data-testid="catalog-business-info"
+                  >
+                    {catalogData.business.profilePicUrl ? (
+                      <img
+                        src={catalogData.business.profilePicUrl}
+                        alt={catalogData.business.name || "Catalog"}
+                        className="h-9 w-9 shrink-0 rounded-full object-cover"
+                        loading="lazy"
+                      />
+                    ) : (
+                      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-muted">
+                        <ShoppingBag className="h-4 w-4 text-muted-foreground" />
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-sm font-medium">
+                        {catalogData.business.name || "Business catalog"}
+                      </p>
+                      {catalogData.business.description && (
+                        <p className="truncate text-xs text-muted-foreground">
+                          {catalogData.business.description}
+                        </p>
+                      )}
+                      {(catalogData.business.address || catalogData.business.email) && (
+                        <p className="truncate text-[11px] text-muted-foreground">
+                          {[catalogData.business.address, catalogData.business.email]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </p>
+                      )}
+                      {catalogData.business.websites.length > 0 && (
+                        <p className="truncate text-[11px] text-muted-foreground">
+                          {catalogData.business.websites.join(" · ")}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {!hasCatalogItems && (
+                  <div
+                    className="rounded-md border p-3 text-sm text-muted-foreground"
+                    data-testid="catalog-empty"
+                  >
+                    {catalogData.message || "No catalog items found for this channel."}
+                  </div>
+                )}
+
+                {hasCatalogItems && catalogData.message && (
+                  <div
+                    className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-900 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-200"
+                    data-testid="catalog-notice"
+                  >
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>{catalogData.message}</span>
+                  </div>
+                )}
+
+                {catalogCollections.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                      Collections
+                    </p>
+                    <div className="max-h-64 space-y-2 overflow-y-auto pr-1">
+                      {catalogCollections.map((collection) => {
+                        const productIds = collection.products.map(
+                          (product) => product.id
+                        );
+                        const selectedCount = productIds.filter((id) =>
+                          selectedCatalogSet.has(id)
+                        ).length;
+                        const allSelected =
+                          productIds.length > 0 && selectedCount === productIds.length;
+                        return (
+                          <div
+                            key={collection.id}
+                            className="rounded-md border"
+                            data-testid={`catalog-collection-${collection.id}`}
+                          >
+                            <div className="flex items-center gap-2 p-2">
+                              {productIds.length > 0 ? (
+                                <Checkbox
+                                  checked={
+                                    allSelected
+                                      ? true
+                                      : selectedCount > 0
+                                        ? "indeterminate"
+                                        : false
+                                  }
+                                  onCheckedChange={(value) =>
+                                    toggleCatalogCollection(
+                                      collection,
+                                      value !== "indeterminate" && value === true
+                                    )
+                                  }
+                                  data-testid={`catalog-collection-checkbox-${collection.id}`}
+                                />
+                              ) : (
+                                <span className="h-4 w-4 shrink-0" />
+                              )}
+                              <span className="min-w-0 flex-1 truncate text-sm font-medium">
+                                {collection.name}
+                              </span>
+                              <span className="shrink-0 text-[11px] text-muted-foreground">
+                                {collection.products.length}
+                              </span>
+                            </div>
+                            {collection.products.length > 0 ? (
+                              <div className="border-t p-1">
+                                {collection.products.map((product) => (
+                                  <CatalogProductRow
+                                    key={`${collection.id}-${product.id}`}
+                                    product={product}
+                                    checked={selectedCatalogSet.has(product.id)}
+                                    onToggle={(checked) =>
+                                      toggleCatalogProduct(product.id, checked)
+                                    }
+                                  />
+                                ))}
+                              </div>
+                            ) : (
+                              <p className="border-t px-3 py-2 text-xs text-muted-foreground">
+                                No items in this collection.
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {standaloneCatalogProducts.length > 0 && (
+                  <div className="space-y-1.5">
+                    <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+                      Products
+                    </p>
+                    <div className="max-h-64 space-y-1 overflow-y-auto pr-1">
+                      {standaloneCatalogProducts.map((product) => (
+                        <CatalogProductRow
+                          key={product.id}
+                          product={product}
+                          checked={selectedCatalogSet.has(product.id)}
+                          onToggle={(checked) =>
+                            toggleCatalogProduct(product.id, checked)
+                          }
+                        />
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="space-y-1">
+              <label className="text-xs font-medium text-muted-foreground">
+                Message (optional)
+              </label>
+              <Textarea
+                placeholder="Add a note to send with the catalog"
+                rows={2}
+                value={catalogForm.message}
+                onChange={(event) =>
+                  setCatalogForm((form) => ({ ...form, message: event.target.value }))
+                }
+                data-testid="input-catalog-message"
+              />
+              {selectedCatalogIds.length > 0 && (
+                <p className="text-xs text-muted-foreground" data-testid="catalog-selection-count">
+                  {selectedCatalogIds.length} item
+                  {selectedCatalogIds.length === 1 ? "" : "s"} selected
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-2 rounded-md border p-3">
+              <p className="flex items-center gap-1.5 text-xs font-medium">
+                <Link2 className="h-3.5 w-3.5" />
+                Or send a catalog link
+              </p>
+              <p className="text-xs text-muted-foreground">
+                Use this fallback if the item list is unavailable or you prefer to share a
+                shop URL. The link is sent as a normal WhatsApp message.
+              </p>
+              <Input
+                placeholder="https://…"
+                inputMode="url"
+                value={catalogForm.url}
+                onChange={(event) =>
+                  setCatalogForm((form) => ({ ...form, url: event.target.value }))
+                }
+                data-testid="input-catalog-url"
+              />
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={sendCatalog}
+                data-testid="button-send-catalog"
+              >
+                Send link
+              </Button>
+            </div>
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setCatalogDialogOpen(false)}>
               Cancel
             </Button>
-            <Button onClick={sendCatalog} data-testid="button-send-catalog">
-              Send link
+            <Button
+              onClick={sendCatalogSelection}
+              disabled={
+                selectedCatalogIds.length === 0 || catalogSendMutation.isPending
+              }
+              data-testid="button-send-catalog-items"
+            >
+              {catalogSendMutation.isPending
+                ? "Sending…"
+                : selectedCatalogIds.length > 0
+                  ? `Send selected (${selectedCatalogIds.length})`
+                  : "Send selected"}
             </Button>
           </DialogFooter>
         </DialogContent>

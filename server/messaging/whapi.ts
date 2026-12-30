@@ -7,6 +7,7 @@ import {
   sendPollMessage,
   sendEventMessage,
   sendContactMessage,
+  sendWhapiProduct,
   buildVcard,
   sendCarouselMessage,
   buildAndSendNodeMessage,
@@ -83,6 +84,13 @@ export const whapiProvider: MessagingProvider = {
           to,
           name: message.name,
           vcard: message.vcard ?? buildVcard(message.name, message.phone),
+        });
+
+      case "product":
+        return await sendWhapiProduct(token, {
+          to,
+          productId: message.productId,
+          catalogId: message.catalogId,
         });
 
       case "carousel":

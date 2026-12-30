@@ -102,6 +102,15 @@ export interface ContactMessage {
   vcard?: string;
 }
 
+/** One item from the channel's WhatsApp Business catalog. */
+export interface ProductMessage {
+  kind: "product";
+  /** Provider product id from the catalog. */
+  productId: string;
+  /** Optional catalog id when the account exposes more than one. */
+  catalogId?: string;
+}
+
 export interface CarouselMessage {
   kind: "carousel";
   body: { text: string };
@@ -128,6 +137,7 @@ export type OutboundMessage =
   | PollMessage
   | EventMessage
   | ContactMessage
+  | ProductMessage
   | CarouselMessage
   | NodeMessage;
 

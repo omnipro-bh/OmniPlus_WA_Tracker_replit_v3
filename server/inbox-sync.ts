@@ -378,6 +378,78 @@ export interface ProfileRefreshResult {
  * provider branding out of the UI while distinguishing quota/rate limits from
  * privacy-hidden or missing data.
  */
+export type CatalogUnavailableReason =
+  | "ok"
+  | "empty"
+  | "quota"
+  | "permission"
+  | "unauthorized"
+  | "rate_limited"
+  | "not_found"
+  | "transport"
+  | "unavailable";
+
+/**
+ * Neutral, user-facing explanation for a failed/empty catalog lookup. Keeps
+ * provider branding out of the UI while distinguishing quota/permission
+ * limits from an empty catalog.
+ */
+export function catalogUnavailableMessage(
+  status: number | null,
+  empty: boolean,
+  failed: boolean = false
+): { message: string | null; reason: CatalogUnavailableReason } {
+  if (status === 402) {
+    return {
+      message: "Catalog unavailable from provider: plan or quota limit reached.",
+      reason: "quota",
+    };
+  }
+  if (status === 403) {
+    return {
+      message: "Catalog unavailable from provider: permission denied.",
+      reason: "permission",
+    };
+  }
+  if (status === 401) {
+    return {
+      message: "Catalog unavailable from provider: channel authorization failed.",
+      reason: "unauthorized",
+    };
+  }
+  if (status === 429) {
+    return {
+      message: "Catalog unavailable from provider: too many requests, try again shortly.",
+      reason: "rate_limited",
+    };
+  }
+  if (status === 404) {
+    return {
+      message: "Catalog unavailable from provider: no catalog is available for this channel.",
+      reason: "not_found",
+    };
+  }
+  if (status !== null) {
+    return {
+      message: `Catalog unavailable from provider (status ${status}).`,
+      reason: "unavailable",
+    };
+  }
+  if (failed) {
+    return {
+      message: "Catalog unavailable from provider right now. Please try again.",
+      reason: "transport",
+    };
+  }
+  if (empty) {
+    return {
+      message: "No catalog items found for this channel.",
+      reason: "empty",
+    };
+  }
+  return { message: null, reason: "ok" };
+}
+
 export function profileUnavailableMessage(
   kind: "group" | "contact",
   status: number | null,

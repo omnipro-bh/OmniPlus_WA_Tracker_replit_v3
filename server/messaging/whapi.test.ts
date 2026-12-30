@@ -142,3 +142,18 @@ test("whapi contact → POST /messages/contact with a vCard", async () => {
   assert.equal(called.body.name, "Sara Ali");
   assert.equal(called.body.vcard, "BEGIN:VCARD\nEND:VCARD");
 });
+
+test("whapi product → POST /business/products/{id} with recipient", async () => {
+  const called = await captureSend({
+    kind: "product",
+    productId: "p1",
+    catalogId: "cat-1",
+  });
+  assert.ok(called.url.endsWith("/business/products/p1"));
+  assert.equal(called.url.startsWith("https://gate.whapi.cloud/"), true);
+  assert.equal(called.headers.Authorization, "Bearer test-token");
+  assert.deepEqual(called.body, {
+    to: "97333123456",
+    catalog_id: "cat-1",
+  });
+});
