@@ -9,6 +9,8 @@ import { chatContacts, chatLabels, chatMessages, channels, departments, labels, 
 import type { Channel, InsertChatMessage } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
+import type { OutboundMessage } from "./messaging/types";
+import { inboxPacer } from "./inbox-pacing";
 import { fetchWhapiMedia, buildVcard, getWhapiProduct } from "./whapi";
 import {
   deleteWhapiMessage,
@@ -94,6 +96,15 @@ const MEDIA_ID_PATTERN = /^[A-Za-z0-9]+-[0-9a-fA-F-]+$/;
 
 function providerMessageIdOf(result: any): string | null {
   return result?.id || result?.message?.id || result?.messages?.[0]?.id || null;
+}
+
+/**
+ * Outbound Inbox send with per-channel burst pacing. This wrapper is the ONLY
+ * caller of the pacer; workflow/chatbot sends use `messaging.sendMessage`
+ * directly and must stay immediate.
+ */
+function sendInboxMessage(channel: Channel, phone: string, message: OutboundMessage) {
+  return inboxPacer.send(channel.id, () => messaging.sendMessage(channel, phone, message));
 }
 
 function parseOptionalId(value: unknown): number | null {
@@ -2667,7 +2678,7 @@ export function registerInboxRoutes(app: Express) {
             }
           }
 
-          result = await messaging.sendMessage(channel, phone, {
+          result = await sendInboxMessage(channel, phone, {
             kind: "media",
             media: mediaToSend,
             caption: caption || undefined,
@@ -2702,7 +2713,7 @@ export function registerInboxRoutes(app: Express) {
             readAt: now,
           };
         } else if (isLocation) {
-          result = await messaging.sendMessage(channel, phone, {
+          result = await sendInboxMessage(channel, phone, {
             kind: "location",
             latitude: locationLat,
             longitude: locationLng,
@@ -2731,7 +2742,7 @@ export function registerInboxRoutes(app: Express) {
             readAt: now,
           };
         } else if (isPoll) {
-          result = await messaging.sendMessage(channel, phone, {
+          result = await sendInboxMessage(channel, phone, {
             kind: "poll",
             title: pollQuestion,
             options: pollOptions,
@@ -2758,7 +2769,7 @@ export function registerInboxRoutes(app: Express) {
             readAt: now,
           };
         } else if (isEvent) {
-          result = await messaging.sendMessage(channel, phone, {
+          result = await sendInboxMessage(channel, phone, {
             kind: "event",
             title: eventTitle,
             description: eventDescription || undefined,
@@ -2794,7 +2805,7 @@ export function registerInboxRoutes(app: Express) {
             readAt: now,
           };
         } else if (isContact) {
-          result = await messaging.sendMessage(channel, phone, {
+          result = await sendInboxMessage(channel, phone, {
             kind: "contact",
             name: contactName,
             phone: contactPhone,
@@ -2820,7 +2831,7 @@ export function registerInboxRoutes(app: Express) {
             readAt: now,
           };
         } else {
-          result = await messaging.sendMessage(channel, phone, {
+          result = await sendInboxMessage(channel, phone, {
             kind: "text",
             body,
             edit: editMessageId || undefined,
@@ -3047,7 +3058,7 @@ export function registerInboxRoutes(app: Express) {
           if (buttons.length > 0) {
             // Media goes at the root level for interactive payloads; the media
             // itself is the header, so a text header is omitted.
-            result = await messaging.sendMessage(channel, phone, {
+            result = await sendInboxMessage(channel, phone, {
               kind: "interactive",
               type: "button",
               media: media.media,
@@ -3056,7 +3067,7 @@ export function registerInboxRoutes(app: Express) {
               action: { buttons },
             });
           } else {
-            result = await messaging.sendMessage(channel, phone, {
+            result = await sendInboxMessage(channel, phone, {
               kind: "media",
               media: media.media,
               caption: bodyText,
@@ -3084,7 +3095,7 @@ export function registerInboxRoutes(app: Express) {
             readAt: now,
           };
         } else if (buttons.length > 0) {
-          result = await messaging.sendMessage(channel, phone, {
+          result = await sendInboxMessage(channel, phone, {
             kind: "interactive",
             type: "button",
             header: headerText ? { text: headerText } : undefined,
@@ -3107,7 +3118,7 @@ export function registerInboxRoutes(app: Express) {
             readAt: now,
           };
         } else {
-          result = await messaging.sendMessage(channel, phone, {
+          result = await sendInboxMessage(channel, phone, {
             kind: "text",
             body: bodyText,
           });
