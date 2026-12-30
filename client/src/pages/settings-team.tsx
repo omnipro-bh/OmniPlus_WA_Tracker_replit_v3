@@ -511,10 +511,13 @@ export default function SettingsTeam() {
     queryKey: AGENTS_KEY,
   });
 
-  const { data: channels = [] } = useQuery<Channel[]>({ queryKey: ["/api/channels"] });
+  const { data: channels = [], isLoading: channelsLoading } = useQuery<Channel[]>({
+    queryKey: ["/api/channels"],
+  });
   const activeChannels = channels.filter(
     (channel) => channel.status === "ACTIVE" && channel.authStatus === "AUTHORIZED"
   );
+  const activeChannelIdSet = new Set(activeChannels.map((channel) => channel.id));
 
   const agents = data?.agents ?? [];
   const activeAgents = agents.filter((agent) => agent.status === "active");
@@ -605,8 +608,11 @@ export default function SettingsTeam() {
 
   const updateAccessMutation = useMutation({
     mutationFn: async ({ agentId, channelIds: ids }: { agentId: number; channelIds: number[] }) => {
+      // Only send assignable channels; stale/deleted/unauthorized ids from older
+      // rows must not block saving a valid selection.
+      const validIds = ids.filter((id) => activeChannelIdSet.has(Number(id)));
       const res = await apiRequest("PATCH", `/api/agents/${agentId}`, {
-        channelIds: ids.length > 0 ? ids : null,
+        channelIds: validIds.length > 0 ? validIds : null,
       });
       return (await res.json()) as { success: boolean };
     },
@@ -885,7 +891,11 @@ export default function SettingsTeam() {
                       className="h-8 gap-1 px-2 text-xs"
                       onClick={() => {
                         setAccessTarget(agent);
-                        setAccessIds(agent.channelIds ?? []);
+                        setAccessIds(
+                          (agent.channelIds ?? []).filter((id) =>
+                            activeChannelIdSet.has(Number(id))
+                          )
+                        );
                       }}
                       aria-label={`Edit channel access for ${agent.name}`}
                     >
@@ -998,7 +1008,9 @@ export default function SettingsTeam() {
           </AlertDialogHeader>
           <div className="space-y-2 py-2">
             <div className="flex flex-wrap gap-2">
-              {activeChannels.length === 0 ? (
+              {channelsLoading ? (
+                <p className="text-xs text-muted-foreground">Loading channels…</p>
+              ) : activeChannels.length === 0 ? (
                 <p className="text-xs text-muted-foreground">No active channels yet.</p>
               ) : (
                 activeChannels.map((channel) => {
@@ -1034,6 +1046,27 @@ export default function SettingsTeam() {
                 ? "All channels."
                 : `${accessIds.length} channel${accessIds.length === 1 ? "" : "s"} selected.`}
             </p>
+            {!channelsLoading &&
+              accessTarget &&
+              (() => {
+                const staleCount = (accessTarget.channelIds ?? []).filter(
+                  (id) => !activeChannelIdSet.has(Number(id))
+                ).length;
+                if (staleCount === 0) return null;
+                return (
+                  <p
+                    className="flex items-start gap-1.5 text-[11px] text-amber-600"
+                    data-testid="access-stale-notice"
+                  >
+                    <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    <span>
+                      {staleCount} previously assigned channel
+                      {staleCount === 1 ? " is" : "s are"} no longer active and will be
+                      removed when you save.
+                    </span>
+                  </p>
+                );
+              })()}
           </div>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -1045,7 +1078,7 @@ export default function SettingsTeam() {
                   channelIds: accessIds,
                 })
               }
-              disabled={updateAccessMutation.isPending}
+              disabled={updateAccessMutation.isPending || channelsLoading}
             >
               {updateAccessMutation.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
               Save

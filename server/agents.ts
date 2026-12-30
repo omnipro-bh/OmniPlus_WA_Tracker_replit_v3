@@ -78,20 +78,96 @@ async function resolveAgentLimit(ownerId: number): Promise<{
 }
 
 /**
+ * Parse the raw `channelIds` array into unique positive integers.
+ * Accepts numbers and numeric strings (older JSON rows may contain strings)
+ * and rejects malformed values instead of silently turning them into "all
+ * channels".
+ */
+export function parseChannelIdList(raw: unknown[]): number[] {
+  const ids: number[] = [];
+  for (const value of raw) {
+    const parsed =
+      typeof value === "number"
+        ? value
+        : typeof value === "string" && /^\d+$/.test(value.trim())
+          ? Number(value.trim())
+          : NaN;
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      throw new Error("Invalid channel id in channelIds");
+    }
+    if (!ids.includes(parsed)) ids.push(parsed);
+  }
+  return ids;
+}
+
+interface AssignableChannelRow {
+  id: number;
+  userId: number;
+  label: string;
+  status: string;
+  authStatus: string;
+}
+
+/**
+ * Return a specific, user-facing reason when any requested channel cannot be
+ * assigned to an agent, or null when every channel is owned by the tenant and
+ * is ACTIVE + AUTHORIZED. Non-owned channels deliberately produce the same
+ * "not available" message as deleted ones so other tenants' labels never leak.
+ */
+export function channelAccessValidationError(
+  ownerId: number,
+  requestedIds: number[],
+  rows: AssignableChannelRow[]
+): string | null {
+  const owned = new Map(
+    rows.filter((row) => row.userId === ownerId).map((row) => [row.id, row])
+  );
+  const errors: string[] = [];
+  for (const id of requestedIds) {
+    const row = owned.get(id);
+    if (!row) {
+      errors.push(`Channel #${id} is no longer available and cannot be assigned.`);
+      continue;
+    }
+    if (row.status === "PAUSED") {
+      errors.push(`Channel "${row.label}" is paused and cannot be assigned.`);
+      continue;
+    }
+    if (row.status !== "ACTIVE") {
+      errors.push(
+        `Channel "${row.label}" is ${row.status.toLowerCase()} and cannot be assigned.`
+      );
+      continue;
+    }
+    if (row.authStatus !== "AUTHORIZED") {
+      errors.push(`Channel "${row.label}" is not authorized and cannot be assigned.`);
+    }
+  }
+  return errors.length > 0 ? errors.join(" ") : null;
+}
+
+/**
  * Normalise + validate the `channelIds` the owner wants to grant an agent.
  * `null` / missing / empty → null (all channels). Each id must be a channel
- * owned by this tenant.
+ * owned by this tenant that is ACTIVE and AUTHORIZED.
  */
 async function normalizeChannelIds(ownerId: number, raw: unknown): Promise<number[] | null> {
   if (raw === null || raw === undefined) return null;
   if (!Array.isArray(raw)) throw new Error("channelIds must be an array");
-  const ids = Array.from(new Set(raw.map((v) => Number(v)).filter((n) => Number.isInteger(n) && n > 0)));
+  const ids = parseChannelIdList(raw);
   if (ids.length === 0) return null; // empty = all channels
   const rows = await db
-    .select({ id: channels.id })
+    .select({
+      id: channels.id,
+      userId: channels.userId,
+      label: channels.label,
+      status: channels.status,
+      authStatus: channels.authStatus,
+    })
     .from(channels)
     .where(and(eq(channels.userId, ownerId), inArray(channels.id, ids)));
-  if (rows.length !== ids.length) throw new Error("One or more channels are invalid");
+  const error = channelAccessValidationError(ownerId, ids, rows);
+  if (error) throw new Error(error);
   return ids;
 }
 
@@ -194,6 +270,11 @@ export function registerAgentRoutes(app: Express) {
         try {
           channelIds = await normalizeChannelIds(ownerId, req.body?.channelIds);
         } catch (error: any) {
+          console.warn("[Agents] Create channel access rejected:", {
+            ownerId,
+            channelIds: req.body?.channelIds,
+            error: error?.message,
+          });
           return res.status(400).json({ error: error.message });
         }
 
@@ -465,6 +546,12 @@ export function registerAgentRoutes(app: Express) {
           try {
             channelIds = await normalizeChannelIds(ownerId, body.channelIds);
           } catch (error: any) {
+            console.warn("[Agents] Update channel access rejected:", {
+              ownerId,
+              agentId,
+              channelIds: body.channelIds,
+              error: error?.message,
+            });
             return res.status(400).json({ error: error.message });
           }
           patch.channelIds = channelIds;
