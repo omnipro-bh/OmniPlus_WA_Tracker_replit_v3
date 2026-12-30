@@ -6,6 +6,7 @@ process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:5432/test";
 
 const {
   indexCatalogProducts,
+  findCatalogProduct,
   mergeWhapiProduct,
   extractSentProductInfo,
   buildProductPayload,
@@ -35,6 +36,35 @@ test("indexCatalogProducts indexes standalone products and collection items", ()
   );
   assert.equal(byId.get("p1")?.name, "Standalone");
   assert.equal(byId.get("p2")?.name, "In collection");
+});
+
+test("findCatalogProduct resolves products from standalone list and collections", () => {
+  const standalone = product({ id: "26842729658675312", name: "Omni pro" });
+  const inCollection = product({ id: "p2", name: "Collection item" });
+  assert.equal(
+    findCatalogProduct([standalone], [{ products: [inCollection] }], "26842729658675312")?.name,
+    "Omni pro"
+  );
+  assert.equal(
+    findCatalogProduct([standalone], [{ products: [inCollection] }], "p2")?.name,
+    "Collection item"
+  );
+  assert.equal(findCatalogProduct([standalone], [], "missing"), null);
+});
+
+test("catalog fallback resolves an existing id-only row when direct lookup is empty", () => {
+  const catalogProduct = product({
+    id: "26842729658675312",
+    name: "Omni pro",
+    price: 25,
+    currency: "USD",
+  });
+  const fromCatalog = findCatalogProduct([catalogProduct], [], "26842729658675312");
+  const merged = mergeWhapiProduct(null, fromCatalog);
+  const payload = buildProductPayload(null, "26842729658675312", merged);
+  assert.equal(payload.name, "Omni pro");
+  assert.equal(payload.price, 25);
+  assert.equal(payload.currency, "USD");
 });
 
 test("extractSentProductInfo returns null when the send response only has ids", () => {

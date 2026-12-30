@@ -5,7 +5,7 @@ import assert from "node:assert";
 // DATABASE_URL is set. Set a dummy (the pool is lazy and these tests never query).
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:5432/test";
 
-const { getWhapiCatalog, sendWhapiProduct } = await import("./whapi");
+const { getWhapiCatalog, getWhapiProduct, sendWhapiProduct } = await import("./whapi");
 const { catalogUnavailableMessage } = await import("./inbox-sync");
 
 function jsonResponse(body: any, status = 200): Response {
@@ -326,6 +326,16 @@ test("getWhapiCatalog reports a transport failure without losing the reason", as
       globalThis.fetch = originalFetch;
     }
   });
+});
+
+test("getWhapiProduct returns null on provider 404 so callers can fall back to the catalog", async () => {
+  await withMockFetch(
+    () => jsonResponse({ error: { message: "Product not found" } }, 404),
+    async () => {
+      const product = await getWhapiProduct("tok", "26842729658675312");
+      assert.equal(product, null);
+    }
+  );
 });
 
 test("sendWhapiProduct POSTs the product id with optional catalog_id", async () => {

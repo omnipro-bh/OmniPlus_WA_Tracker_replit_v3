@@ -827,7 +827,7 @@ export function ProductCard({
       <span className="min-w-0 flex-1">
         <span className="flex items-start justify-between gap-2">
           <span className="block min-w-0 truncate text-xs font-medium">
-            {name || (isLoading ? "Loading product…" : "Product")}
+            {name || (isLoading ? "Loading product…" : "Product unavailable")}
           </span>
           {url ? (
             <a
@@ -855,7 +855,9 @@ export function ProductCard({
           <span className="block truncate text-[11px] opacity-70">{description}</span>
         )}
         {!name && (
-          <span className="block truncate text-[10px] opacity-60">{product.productId}</span>
+          <span className="block truncate text-[10px] opacity-60">
+            {isLoading ? product.productId : `ID: ${product.productId}`}
+          </span>
         )}
       </span>
       {viewOpen && (

@@ -37,6 +37,15 @@ export function indexCatalogProducts(
   return byId;
 }
 
+/** Find a product by id in the standalone and collection catalog lists. */
+export function findCatalogProduct(
+  products: WhapiProduct[],
+  collections: Array<{ products: WhapiProduct[] }>,
+  productId: string
+): WhapiProduct | null {
+  return indexCatalogProducts(products, collections).get(productId) ?? null;
+}
+
 /**
  * Prefer fields returned by the send response, filling any null/missing fields
  * from the catalog fetch (name, url, price, image, etc.).

@@ -21,6 +21,7 @@ import {
 import {
   buildProductPayload,
   extractSentProductInfo,
+  findCatalogProduct,
   indexCatalogProducts,
   mergeWhapiProduct,
 } from "./catalog-products";
@@ -3730,7 +3731,20 @@ export function registerInboxRoutes(app: Express) {
           return res.json({ product: null });
         }
 
-        const product = await getWhapiProduct(channel.whapiChannelToken, productId);
+        const channelToken = channel.whapiChannelToken;
+        // First try the dedicated endpoint. It can answer empty/404 for an id
+        // that still exists in the catalog listing, so backfill from the
+        // catalog fetch when name (or the whole product) is missing.
+        let product = await getWhapiProduct(channelToken, productId);
+        if (!product || !product.name) {
+          const catalog = await getWhapiCatalog(channelToken);
+          const fromCatalog = findCatalogProduct(
+            catalog.products,
+            catalog.collections,
+            productId
+          );
+          product = mergeWhapiProduct(product, fromCatalog);
+        }
         res.json({ product });
       } catch (error: any) {
         console.error("[Inbox] Product lookup error:", error?.message || error);
