@@ -518,6 +518,21 @@ export interface WhapiContactProfileResult {
   profile: WhapiContactProfile | null;
   /** HTTP status of a failed request (402 quota, 404 privacy/unknown, 429 rate limit), or null on success/transport error. */
   status: number | null;
+  /** Provider error text (for logs/diagnostics; never shown raw to users). */
+  error: string | null;
+  /** True when the provider answered 2xx but returned no displayable profile fields. */
+  empty: boolean;
+}
+
+/** Result of a `GET /groups/{id}` lookup, including failure diagnostics. */
+export interface WhapiGroupResult {
+  group: WhapiGroup | null;
+  /** HTTP status on failure (402 quota, 404 deleted/hidden, 429 rate limit), or null on success/transport error. */
+  status: number | null;
+  /** Provider error text (for logs/diagnostics; never shown raw to users). */
+  error: string | null;
+  /** True when the provider answered 2xx but returned no usable group metadata. */
+  empty: boolean;
 }
 
 function profileText(value: unknown): string | null {
@@ -608,10 +623,60 @@ function toWhapiGroup(data: any, ourId?: string | null): WhapiGroup {
 }
 
 /**
- * Fetch a group's subject, icon and participants (`GET /groups/{id}`). The id
- * must include the `@g.us` suffix (e.g. `120363…@g.us`). Returns null on a 404
- * (group deleted / bot removed) or any transport/quota failure — group metadata
- * is decorative.
+ * Fetch a group's subject, icon and participants (`GET /groups/{id}`) while
+ * keeping the HTTP status/error so callers can tell quota/rate limits apart
+ * from a deleted group or an empty payload. The id must include the `@g.us`
+ * suffix (e.g. `120363…@g.us`).
+ */
+export async function getWhapiGroupResult(
+  channelToken: string,
+  groupId: string,
+  ourId?: string | null,
+  options: { resync?: boolean } = {}
+): Promise<WhapiGroupResult> {
+  const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
+  // `resync=true` asks WHAPI to refresh the cached group metadata (including an
+  // expired `pic`/`pic_full` avatar URL) from WhatsApp before answering.
+  const query = options.resync ? "?resync=true" : "";
+  try {
+    const data = await readWhapiJson(`/groups/${encoded}${query}`, channelToken);
+    if (!data || typeof data !== "object") {
+      console.warn(`[Groups] GET /groups/${groupId} returned an empty response`);
+      return { group: null, status: null, error: "Empty response", empty: true };
+    }
+    const group = toWhapiGroup(data, ourId);
+    const empty =
+      !group.name &&
+      !group.profilePicUrl &&
+      !group.description &&
+      group.participants.length === 0 &&
+      !group.inviteCode;
+    if (empty) {
+      console.warn(`[Groups] GET /groups/${groupId} returned no group metadata`);
+    }
+    return { group, status: null, error: null, empty };
+  } catch (error: any) {
+    const status = typeof error?.status === "number" ? error.status : null;
+    const message = typeof error?.message === "string" ? error.message : null;
+    console.warn(
+      `[Groups] GET /groups/${groupId} failed (${status ?? "transport error"}): ${
+        message ?? ""
+      }`
+    );
+    return {
+      group: null,
+      status,
+      error: message,
+      empty: false,
+    };
+  }
+}
+
+/**
+ * Fetch a group's subject, icon and participants (`GET /groups/{id}`). Returns
+ * null on failure or an empty payload — group metadata is decorative. Callers
+ * that need the failure status (profile refresh diagnostics) should use
+ * `getWhapiGroupResult`.
  */
 export async function getWhapiGroup(
   channelToken: string,
@@ -619,17 +684,8 @@ export async function getWhapiGroup(
   ourId?: string | null,
   options: { resync?: boolean } = {}
 ): Promise<WhapiGroup | null> {
-  const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
-  // `resync=true` asks WHAPI to refresh the cached group metadata (including an
-  // expired `pic`/`pic_full` avatar URL) from WhatsApp before answering.
-  const query = options.resync ? "?resync=true" : "";
-  try {
-    const data = await readWhapiJson(`/groups/${encoded}${query}`, channelToken);
-    if (!data || typeof data !== "object") return null;
-    return toWhapiGroup(data, ourId);
-  } catch {
-    return null;
-  }
+  const result = await getWhapiGroupResult(channelToken, groupId, ourId, options);
+  return result.empty ? null : result.group;
 }
 
 /**
@@ -763,23 +819,38 @@ export async function getWhapiContactProfile(
   const encoded = encodeURIComponent(contactId).replace(/%40/g, "@");
   try {
     const data = await readWhapiJson(`/contacts/${encoded}/profile`, channelToken);
-    if (!data || typeof data !== "object") return { profile: null, status: null };
-    return {
-      profile: {
-        name: profileText(data.push_name) || profileText(data.name) || profileText(data.verified_name),
-        about: profileText(data.about),
-        profilePicUrl: profileText(data.icon_full) || profileText(data.icon),
-      },
-      status: null,
+    if (!data || typeof data !== "object") {
+      console.warn(`[Profile] GET /contacts/${contactId}/profile returned an empty response`);
+      return { profile: null, status: null, error: "Empty response", empty: true };
+    }
+    const profile: WhapiContactProfile = {
+      name:
+        profileText(data.push_name) ||
+        profileText(data.pushname) ||
+        profileText(data.name) ||
+        profileText(data.verified_name),
+      about: profileText(data.about),
+      profilePicUrl:
+        profileText(data.icon_full) ||
+        profileText(data.icon) ||
+        profileText(data.pic_full) ||
+        profileText(data.pic),
     };
+    const empty = !profile.name && !profile.about && !profile.profilePicUrl;
+    if (empty) {
+      console.warn(`[Profile] GET /contacts/${contactId}/profile returned no profile fields`);
+      return { profile: null, status: null, error: null, empty: true };
+    }
+    return { profile, status: null, error: null, empty: false };
   } catch (error: any) {
     const status = typeof error?.status === "number" ? error.status : null;
+    const message = typeof error?.message === "string" ? error.message : null;
     console.warn(
       `[Profile] GET /contacts/${contactId}/profile failed (${status ?? "transport error"}): ${
-        error?.message ?? ""
+        message ?? ""
       }`
     );
-    return { profile: null, status };
+    return { profile: null, status, error: message, empty: false };
   }
 }
 

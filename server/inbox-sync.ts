@@ -8,7 +8,7 @@ import {
   getWhapiChannelSettings,
   getWhapiContactLid,
   getWhapiContactProfile,
-  getWhapiGroup,
+  getWhapiGroupResult,
   listWhapiChatMessages,
   listWhapiChats,
   listWhapiContacts,
@@ -168,9 +168,12 @@ async function syncChannelChats(channel: Channel): Promise<number> {
   // must not stop the chat list, so it degrades to an empty list.
   const whapiContacts = await listWhapiContacts(token, 200);
   const lidByPhone = new Map<string, string>();
+  const nameByPhone = new Map<string, string>();
   for (const contact of whapiContacts) {
     const phone = normalizeInboxPhone(contact.id);
-    if (phone && contact.lid) lidByPhone.set(phone, contact.lid);
+    if (!phone) continue;
+    if (contact.lid) lidByPhone.set(phone, contact.lid);
+    if (contact.name) nameByPhone.set(phone, contact.name);
   }
   const now = new Date();
 
@@ -185,13 +188,21 @@ async function syncChannelChats(channel: Channel): Promise<number> {
     if (seenPhones.has(phone)) return [];
     seenPhones.add(phone);
     const chatName = typeof chat?.name === "string" ? chat.name.trim() : "";
+    // `/chats` usually carries the contact name; when it is missing or only the
+    // raw id, fall back to the address-book/push name from `/contacts`.
+    const contactName =
+      chatName && !isRawContactName(chatName, phone)
+        ? chatName
+        : nameByPhone.get(phone) && !isRawContactName(nameByPhone.get(phone), phone)
+          ? nameByPhone.get(phone)!
+          : null;
     return [
       {
         userId: channel.userId,
         channelId: channel.id,
         provider: "whapi" as const,
         contactPhone: phone,
-        contactName: chatName && !isRawContactName(chatName, phone) ? chatName : null,
+        contactName,
         isGroup: groupDigits !== null,
         whapiLid: groupDigits ? null : lidByPhone.get(phone) ?? null,
         profilePicUrl: whapiChatAvatar(chat),
@@ -255,6 +266,7 @@ async function backfillGroupMetadata(channel: Channel, groupPhones: string[]): P
       contactPhone: chatContacts.contactPhone,
       contactName: chatContacts.contactName,
       profilePicUrl: chatContacts.profilePicUrl,
+      about: chatContacts.about,
       profileFetchedAt: chatContacts.profileFetchedAt,
     })
     .from(chatContacts)
@@ -276,25 +288,48 @@ async function backfillGroupMetadata(channel: Channel, groupPhones: string[]): P
     const hasRealName = storedName.length > 0 && !isRawContactName(storedName, group.contactPhone);
     if (hasRealName && group.profilePicUrl && fresh) continue;
 
+    // Respect the 24h TTL for both successful and failed attempts: a group with
+    // no avatar or an exhausted quota must not be re-requested every 10 minutes.
+    // The manual "Refresh profile" action uses force and bypasses this.
+    if (fresh) continue;
+
     // Ask WHAPI to refresh the group metadata when the avatar/subject is missing
     // or the cached URL has aged out, instead of only reading WHAPI's own cache.
-    const resyncMeta = !group.profilePicUrl || !fresh || !hasRealName;
-    const meta = await getWhapiGroup(token, `${group.contactPhone}@g.us`, null, {
-      resync: resyncMeta,
-    });
-    if (!meta) continue;
+    const resyncMeta = !group.profilePicUrl || !hasRealName;
+    const result = await getWhapiGroupResult(
+      token,
+      `${group.contactPhone}@g.us`,
+      null,
+      { resync: resyncMeta }
+    );
+    const meta = result.group;
+    if (!meta || result.empty) {
+      // Stamp the failed/empty attempt too so the next sync waits out the TTL.
+      await db
+        .update(chatContacts)
+        .set({ isGroup: true, profileFetchedAt: now, updatedAt: now })
+        .where(
+          and(
+            eq(chatContacts.channelId, channel.id),
+            eq(chatContacts.contactPhone, group.contactPhone)
+          )
+        );
+      continue;
+    }
 
     // Fresh metadata wins over a stale/raw stored name and over a possibly
-    // expired avatar URL; missing fresh values keep the existing ones.
+    // expired avatar URL; missing fresh values keep the existing ones. The
+    // group description doubles as the profile "About" line.
     const merged = mergeProfileFields(
       {
         contactName: group.contactName,
         profilePicUrl: group.profilePicUrl,
-        about: null,
+        about: group.about,
       },
       {
         name: isRawContactName(meta.name, group.contactPhone) ? null : meta.name,
         profilePicUrl: meta.profilePicUrl,
+        about: meta.description ?? null,
       }
     );
 
@@ -304,6 +339,7 @@ async function backfillGroupMetadata(channel: Channel, groupPhones: string[]): P
         isGroup: true,
         contactName: merged.contactName,
         profilePicUrl: merged.profilePicUrl,
+        about: merged.about,
         profileFetchedAt: now,
         updatedAt: now,
       })
@@ -316,36 +352,149 @@ async function backfillGroupMetadata(channel: Channel, groupPhones: string[]): P
   }
 }
 
+export type ProfileRefreshReason =
+  | "refreshed"
+  | "ttl"
+  | "not_connected"
+  | "quota"
+  | "rate_limited"
+  | "not_found"
+  | "unauthorized"
+  | "empty"
+  | "transport"
+  | "unavailable";
+
+export interface ProfileRefreshResult {
+  refreshed: boolean;
+  /** Provider HTTP status on failure (402 quota, 404 hidden, 429 rate limit), else null. */
+  status: number | null;
+  /** Clear user-facing explanation when the provider returned no usable metadata. */
+  message: string | null;
+  reason: ProfileRefreshReason;
+}
+
 /**
- * Refresh one contact's public WhatsApp profile (avatar + About), obeying the
- * 24h TTL unless `force` is passed (the profile panel's refresh button).
+ * Neutral, user-facing explanation for a failed/empty profile lookup. Keeps
+ * provider branding out of the UI while distinguishing quota/rate limits from
+ * privacy-hidden or missing data.
+ */
+export function profileUnavailableMessage(
+  kind: "group" | "contact",
+  status: number | null,
+  empty: boolean
+): { message: string; reason: ProfileRefreshReason } {
+  const label = kind === "group" ? "Group info" : "Contact profile";
+  if (status === 402) {
+    return {
+      message: `${label} unavailable from provider: plan or quota limit reached.`,
+      reason: "quota",
+    };
+  }
+  if (status === 429) {
+    return {
+      message: `${label} unavailable from provider: too many requests, try again shortly.`,
+      reason: "rate_limited",
+    };
+  }
+  if (status === 404) {
+    return {
+      message:
+        kind === "group"
+          ? "Group info unavailable from provider: group not found or no longer accessible."
+          : "Contact profile unavailable from provider: not found or privacy-restricted.",
+      reason: "not_found",
+    };
+  }
+  if (status === 401 || status === 403) {
+    return {
+      message: `${label} unavailable from provider: channel authorization failed.`,
+      reason: "unauthorized",
+    };
+  }
+  if (empty) {
+    return {
+      message: `${label} unavailable from provider: no public details returned.`,
+      reason: "empty",
+    };
+  }
+  return {
+    message:
+      status === null
+        ? `${label} unavailable from provider. Please try again.`
+        : `${label} unavailable from provider (status ${status}).`,
+    reason: status === null ? "transport" : "unavailable",
+  };
+}
+
+/**
+ * Refresh one contact's public WhatsApp profile, obeying the 24h TTL unless
+ * `force` is passed (the profile panel's refresh button).
  *
- * A failed lookup still stamps `profile_fetched_at`: WHAPI answers 402 when the
- * trial quota is exhausted, and retrying on every sync would burn whatever is
- * left. Returns true only when the gateway actually returned a profile.
+ * Groups use `GET /groups/{id}` (subject + icon + description → About); 1:1
+ * contacts use `GET /contacts/{id}/profile` (push name + avatar + About).
+ *
+ * A failed lookup still stamps `profile_fetched_at`: the provider answers 402
+ * when the trial quota is exhausted, and retrying on every sync would burn
+ * whatever is left. The result carries a clear message whenever no usable
+ * metadata was returned so the UI never fails silently.
  */
 export async function refreshContactProfile(
   channel: Channel,
   phone: string,
   options: { force?: boolean } = {}
-): Promise<{ refreshed: boolean; status: number | null }> {
+): Promise<ProfileRefreshResult> {
   const token = channel.whapiChannelToken;
-  if (!token) return { refreshed: false, status: null };
+  if (!token) {
+    return { refreshed: false, status: null, message: null, reason: "not_connected" };
+  }
 
-  const [contact] = await db
-    .select({
-      isGroup: chatContacts.isGroup,
-      contactName: chatContacts.contactName,
-      profileFetchedAt: chatContacts.profileFetchedAt,
-      about: chatContacts.about,
-      profilePicUrl: chatContacts.profilePicUrl,
-      whapiLid: chatContacts.whapiLid,
-    })
-    .from(chatContacts)
-    .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)))
-    .limit(1);
+  const now = new Date();
+  const selectContact = () =>
+    db
+      .select({
+        isGroup: chatContacts.isGroup,
+        contactName: chatContacts.contactName,
+        profileFetchedAt: chatContacts.profileFetchedAt,
+        about: chatContacts.about,
+        profilePicUrl: chatContacts.profilePicUrl,
+        whapiLid: chatContacts.whapiLid,
+      })
+      .from(chatContacts)
+      .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)))
+      .limit(1);
 
-  if (!contact) return { refreshed: false, status: null };
+  let [contact] = await selectContact();
+
+  // A conversation can exist only as message rows (e.g. webhook arrived before
+  // any chat-list sync). Create the contact row so its profile can be stored
+  // and returned instead of silently short-circuiting.
+  if (!contact) {
+    await db
+      .insert(chatContacts)
+      .values({
+        userId: channel.userId,
+        channelId: channel.id,
+        provider: "whapi",
+        contactPhone: phone,
+        contactName: null,
+        isGroup: isGroupChatPhone(phone),
+        lastSyncedAt: now,
+        updatedAt: now,
+      })
+      .onConflictDoNothing({
+        target: [chatContacts.channelId, chatContacts.contactPhone],
+      });
+    [contact] = await selectContact();
+  }
+
+  if (!contact) {
+    return {
+      refreshed: false,
+      status: null,
+      message: "Chat not found.",
+      reason: "not_found",
+    };
+  }
 
   // Repair legacy rows that were created before group detection was wired into
   // the webhook: a group id is still treated as a group even when the stored
@@ -354,7 +503,7 @@ export async function refreshContactProfile(
   if (group && !contact.isGroup) {
     await db
       .update(chatContacts)
-      .set({ isGroup: true, updatedAt: new Date() })
+      .set({ isGroup: true, updatedAt: now })
       .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
   }
 
@@ -363,25 +512,41 @@ export async function refreshContactProfile(
     contact.profileFetchedAt &&
     Date.now() - new Date(contact.profileFetchedAt).getTime() < PROFILE_TTL_MS
   ) {
-    return { refreshed: false, status: null };
+    return { refreshed: false, status: null, message: null, reason: "ttl" };
   }
 
-  const now = new Date();
-
   if (group) {
-    // Groups refresh via `GET /groups/{id}` (subject + icon). Ask WHAPI to
-    // resync its cached metadata when forced or when the avatar is missing so
-    // an expired/changed icon URL is replaced.
+    // Groups refresh via `GET /groups/{id}` (subject + icon + description). Ask
+    // the provider to resync its cached metadata when forced or when the avatar
+    // is missing so an expired/changed icon URL is replaced.
     const resync = options.force === true || !contact.profilePicUrl;
-    const meta = await getWhapiGroup(token, `${phone}@g.us`, null, { resync });
-    if (!meta) {
+    const result = await getWhapiGroupResult(token, `${phone}@g.us`, null, { resync });
+    const meta = result.group;
+
+    const rawName = meta?.name ?? null;
+    const freshName = isRawContactName(rawName, phone) ? null : rawName;
+    const freshPic = meta?.profilePicUrl ?? null;
+    const freshAbout = meta?.description ?? null;
+    const hasUsableMetadata = Boolean(freshName || freshPic || freshAbout);
+
+    if (!meta || result.empty || !hasUsableMetadata) {
       // Stamp the attempt so background sync does not hammer a failing/quota
       // limited endpoint; explicit refresh still bypasses the TTL via force.
       await db
         .update(chatContacts)
         .set({ isGroup: true, profileFetchedAt: now, updatedAt: now })
         .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
-      return { refreshed: false, status: null };
+      const failure = profileUnavailableMessage(
+        "group",
+        result.status,
+        result.empty || (meta != null && !hasUsableMetadata)
+      );
+      return {
+        refreshed: false,
+        status: result.status,
+        message: failure.message,
+        reason: failure.reason,
+      };
     }
 
     const merged = mergeProfileFields(
@@ -391,8 +556,9 @@ export async function refreshContactProfile(
         about: contact.about,
       },
       {
-        name: isRawContactName(meta.name, phone) ? null : meta.name,
-        profilePicUrl: meta.profilePicUrl,
+        name: freshName,
+        profilePicUrl: freshPic,
+        about: freshAbout,
       }
     );
 
@@ -408,14 +574,32 @@ export async function refreshContactProfile(
       })
       .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
 
-    // A returned group subject without an avatar is still a successful refresh.
-    return { refreshed: true, status: null };
+    return { refreshed: true, status: null, message: null, reason: "refreshed" };
   }
 
   // 1:1 contact profile. Prefer the stored LID; otherwise use plain digits,
   // which is the id form `GET /contacts/{id}/profile` expects.
+  const digits = String(phone ?? "").replace(/[^0-9]/g, "");
   const lookupId = contactProfileLookupId(phone, contact.whapiLid);
-  const { profile, status } = await getWhapiContactProfile(token, lookupId);
+  let profileResult = await getWhapiContactProfile(token, lookupId);
+
+  // A stored LID can be stale or unknown to the profile endpoint. Fall back to
+  // plain digits on missing/empty LID lookups, but never retry a quota (402) or
+  // rate-limit (429) failure.
+  if (
+    !profileResult.profile &&
+    lookupId !== digits &&
+    profileResult.status !== 402 &&
+    profileResult.status !== 429 &&
+    (profileResult.empty || profileResult.status === 404 || profileResult.status === 400)
+  ) {
+    const fallback = await getWhapiContactProfile(token, digits);
+    if (fallback.profile || profileResult.empty) {
+      profileResult = fallback;
+    }
+  }
+
+  const profile = profileResult.profile;
   const merged = mergeProfileFields(
     {
       contactName: contact.contactName,
@@ -440,7 +624,17 @@ export async function refreshContactProfile(
     })
     .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
 
-  return { refreshed: profile != null, status: profile != null ? null : status };
+  if (profile) {
+    return { refreshed: true, status: null, message: null, reason: "refreshed" };
+  }
+
+  const failure = profileUnavailableMessage("contact", profileResult.status, profileResult.empty);
+  return {
+    refreshed: false,
+    status: profileResult.status,
+    message: failure.message,
+    reason: failure.reason,
+  };
 }
 
 /**

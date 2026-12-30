@@ -2289,8 +2289,6 @@ export function registerInboxRoutes(app: Express) {
         // 1:1 contacts via `GET /contacts/{id}/profile`. The shared helper also
         // repairs a legacy misflagged group before choosing the endpoint.
         const result = await refreshContactProfile(channel, phone, { force: true });
-        const refreshed = result.refreshed;
-        const status = result.status;
 
         const [contact] = await db
           .select({
@@ -2304,17 +2302,18 @@ export function registerInboxRoutes(app: Express) {
           )
           .limit(1);
 
-        // The profile is decorative: a privacy-hidden (404) or otherwise
-        // unavailable profile must never surface as an error — the avatar just
-        // falls back to initials. `message` stays null so the client is silent.
+        // The profile is decorative, so an unavailable provider lookup is not a
+        // request error; the response still carries the neutral `message` so
+        // the UI can tell the user why nothing changed instead of staying silent.
         res.json({
           success: true,
-          refreshed,
+          refreshed: result.refreshed,
           contactName: contact?.contactName ?? null,
           profilePicUrl: contact?.profilePicUrl ?? null,
           about: contact?.about ?? null,
-          message: null,
-          status,
+          message: result.message,
+          reason: result.reason,
+          status: result.status,
           contactsSync,
         });
       } catch (error: any) {

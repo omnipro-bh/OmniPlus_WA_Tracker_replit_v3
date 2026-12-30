@@ -697,6 +697,7 @@ export default function Inbox() {
   const [catalogForm, setCatalogForm] = useState({ url: "", message: "" });
   const [contactNotes, setContactNotes] = useState("");
   const [contactTags, setContactTags] = useState<string[]>([]);
+  const [profileNotice, setProfileNotice] = useState<string | null>(null);
   // Collapsible contact-panel sections. `null` = use the data-driven default
   // (expanded when the contact has notes/polls/events, collapsed otherwise);
   // any explicit value is the user's toggle. Reset on contact change.
@@ -1030,6 +1031,7 @@ export default function Inbox() {
     setNotesManual(null);
     setPollsManual(null);
     setEventsManual(null);
+    setProfileNotice(null);
   }, [selectedPhone]);
 
   const messagesKey = [
@@ -2134,9 +2136,12 @@ export default function Inbox() {
       return (await res.json()) as {
         success: boolean;
         refreshed: boolean;
+        contactName: string | null;
         profilePicUrl: string | null;
         about: string | null;
         message: string | null;
+        reason: string | null;
+        status: number | null;
         contactsSync: {
           ok: boolean;
           received: number;
@@ -2147,15 +2152,22 @@ export default function Inbox() {
       };
     },
     onSuccess: (result) => {
+      // Always refetch the conversation list (header/avatar/profile panel) and
+      // the contact directory so new metadata appears without a manual reload.
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
-      // The cached contact row now holds the refreshed avatar; refresh the
-      // Contact directory too so it shows the new icon.
       queryClient.invalidateQueries({ queryKey: ["/api/chat-contacts"] });
       if (!result.refreshed) {
-        // Privacy-hidden (404) or otherwise unavailable profiles are not an
-        // error: the avatar silently falls back to initials. Stay silent.
+        const message =
+          result.message?.trim() ||
+          "Profile info unavailable from provider. Existing details were kept.";
+        setProfileNotice(message);
+        toast({
+          title: "Profile not refreshed",
+          description: message,
+        });
         return;
       }
+      setProfileNotice(null);
       const synced = result.contactsSync;
       const syncNote =
         synced?.ok && synced.created + synced.updated > 0
@@ -2163,8 +2175,11 @@ export default function Inbox() {
           : "";
       toast({
         title: "Profile refreshed",
-        description: `Avatar and About are up to date.${syncNote}`,
+        description: `Avatar, name and About are up to date.${syncNote}`,
       });
+    },
+    onMutate: () => {
+      setProfileNotice(null);
     },
     onError: (error: any) => {
       toast({
@@ -4582,6 +4597,15 @@ export default function Inbox() {
                 )}
                 Refresh profile
               </Button>
+              {profileNotice ? (
+                <p
+                  role="status"
+                  className="max-w-full whitespace-pre-wrap break-words text-xs text-amber-600 dark:text-amber-400"
+                  data-testid="profile-refresh-notice"
+                >
+                  {profileNotice}
+                </p>
+              ) : null}
             </div>
 
             <ScrollArea className="flex-1">

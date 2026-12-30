@@ -5,9 +5,13 @@ import assert from "node:assert";
 // DATABASE_URL is set. Set a dummy (the pool is lazy and these tests never query).
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:5432/test";
 
-const { syncWhapiContacts, getWhapiReachoutTimelock, getWhapiGroup, getWhapiContactProfile } = await import(
-  "./whapi"
-);
+const {
+  syncWhapiContacts,
+  getWhapiReachoutTimelock,
+  getWhapiGroup,
+  getWhapiGroupResult,
+  getWhapiContactProfile,
+} = await import("./whapi");
 
 function jsonResponse(body: any, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -167,6 +171,67 @@ test("getWhapiGroup adds resync=true only when requested", async () => {
   );
 });
 
+test("getWhapiGroupResult parses synthetic group subject/avatar/description", async () => {
+  await withMockFetch(
+    () =>
+      jsonResponse({
+        id: "120363040833382310@g.us",
+        subject: "Synthetic Group Subject",
+        pic: "https://example.invalid/group-avatar.jpg",
+        description: "Synthetic group description",
+        participants: [{ id: "97339116526@s.whatsapp.net", rank: "admin" }],
+      }),
+    async (calls) => {
+      const result = await getWhapiGroupResult(
+        "tok",
+        "120363040833382310@g.us",
+        null,
+        { resync: true }
+      );
+      assert.equal(
+        calls[0].url,
+        "https://gate.whapi.cloud/groups/120363040833382310@g.us?resync=true"
+      );
+      assert.equal(result.status, null);
+      assert.equal(result.error, null);
+      assert.equal(result.empty, false);
+      assert.equal(result.group?.name, "Synthetic Group Subject");
+      assert.equal(result.group?.profilePicUrl, "https://example.invalid/group-avatar.jpg");
+      assert.equal(result.group?.description, "Synthetic group description");
+      assert.equal(result.group?.participants.length, 1);
+    }
+  );
+});
+
+test("getWhapiGroupResult surfaces quota failures and empty payloads", async () => {
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    await withMockFetch(
+      () => jsonResponse({ error: { code: 402, message: "Trial limit exceeded" } }, 402),
+      async () => {
+        const result = await getWhapiGroupResult("tok", "120363040833382310@g.us");
+        assert.equal(result.group, null);
+        assert.equal(result.status, 402);
+        assert.equal(result.error, "Trial limit exceeded");
+        assert.equal(result.empty, false);
+      }
+    );
+
+    await withMockFetch(
+      () => jsonResponse({}),
+      async () => {
+        const result = await getWhapiGroupResult("tok", "120363040833382310@g.us");
+        assert.equal(result.group?.name, null);
+        assert.equal(result.status, null);
+        assert.equal(result.empty, true);
+      }
+    );
+  } finally {
+    console.warn = originalWarn;
+  }
+});
+
 test("getWhapiContactProfile requests the contact id and parses name/avatar/about", async () => {
   await withMockFetch(
     () =>
@@ -185,8 +250,54 @@ test("getWhapiContactProfile requests the contact id and parses name/avatar/abou
           profilePicUrl: "https://example.invalid/full.jpg",
         },
         status: null,
+        error: null,
+        empty: false,
       });
       assert.equal(calls[0].url.endsWith("/contacts/97339116526/profile"), true);
     }
   );
+});
+
+test("getWhapiContactProfile supports pushname and reports failure/empty diagnostics", async () => {
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    await withMockFetch(
+      () =>
+        jsonResponse({
+          pushname: "Synthetic Push Name",
+          icon: "https://example.invalid/icon.jpg",
+        }),
+      async () => {
+        const result = await getWhapiContactProfile("tok", "123456789012345@lid");
+        assert.equal(result.profile?.name, "Synthetic Push Name");
+        assert.equal(result.profile?.profilePicUrl, "https://example.invalid/icon.jpg");
+        assert.equal(result.status, null);
+        assert.equal(result.empty, false);
+      }
+    );
+
+    await withMockFetch(
+      () => jsonResponse({ error: { code: 402, message: "Trial limit exceeded" } }, 402),
+      async () => {
+        const result = await getWhapiContactProfile("tok", "97339116526");
+        assert.equal(result.profile, null);
+        assert.equal(result.status, 402);
+        assert.equal(result.error, "Trial limit exceeded");
+        assert.equal(result.empty, false);
+      }
+    );
+
+    await withMockFetch(
+      () => jsonResponse({}),
+      async () => {
+        const result = await getWhapiContactProfile("tok", "97339116526");
+        assert.equal(result.profile, null);
+        assert.equal(result.status, null);
+        assert.equal(result.empty, true);
+      }
+    );
+  } finally {
+    console.warn = originalWarn;
+  }
 });
