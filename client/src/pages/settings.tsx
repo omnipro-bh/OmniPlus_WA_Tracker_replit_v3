@@ -260,9 +260,11 @@ export default function Settings() {
           <TabsTrigger value="account" data-testid="tab-account-settings">
             Account
           </TabsTrigger>
-          <TabsTrigger value="labels" data-testid="tab-labels-settings">
-            Labels
-          </TabsTrigger>
+          {user?.inboxAccess === true && (
+            <TabsTrigger value="labels" data-testid="tab-labels-settings">
+              Labels
+            </TabsTrigger>
+          )}
         </TabsList>
 
         <TabsContent value="account" className="space-y-6">
@@ -475,6 +477,7 @@ export default function Settings() {
         </CardContent>
       </Card>
 
+      {user?.inboxAccess === true && (
       <Card>
         <CardHeader>
           <CardTitle className="flex items-center gap-2">
@@ -515,6 +518,7 @@ export default function Settings() {
           )}
         </CardContent>
       </Card>
+      )}
 
       {user?.currentSubscription?.status === "ACTIVE" && (
         <Card>
@@ -632,9 +636,11 @@ export default function Settings() {
       </AlertDialog>
         </TabsContent>
 
-        <TabsContent value="labels" className="space-y-6">
-          <LabelsManager />
-        </TabsContent>
+        {user?.inboxAccess === true && (
+          <TabsContent value="labels" className="space-y-6">
+            <LabelsManager />
+          </TabsContent>
+        )}
       </Tabs>
     </div>
   );
