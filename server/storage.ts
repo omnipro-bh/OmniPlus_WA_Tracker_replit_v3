@@ -1,7 +1,11 @@
 import { db } from "./db";
 import { eq, and, or, asc, desc, sql, like, inArray, gt } from "drizzle-orm";
 import * as schema from "@shared/schema";
-import { pruneChannelFromAgents } from "./channel-access";
+import {
+  clearDepartmentChannel,
+  isAssignableChannel,
+  pruneChannelFromAgents,
+} from "./channel-access";
 import type {
   User,
   InsertUser,
@@ -55,14 +59,34 @@ async function pruneChannelFromAgentsSafely(ownerId: number, channelId: number):
   }
 }
 
+async function pruneChannelFromDepartmentsSafely(
+  ownerId: number,
+  channelId: number
+): Promise<void> {
+  try {
+    const updated = await clearDepartmentChannel(ownerId, channelId);
+    if (updated > 0) {
+      console.log(
+        `[Departments] Reset channel ${channelId} to All channels on ${updated} department${updated === 1 ? "" : "s"}`
+      );
+    }
+  } catch (error: any) {
+    console.error(
+      `[Departments] Failed to clear channel ${channelId} from departments:`,
+      error?.message || error
+    );
+  }
+}
+
 async function pruneAgentsIfUnassignable(channel: {
   id: number;
   userId: number;
   status: string;
   authStatus: string;
 }): Promise<void> {
-  if (channel.status === "ACTIVE" && channel.authStatus === "AUTHORIZED") return;
+  if (isAssignableChannel(channel)) return;
   await pruneChannelFromAgentsSafely(channel.userId, channel.id);
+  await pruneChannelFromDepartmentsSafely(channel.userId, channel.id);
 }
 
 // Calendar view types (enriched slot + booking shapes returned by the calendar endpoint)
@@ -757,7 +781,10 @@ export class DatabaseStorage implements IStorage {
       .from(schema.channels)
       .where(eq(schema.channels.id, id));
     await db.delete(schema.channels).where(eq(schema.channels.id, id));
-    if (channel) await pruneChannelFromAgentsSafely(channel.userId, channel.id);
+    if (channel) {
+      await pruneChannelFromAgentsSafely(channel.userId, channel.id);
+      await pruneChannelFromDepartmentsSafely(channel.userId, channel.id);
+    }
   }
 
   // Templates

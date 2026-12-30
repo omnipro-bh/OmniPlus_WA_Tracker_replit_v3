@@ -103,6 +103,7 @@ function DepartmentsPanel() {
   const [newChannelId, setNewChannelId] = useState<string>("all");
   const [renameTarget, setRenameTarget] = useState<Department | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [renameChannelId, setRenameChannelId] = useState<string>("all");
   const [deleteTarget, setDeleteTarget] = useState<Department | null>(null);
 
   const { data, isLoading } = useQuery<DepartmentsResponse>({
@@ -114,10 +115,19 @@ function DepartmentsPanel() {
   const available = inboxAccess && departmentLimit > 0;
   const atLimit = departments.length >= departmentLimit;
 
-  const { data: channels = [] } = useQuery<Channel[]>({ queryKey: ["/api/channels"] });
+  const { data: channels = [], isLoading: channelsLoading } = useQuery<Channel[]>({
+    queryKey: ["/api/channels"],
+  });
   const activeChannels = channels.filter(
     (channel) => channel.status === "ACTIVE" && channel.authStatus === "AUTHORIZED"
   );
+
+  const channelLabelFor = (channelId: number | null | undefined): string => {
+    if (channelId == null) return "All channels";
+    const channel = activeChannels.find((c) => c.id === channelId);
+    if (!channel) return "Channel unavailable";
+    return channel.label || channel.phone || "Channel unavailable";
+  };
 
   const { data: agentsData } = useQuery<AgentsResponse>({ queryKey: AGENTS_KEY });
   const agents = (agentsData?.agents ?? []).filter((agent) => agent.status === "active");
@@ -152,15 +162,27 @@ function DepartmentsPanel() {
   });
 
   const renameMutation = useMutation({
-    mutationFn: async ({ id, name }: { id: number; name: string }) => {
-      const res = await apiRequest("PATCH", `/api/departments/${id}`, { name });
+    mutationFn: async ({
+      id,
+      name,
+      channelId,
+    }: {
+      id: number;
+      name: string;
+      channelId: string;
+    }) => {
+      const res = await apiRequest("PATCH", `/api/departments/${id}`, {
+        name,
+        channelId: channelId === "all" ? null : Number(channelId),
+      });
       return (await res.json()) as { success: boolean };
     },
     onSuccess: () => {
       setRenameTarget(null);
       setRenameValue("");
+      setRenameChannelId("all");
       invalidate();
-      toast({ title: "Department renamed" });
+      toast({ title: "Department updated" });
     },
     onError: (error: any) => {
       toast({
@@ -328,6 +350,9 @@ function DepartmentsPanel() {
           )}
           {departments.map((department) => {
             const members = agents.filter((agent) => agent.departmentId === department.id);
+            const channelLabel = channelLabelFor(department.channelId);
+            const channelUnavailable =
+              department.channelId != null && channelLabel === "Channel unavailable";
             return (
               <div
                 key={department.id}
@@ -337,12 +362,15 @@ function DepartmentsPanel() {
                   <p className="truncate font-medium">
                     <Building2 className="mr-1.5 inline h-4 w-4 text-muted-foreground" />
                     {department.name}
-                    {department.channelId != null && (
-                      <span className="ml-2 text-xs text-muted-foreground">
-                        {activeChannels.find((c) => c.id === department.channelId)?.label ??
-                          `Channel ${department.channelId}`}
-                      </span>
-                    )}
+                    <span
+                      className={cn(
+                        "ml-2 text-xs",
+                        channelUnavailable ? "text-amber-600" : "text-muted-foreground"
+                      )}
+                      data-testid={`department-channel-${department.id}`}
+                    >
+                      {channelLabel}
+                    </span>
                   </p>
                   <p className="text-xs text-muted-foreground">
                     {members.length === 0
@@ -360,8 +388,14 @@ function DepartmentsPanel() {
                     onClick={() => {
                       setRenameTarget(department);
                       setRenameValue(department.name);
+                      setRenameChannelId(
+                        department.channelId != null &&
+                          activeChannels.some((c) => c.id === department.channelId)
+                          ? String(department.channelId)
+                          : "all"
+                      );
                     }}
-                    aria-label={`Rename ${department.name}`}
+                    aria-label={`Edit ${department.name}`}
                   >
                     <Pencil className="h-4 w-4" />
                   </Button>
@@ -434,18 +468,42 @@ function DepartmentsPanel() {
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Rename department</AlertDialogTitle>
+            <AlertDialogTitle>Edit department</AlertDialogTitle>
             <AlertDialogDescription>
-              Give “{renameTarget?.name}” a new name. Existing assignments are kept.
+              Update “{renameTarget?.name}”. Existing assignments are kept.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="py-2">
-            <Input
-              value={renameValue}
-              onChange={(event) => setRenameValue(event.target.value)}
-              maxLength={50}
-              placeholder="Department name"
-            />
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-department-name">Name</Label>
+              <Input
+                id="edit-department-name"
+                value={renameValue}
+                onChange={(event) => setRenameValue(event.target.value)}
+                maxLength={50}
+                placeholder="Department name"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-department-channel">Channel</Label>
+              <Select
+                value={renameChannelId}
+                onValueChange={setRenameChannelId}
+                disabled={channelsLoading}
+              >
+                <SelectTrigger id="edit-department-channel">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All channels</SelectItem>
+                  {activeChannels.map((channel) => (
+                    <SelectItem key={channel.id} value={String(channel.id)}>
+                      {channel.label || channel.phone}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -453,9 +511,13 @@ function DepartmentsPanel() {
               onClick={() =>
                 renameTarget &&
                 renameValue.trim() &&
-                renameMutation.mutate({ id: renameTarget.id, name: renameValue })
+                renameMutation.mutate({
+                  id: renameTarget.id,
+                  name: renameValue,
+                  channelId: renameChannelId,
+                })
               }
-              disabled={!renameValue.trim() || renameMutation.isPending}
+              disabled={!renameValue.trim() || renameMutation.isPending || channelsLoading}
             >
               {renameMutation.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
               Save

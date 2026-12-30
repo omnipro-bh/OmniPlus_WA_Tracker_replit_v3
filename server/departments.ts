@@ -3,6 +3,7 @@ import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { db } from "./db";
 import { channels, chatContacts, departments, users } from "@shared/schema";
 import { storage } from "./storage";
+import { pruneStaleDepartmentChannels } from "./channel-access";
 import {
   effectiveUserId,
   requireAuth,
@@ -53,17 +54,60 @@ async function resolveDepartmentLimit(ownerId: number): Promise<{
   };
 }
 
+export interface DepartmentChannelRow {
+  id: number;
+  userId: number;
+  label: string;
+  status: string;
+  authStatus: string;
+}
+
+/**
+ * Return a clear, user-facing reason when a department cannot be scoped to a
+ * channel, or null when it is owned by the tenant and currently assignable.
+ * Missing/foreign channels never leak another tenant's label.
+ */
+export function departmentChannelValidationError(
+  ownerId: number,
+  channelId: number,
+  row: DepartmentChannelRow | null | undefined
+): string | null {
+  const suffix = "please choose another channel or All channels";
+  if (!row || row.userId !== ownerId) {
+    return `Channel #${channelId} is no longer available — ${suffix}`;
+  }
+  if (row.status === "PAUSED") {
+    return `Channel "${row.label}" is paused and unavailable — ${suffix}`;
+  }
+  if (row.status !== "ACTIVE") {
+    return `Channel "${row.label}" is ${row.status.toLowerCase()} and unavailable — ${suffix}`;
+  }
+  if (row.authStatus !== "AUTHORIZED") {
+    return `Channel "${row.label}" is not authorized and unavailable — ${suffix}`;
+  }
+  return null;
+}
+
 /** Normalise + validate a department's channel scope (null = all channels). */
 async function normalizeDepartmentChannelId(ownerId: number, raw: unknown): Promise<number | null> {
   if (raw === null || raw === undefined || raw === "") return null;
   const id = Number(raw);
-  if (!Number.isInteger(id) || id <= 0) throw new Error("Invalid channel");
+  if (!Number.isInteger(id) || id <= 0) {
+    throw new Error("Invalid channel — please choose another channel or All channels");
+  }
   const [channel] = await db
-    .select({ id: channels.id })
+    .select({
+      id: channels.id,
+      userId: channels.userId,
+      label: channels.label,
+      status: channels.status,
+      authStatus: channels.authStatus,
+    })
     .from(channels)
     .where(and(eq(channels.id, id), eq(channels.userId, ownerId)))
     .limit(1);
-  if (!channel) throw new Error("Channel not found");
+  const error = departmentChannelValidationError(ownerId, id, channel);
+  if (error) throw new Error(error);
   return id;
 }
 
@@ -75,6 +119,11 @@ export function registerDepartmentRoutes(app: Express) {
     async (req: AuthRequest, res: Response) => {
       try {
         const ownerId = effectiveUserId(req);
+        // Self-heal stale department channel scopes (deleted/paused/unauthorized)
+        // before returning data to the Departments tab.
+        await pruneStaleDepartmentChannels(ownerId).catch((error: any) => {
+          console.warn("[Departments] Stale channel cleanup failed:", error?.message || error);
+        });
         const rows = await db
           .select()
           .from(departments)

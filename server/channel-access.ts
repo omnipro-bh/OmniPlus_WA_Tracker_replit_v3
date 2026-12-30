@@ -1,6 +1,6 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import { db } from "./db";
-import { channels, users } from "@shared/schema";
+import { channels, departments, users } from "@shared/schema";
 
 /**
  * Resolve the channel ids a signed-in agent may access, or `null` when the user
@@ -129,6 +129,77 @@ export async function pruneStaleChannelIdsForAgents(ownerId: number): Promise<nu
       .set({ channelIds: next, updatedAt: new Date() })
       .where(eq(users.id, row.id));
     updated++;
+  }
+  return updated;
+}
+
+/** A channel can be used as a scope/allow-list only while ACTIVE + AUTHORIZED. */
+export function isAssignableChannel(
+  channel: { status?: string | null; authStatus?: string | null } | null | undefined
+): boolean {
+  return !!channel && channel.status === "ACTIVE" && channel.authStatus === "AUTHORIZED";
+}
+
+/** Pure helper: department ids whose stored channel is not in the assignable set. */
+export function filterStaleDepartmentIds(
+  rows: Array<{ id: number; channelId: number | null | undefined }>,
+  assignableIds: Set<number> | Iterable<number>
+): number[] {
+  const allowed = assignableIds instanceof Set ? assignableIds : new Set(assignableIds);
+  return rows
+    .filter((row) => row.channelId != null && !allowed.has(row.channelId))
+    .map((row) => row.id);
+}
+
+/**
+ * Clear a deleted/unassignable channel from every department of one tenant.
+ * `channelId = null` means "All channels". Returns the number of rows updated.
+ */
+export async function clearDepartmentChannel(
+  ownerId: number,
+  channelId: number
+): Promise<number> {
+  const rows = await db
+    .update(departments)
+    .set({ channelId: null, updatedAt: new Date() })
+    .where(and(eq(departments.userId, ownerId), eq(departments.channelId, channelId)))
+    .returning({ id: departments.id });
+  return rows.length;
+}
+
+/**
+ * One-time/lazy cleanup for departments: any department pointing at a missing,
+ * foreign, paused or unauthorized channel is reset to "All channels".
+ * Returns the number of rows updated.
+ */
+export async function pruneStaleDepartmentChannels(ownerId: number): Promise<number> {
+  const assignableRows = await db
+    .select({ id: channels.id })
+    .from(channels)
+    .where(
+      and(
+        eq(channels.userId, ownerId),
+        eq(channels.status, "ACTIVE"),
+        eq(channels.authStatus, "AUTHORIZED")
+      )
+    );
+  const assignableIds = new Set(assignableRows.map((row) => row.id));
+
+  const rows = await db
+    .select({ id: departments.id, channelId: departments.channelId })
+    .from(departments)
+    .where(and(eq(departments.userId, ownerId), isNotNull(departments.channelId)));
+  const staleIds = filterStaleDepartmentIds(rows, assignableIds);
+  if (staleIds.length === 0) return 0;
+
+  let updated = 0;
+  for (const id of staleIds) {
+    const result = await db
+      .update(departments)
+      .set({ channelId: null, updatedAt: new Date() })
+      .where(and(eq(departments.id, id), eq(departments.userId, ownerId)))
+      .returning({ id: departments.id });
+    updated += result.length;
   }
   return updated;
 }
