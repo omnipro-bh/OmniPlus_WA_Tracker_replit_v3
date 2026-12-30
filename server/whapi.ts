@@ -242,6 +242,109 @@ export async function listWhapiContacts(
   });
 }
 
+/** Result of `POST /contacts/sync`. */
+export interface WhapiContactsSyncResult {
+  ok: boolean;
+  received: number;
+  created: number;
+  updated: number;
+  skipped: number;
+  /** HTTP status on failure (409 when a sync is already running or the session changed), or null on success/transport error. */
+  status: number | null;
+}
+
+function nonNegativeCount(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+}
+
+/**
+ * Re-import the linked account's saved address book (`POST /contacts/sync`).
+ *
+ * WHAPI waits for the import to finish and returns how many saved contacts were
+ * received, created, updated and skipped; an absent contact is left untouched.
+ * The request is slow and state-changing, so callers only use it from explicit
+ * manual actions (never the periodic sync). A 409 means an import is already in
+ * progress (or the session changed) and is treated as a soft failure.
+ */
+export async function syncWhapiContacts(
+  channelToken: string
+): Promise<WhapiContactsSyncResult> {
+  try {
+    const data = await writeWhapiJson("/contacts/sync", channelToken, { method: "POST" });
+    return {
+      ok: true,
+      received: nonNegativeCount(data?.received),
+      created: nonNegativeCount(data?.created),
+      updated: nonNegativeCount(data?.updated),
+      skipped: nonNegativeCount(data?.skipped),
+      status: null,
+    };
+  } catch (error: any) {
+    const status = typeof error?.status === "number" ? error.status : null;
+    console.warn(
+      `[Contacts] POST /contacts/sync failed (${status ?? "transport error"}): ${
+        error?.message ?? ""
+      }`
+    );
+    return { ok: false, received: 0, created: 0, updated: 0, skipped: 0, status };
+  }
+}
+
+/** Result of `GET /business/limits/reachout_timelock`. */
+export interface WhapiReachoutTimelock {
+  /** True when the gateway answered; false means the check itself failed. */
+  ok: boolean;
+  isRestricted: boolean;
+  /** Unix timestamp in seconds when the restriction ends, or null when not reported. */
+  restrictedUntil: number | null;
+  restrictionType: string | null;
+  status: number | null;
+}
+
+/**
+ * Read the account's current reachout restriction. `restriction_type` is
+ * `bulk_messaging` when WhatsApp has limited bulk messaging (other values are
+ * account-quality or commerce restrictions, and `default` means none).
+ */
+export async function getWhapiReachoutTimelock(
+  channelToken: string
+): Promise<WhapiReachoutTimelock> {
+  try {
+    const data = await readWhapiJson("/business/limits/reachout_timelock", channelToken);
+    return {
+      ok: true,
+      isRestricted: data?.is_restricted === true,
+      restrictedUntil:
+        typeof data?.restricted_until === "number" &&
+        Number.isFinite(data.restricted_until) &&
+        data.restricted_until > 0
+          ? data.restricted_until
+          : null,
+      restrictionType:
+        typeof data?.restriction_type === "string" && data.restriction_type.trim()
+          ? data.restriction_type.trim()
+          : null,
+      status: null,
+    };
+  } catch (error: any) {
+    const status = typeof error?.status === "number" ? error.status : null;
+    console.warn(
+      `[Timelock] GET /business/limits/reachout_timelock failed (${
+        status ?? "transport error"
+      }): ${error?.message ?? ""}`
+    );
+    return {
+      ok: false,
+      isRestricted: false,
+      restrictedUntil: null,
+      restrictionType: null,
+      status,
+    };
+  }
+}
+
 /** Result of a single-contact LID lookup. */
 export interface WhapiContactLid {
   /** True when the gateway answered (even if the contact has no LID). */
@@ -513,11 +616,15 @@ function toWhapiGroup(data: any, ourId?: string | null): WhapiGroup {
 export async function getWhapiGroup(
   channelToken: string,
   groupId: string,
-  ourId?: string | null
+  ourId?: string | null,
+  options: { resync?: boolean } = {}
 ): Promise<WhapiGroup | null> {
   const encoded = encodeURIComponent(groupId).replace(/%40/g, "@");
+  // `resync=true` asks WHAPI to refresh the cached group metadata (including an
+  // expired `pic`/`pic_full` avatar URL) from WhatsApp before answering.
+  const query = options.resync ? "?resync=true" : "";
   try {
-    const data = await readWhapiJson(`/groups/${encoded}`, channelToken);
+    const data = await readWhapiJson(`/groups/${encoded}${query}`, channelToken);
     if (!data || typeof data !== "object") return null;
     return toWhapiGroup(data, ourId);
   } catch {

@@ -376,6 +376,36 @@ function normalizeButtons(buttons: any[] | undefined): any[] {
   });
 }
 
+/**
+ * Check whether WhatsApp has temporarily limited bulk messaging on this WHAPI
+ * channel (`GET /business/limits/reachout_timelock`). Only `bulk_messaging`
+ * blocks campaigns; other restriction types are left to the provider's own
+ * send-time error. Advisory: a failed check never blocks a campaign.
+ */
+async function whapiBulkTimelockBlock(channel: {
+  provider?: string | null;
+  whapiChannelToken?: string | null;
+}): Promise<{
+  error: string;
+  code: "BULK_MESSAGING_TIMELOCK";
+  restrictionType: "bulk_messaging";
+  restrictedUntil: number | null;
+} | null> {
+  if (channel.provider === "waia" || !channel.whapiChannelToken) return null;
+  const timelock = await whapi.getWhapiReachoutTimelock(channel.whapiChannelToken);
+  if (!timelock.ok || !timelock.isRestricted || timelock.restrictionType !== "bulk_messaging") {
+    return null;
+  }
+  return {
+    error:
+      "Bulk messaging is temporarily restricted on this WhatsApp number. " +
+      "Individual messages still work; try the campaign again after the restriction ends.",
+    code: "BULK_MESSAGING_TIMELOCK",
+    restrictionType: "bulk_messaging",
+    restrictedUntil: timelock.restrictedUntil,
+  };
+}
+
 // Helper function to calculate days from billing period
 function getDaysFromBillingPeriod(billingPeriod: "MONTHLY" | "QUARTERLY" | "SEMI_ANNUAL" | "ANNUAL"): number {
   switch (billingPeriod) {
@@ -3385,6 +3415,13 @@ export function registerRoutes(app: Express) {
         }
       }
 
+      // WhatsApp can temporarily restrict bulk messaging on a number. Check
+      // before creating the job so the client gets a specific warning.
+      const bulkTimelock = await whapiBulkTimelockBlock(channel);
+      if (bulkTimelock) {
+        return res.status(429).json(bulkTimelock);
+      }
+
       // Create job
       const job = await storage.createJob({
         userId: req.userId!,
@@ -4803,6 +4840,12 @@ export function registerRoutes(app: Express) {
         return res.status(400).json({ error: "Phonebook has no contacts" });
       }
 
+      // WhatsApp bulk-messaging timelock: fail early with a specific warning.
+      const bulkTimelock = await whapiBulkTimelockBlock(channel);
+      if (bulkTimelock) {
+        return res.status(429).json(bulkTimelock);
+      }
+
       // Create job
       const job = await storage.createJob({
         userId: effectiveUserId,
@@ -5063,6 +5106,13 @@ export function registerRoutes(app: Express) {
             `but the phonebook has ${contacts.length.toLocaleString("en-US")} contacts. ` +
             "Split the phonebook into smaller batches.",
         });
+      }
+
+      // WhatsApp bulk-messaging timelock (WHAPI channels only): fail early with
+      // a specific warning instead of letting the batch fail message by message.
+      const bulkTimelock = await whapiBulkTimelockBlock(channel);
+      if (bulkTimelock) {
+        return res.status(429).json(bulkTimelock);
       }
 
       // Validate and normalize buttons through schema

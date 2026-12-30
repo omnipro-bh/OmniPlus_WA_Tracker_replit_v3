@@ -1545,6 +1545,7 @@ export default function Inbox() {
       // Prefix match also refetches the open conversation's messages, so the
       // history that just landed appears without a manual reload.
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/chat-contacts"] });
 
       const withoutHistory = job.failures.length;
       toast({
@@ -2126,7 +2127,9 @@ export default function Inbox() {
       const res = await apiRequest(
         "POST",
         `/api/chats/${encodeURIComponent(selectedPhone!)}/profile`,
-        { channelId: selectedChannelId }
+        // Manual refresh also re-imports the address book so contacts missing
+        // from the channel come back without a reconnect.
+        { channelId: selectedChannelId, syncContacts: true }
       );
       return (await res.json()) as {
         success: boolean;
@@ -2134,18 +2137,33 @@ export default function Inbox() {
         profilePicUrl: string | null;
         about: string | null;
         message: string | null;
+        contactsSync: {
+          ok: boolean;
+          received: number;
+          created: number;
+          updated: number;
+          skipped: number;
+        } | null;
       };
     },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      // The cached contact row now holds the refreshed avatar; refresh the
+      // Contact directory too so it shows the new icon.
+      queryClient.invalidateQueries({ queryKey: ["/api/chat-contacts"] });
       if (!result.refreshed) {
         // Privacy-hidden (404) or otherwise unavailable profiles are not an
         // error: the avatar silently falls back to initials. Stay silent.
         return;
       }
+      const synced = result.contactsSync;
+      const syncNote =
+        synced?.ok && synced.created + synced.updated > 0
+          ? ` Contacts synced: ${synced.created} new, ${synced.updated} updated.`
+          : "";
       toast({
         title: "Profile refreshed",
-        description: "Avatar and About are up to date.",
+        description: `Avatar and About are up to date.${syncNote}`,
       });
     },
     onError: (error: any) => {
@@ -2171,6 +2189,7 @@ export default function Inbox() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/chat-contacts"] });
     },
     onError: () => {
       // Silently ignore: the avatar just keeps showing its initials.

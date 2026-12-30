@@ -18,6 +18,7 @@ import {
   pinWhapiMessage,
   reactToWhapiMessage,
   starWhapiMessage,
+  syncWhapiContacts,
   unpinWhapiMessage,
   whapiChatId,
 } from "./whapi";
@@ -2201,6 +2202,30 @@ export function registerInboxRoutes(app: Express) {
             .json({ error: "Profiles are only available for connected channels." });
         }
 
+        // The manual "Refresh profile" action can also ask for a full address
+        // book re-import first (`POST /contacts/sync`). That restores contacts
+        // missing from the channel and updates changed names/LIDs without a
+        // reconnect. Background avatar retries omit this flag.
+        const wantContactsSync = req.body?.syncContacts === true;
+        let contactsSync: {
+          ok: boolean;
+          received: number;
+          created: number;
+          updated: number;
+          skipped: number;
+          status: number | null;
+        } | null = null;
+        if (wantContactsSync) {
+          contactsSync = await syncWhapiContacts(channel.whapiChannelToken);
+          if (contactsSync.ok) {
+            console.log(
+              `[Inbox] Contact sync for channel ${channel.id}: ` +
+                `${contactsSync.received} received, ${contactsSync.created} created, ` +
+                `${contactsSync.updated} updated, ${contactsSync.skipped} skipped`
+            );
+          }
+        }
+
         // Groups refresh via `GET /groups/{id}` (their icon); 1:1 contacts via
         // `GET /contacts/{id}/profile`. Both store the (fresh) avatar URL.
         const [existing] = await db
@@ -2214,7 +2239,11 @@ export function registerInboxRoutes(app: Express) {
         let refreshed = false;
         let status: number | null = null;
         if (existing?.isGroup) {
-          const meta = await getWhapiGroup(channel.whapiChannelToken, `${phone}@g.us`);
+          // Explicit refresh forces WHAPI to resync the group metadata so an
+          // expired or newly changed avatar URL is replaced.
+          const meta = await getWhapiGroup(channel.whapiChannelToken, `${phone}@g.us`, null, {
+            resync: true,
+          });
           if (meta?.profilePicUrl) {
             await db
               .update(chatContacts)
@@ -2261,6 +2290,7 @@ export function registerInboxRoutes(app: Express) {
           about: contact?.about ?? null,
           message: null,
           status,
+          contactsSync,
         });
       } catch (error: any) {
         console.error("[Inbox] Profile refresh error:", error);

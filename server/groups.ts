@@ -35,6 +35,8 @@ import {
 
 const MAX_SUBJECT = 100;
 const MAX_DESCRIPTION = 512;
+// Group avatars follow the same 24h profile refresh window as 1:1 contacts.
+const GROUP_AVATAR_TTL_MS = 24 * 60 * 60 * 1000;
 
 /** Neutral, provider-agnostic error surfaced to the browser. */
 function groupError(res: Response, error: any, fallback: string) {
@@ -119,7 +121,33 @@ export function registerGroupRoutes(app: Express) {
       const groupJid = normalizeGroupId(req.params.groupId);
       if (!groupJid) return res.status(400).json({ error: "Invalid group id" });
 
-      const group = await getWhapiGroup(channel.whapiChannelToken!, groupJid, channel.phone);
+      // If we already cache this group in the Inbox and its icon is missing or
+      // older than the TTL, ask WHAPI to resync the metadata from WhatsApp.
+      const [cached] = await db
+        .select({
+          profilePicUrl: chatContacts.profilePicUrl,
+          profileFetchedAt: chatContacts.profileFetchedAt,
+        })
+        .from(chatContacts)
+        .where(
+          and(
+            eq(chatContacts.channelId, channel.id),
+            eq(chatContacts.contactPhone, groupChatPhone(groupJid))
+          )
+        )
+        .limit(1);
+      const fetchedAt = cached?.profileFetchedAt
+        ? new Date(cached.profileFetchedAt).getTime()
+        : 0;
+      const avatarFresh = fetchedAt > 0 && Date.now() - fetchedAt < GROUP_AVATAR_TTL_MS;
+      const resync = Boolean(cached) && (!cached.profilePicUrl || !avatarFresh);
+
+      const group = await getWhapiGroup(
+        channel.whapiChannelToken!,
+        groupJid,
+        channel.phone,
+        { resync }
+      );
       if (!group) return res.status(404).json({ error: "Group not found" });
 
       res.json({ group: publicGroup(group, groupJid) });

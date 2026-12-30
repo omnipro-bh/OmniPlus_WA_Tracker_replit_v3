@@ -34,6 +34,14 @@ type Phonebook = {
 // Dropdown sentinel: selecting it switches the variable to a typed static value.
 const WAIA_CUSTOM_VALUE_OPTION = "__custom_value__";
 
+/** Format the provider's Unix-seconds timelock end for a toast, or null if absent. */
+function formatTimelockUntil(value: unknown): string | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) return null;
+  const date = new Date(value * 1000);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+
 export default function Send() {
   const { user } = useEffectiveUser();
   const { toast } = useToast();
@@ -233,8 +241,20 @@ export default function Send() {
 
       const isLimitReached = error.message?.includes("limit reached") || error.message?.includes("Daily bulk");
       const isRunningCampaign = error.message?.includes("running bulk campaign") || error.message?.includes("running campaign");
+      const isBulkTimelock =
+        error?.data?.code === "BULK_MESSAGING_TIMELOCK" ||
+        error?.data?.restrictionType === "bulk_messaging";
       
-      if (isRunningCampaign) {
+      if (isBulkTimelock) {
+        const until = formatTimelockUntil(error?.data?.restrictedUntil);
+        toast({
+          title: "Bulk messaging temporarily restricted",
+          description: until
+            ? `WhatsApp has temporarily limited bulk messaging on this number until ${until}. Individual messages still work; try the campaign again after that.`
+            : "WhatsApp has temporarily limited bulk messaging on this number. Individual messages still work; try again later.",
+          variant: "destructive",
+        });
+      } else if (isRunningCampaign) {
         toast({
           title: "Campaign Already Running",
           description: "You already have a bulk campaign in progress. Please wait for it to complete, or stop it from the Outbox before starting a new one.",

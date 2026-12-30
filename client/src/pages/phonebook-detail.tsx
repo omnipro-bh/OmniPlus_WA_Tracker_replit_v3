@@ -236,7 +236,28 @@ export default function PhonebookDetailPage() {
         description: `Bulk job created with ${data.total} messages. Check the Outbox for status.`,
       });
     },
-    onError: (error: Error) => {
+    onError: (error: any) => {
+      const isBulkTimelock =
+        error?.data?.code === "BULK_MESSAGING_TIMELOCK" ||
+        error?.data?.restrictionType === "bulk_messaging";
+      if (isBulkTimelock) {
+        const restrictedUntil = error?.data?.restrictedUntil;
+        const until =
+          typeof restrictedUntil === "number" && restrictedUntil > 0
+            ? new Date(restrictedUntil * 1000).toLocaleString(undefined, {
+                dateStyle: "medium",
+                timeStyle: "short",
+              })
+            : null;
+        toast({
+          title: "Bulk messaging temporarily restricted",
+          description: until
+            ? `WhatsApp has temporarily limited bulk messaging on this number until ${until}. Individual messages still work; try the campaign again after that.`
+            : "WhatsApp has temporarily limited bulk messaging on this number. Individual messages still work; try again later.",
+          variant: "destructive",
+        });
+        return;
+      }
       toast({
         title: "Error",
         description: error.message || "Failed to send messages",

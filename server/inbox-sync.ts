@@ -12,6 +12,7 @@ import {
   listWhapiChatMessages,
   listWhapiChats,
   listWhapiContacts,
+  syncWhapiContacts,
 } from "./whapi";
 import {
   extractInboxContent,
@@ -268,7 +269,12 @@ async function backfillGroupMetadata(channel: Channel, groupPhones: string[]): P
     const fresh = fetchedAt > 0 && Date.now() - fetchedAt < PROFILE_TTL_MS;
     if (group.contactName && group.profilePicUrl && fresh) continue;
 
-    const meta = await getWhapiGroup(token, `${group.contactPhone}@g.us`);
+    // Ask WHAPI to refresh the group metadata when the avatar is missing or the
+    // cached URL has aged out, instead of only reading WHAPI's own cache.
+    const resyncAvatar = !group.profilePicUrl || !fresh;
+    const meta = await getWhapiGroup(token, `${group.contactPhone}@g.us`, null, {
+      resync: resyncAvatar,
+    });
     if (!meta) continue;
 
     await db
@@ -992,6 +998,21 @@ export async function startFullChannelSync(channel: Channel): Promise<InboxSyncJ
   if (runningId) {
     const running = syncJobs.get(runningId);
     if (running && running.status === "running") return running;
+  }
+
+  // A manual full sync is the explicit "fix everything" action, so re-import
+  // the WhatsApp address book first: contacts missing from the channel are
+  // restored and edited names/LIDs flow into the chat list below, without a
+  // reconnect. Best-effort — a failed/slow sync must not abort the history walk.
+  if (channel.whapiChannelToken) {
+    const contactsSync = await syncWhapiContacts(channel.whapiChannelToken);
+    if (contactsSync.ok) {
+      console.log(
+        `[InboxSync] Contact sync for channel ${channel.id}: ` +
+          `${contactsSync.received} received, ${contactsSync.created} created, ` +
+          `${contactsSync.updated} updated, ${contactsSync.skipped} skipped`
+      );
+    }
   }
 
   // Refresh the chat list first so newly active chats are included and `total`
