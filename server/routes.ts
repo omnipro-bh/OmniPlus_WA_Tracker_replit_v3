@@ -1112,14 +1112,14 @@ export function registerRoutes(app: Express) {
       const conversations = await firstRow(sql`
         SELECT
           COUNT(*) FILTER (
-            WHERE COALESCE(status, 'open') = 'open' AND COALESCE(is_group, false) = false
+            WHERE COALESCE(status, 'open') = 'open' AND (COALESCE(is_group, false) = false AND contact_phone !~ '^[0-9]{16,}$' AND contact_phone !~ '^120363[0-9]{6,}$')
           )::int AS "activeChats",
           COUNT(*) FILTER (
-            WHERE COALESCE(status, 'open') = 'open' AND COALESCE(is_group, false) = false
+            WHERE COALESCE(status, 'open') = 'open' AND (COALESCE(is_group, false) = false AND contact_phone !~ '^[0-9]{16,}$' AND contact_phone !~ '^120363[0-9]{6,}$')
               AND assigned_to IS NULL
           )::int AS "unassignedChats",
           COUNT(*) FILTER (
-            WHERE COALESCE(status, 'open') = 'open' AND COALESCE(is_group, false) = false
+            WHERE COALESCE(status, 'open') = 'open' AND (COALESCE(is_group, false) = false AND contact_phone !~ '^[0-9]{16,}$' AND contact_phone !~ '^120363[0-9]{6,}$')
               AND assigned_to IS NOT NULL
           )::int AS "agentHandled"
         FROM chat_contacts
@@ -1168,6 +1168,8 @@ export function registerRoutes(app: Express) {
         WHERE ct.user_id = ${userId}
           AND COALESCE(ct.is_bot_active, false) = true
           AND COALESCE(ct.is_group, false) = false
+          AND ct.contact_phone !~ '^[0-9]{16,}$'
+          AND ct.contact_phone !~ '^120363[0-9]{6,}$'
           AND bl.sender = 'bot'
       `);
 

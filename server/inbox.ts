@@ -50,6 +50,9 @@ import {
   extractInboxEventUpdate,
   extractInboxPollUpdate,
   extractInboxReaction,
+  isGroupChatId,
+  isGroupChatPhone,
+  isRawContactName,
   normalizeDeviceType,
   normalizeInboxPhone,
   parseChatFilter,
@@ -304,9 +307,15 @@ async function touchChatContact(
     contactName?: string | null;
     lastMessageAt?: Date | null;
     deviceType?: string | null;
+    isGroup?: boolean;
   }
 ): Promise<void> {
   const now = new Date();
+  const isGroup = options.isGroup === true || isGroupChatPhone(phone);
+  const providedName = options.contactName?.trim() || null;
+  // Never store the raw id as a display name; it would hide a real subject/name
+  // learned earlier and render as an ugly placeholder in the conversation list.
+  const contactName = isRawContactName(providedName, phone) ? null : providedName;
   await db
     .insert(chatContacts)
     .values({
@@ -314,7 +323,8 @@ async function touchChatContact(
       channelId: channel.id,
       provider: "whapi",
       contactPhone: phone,
-      contactName: options.contactName?.trim() || null,
+      contactName,
+      isGroup,
       lastMessageAt: options.lastMessageAt ?? null,
       deviceType: options.deviceType ?? null,
       lastSyncedAt: now,
@@ -324,6 +334,9 @@ async function touchChatContact(
       target: [chatContacts.channelId, chatContacts.contactPhone],
       set: {
         contactName: sql`COALESCE(excluded.contact_name, ${chatContacts.contactName})`,
+        // A group stays a group: a later touch (send, note, call log, or a
+        // sync that temporarily lost the group suffix) must never flip it off.
+        isGroup: sql`${chatContacts.isGroup} OR excluded.is_group`,
         // A known device is never downgraded to NULL/unknown by a later insert.
         deviceType: sql`COALESCE(excluded.device_type, ${chatContacts.deviceType})`,
         // GREATEST returns NULL if either side is NULL, so COALESCE each side to
@@ -473,8 +486,9 @@ export async function processWhapiInboxPayload(
     const fromMe = message?.from_me === true;
     // A group's `chat_contacts.contact_name` must stay the group subject; the
     // sender's `from_name` belongs on the message row (sender attribution), not
-    // the chat row.
-    const isGroup = String(message?.chat_id ?? "").endsWith("@g.us");
+    // the chat row. Detect groups from the raw JID and the stored-id heuristic
+    // (covers legacy rows and providers that omit the suffix on some events).
+    const isGroup = isGroupChatId(message?.chat_id) || isGroupChatPhone(phone);
     const row = buildChatMessageRow(channel, phone, message, {
       readAt: fromMe ? new Date() : null,
     });
@@ -508,7 +522,16 @@ export async function processWhapiInboxPayload(
         contactName: isGroup ? (message.chat_name?.trim() || null) : row.contactName ?? null,
         lastMessageAt: row.createdAt ?? null,
         deviceType,
+        isGroup,
       });
+      if (isGroup) {
+        // Webhook messages rarely carry the group subject/avatar reliably, and
+        // the chat-list sync can be quota-limited. Hydrate via GET /groups/{id}
+        // in the background; the 24h TTL inside prevents repeated lookups.
+        void refreshContactProfile(channel, phone).catch((error: any) => {
+          console.error("[Inbox] Group metadata refresh failed:", error?.message || error);
+        });
+      }
       // A customer reply reopens a resolved conversation. Outbound/from_me
       // echoes are our own agent (or the phone owner) and never reopen it.
       if (!fromMe) {
@@ -1036,7 +1059,19 @@ async function loadChatCounts(
       ORDER BY b.channel_id, b.contact_phone, b.created_at DESC, b.id DESC
     ),
     contacts AS (
-      SELECT ct.channel_id, ct.contact_phone, ct.status, ct.assigned_to, ct.is_group, ct.is_bot_active
+      SELECT
+        ct.channel_id,
+        ct.contact_phone,
+        ct.status,
+        ct.assigned_to,
+        -- Same group fallback as the list query: repair-by-read for legacy rows
+        -- that were saved with is_group=false before group detection existed.
+        (
+          COALESCE(ct.is_group, false) = true
+          OR ct.contact_phone ~ '^[0-9]{16,}$'
+          OR ct.contact_phone ~ '^120363[0-9]{6,}$'
+        ) AS is_group,
+        ct.is_bot_active
       FROM chat_contacts ct
       WHERE ct.user_id = ${userId} ${contactFilter} ${allowedCt}
     )
@@ -1109,14 +1144,23 @@ async function loadDbConversations(
   const allowedUnread = allowedChannelsSql("u.channel_id", allowedChannelIds);
   const allowedBotMsg = allowedChannelsSql("b.channel_id", allowedChannelIds);
   const statusExpr = sql`COALESCE(ct.status, 'open')`;
-  const notGroup = sql`COALESCE(ct.is_group, false) = false`;
+  // Group classification fallback for legacy rows saved before the webhook set
+  // is_group: stored group ids are digits-only and either longer than E.164's
+  // 15-digit max or use WhatsApp's `120363…` group prefix.
+  const resolvedPhone = sql`COALESCE(ct.contact_phone, l.contact_phone)`;
+  const isGroupExpr = sql`(
+    COALESCE(ct.is_group, false) = true
+    OR COALESCE(${resolvedPhone}, '') ~ '^[0-9]{16,}$'
+    OR COALESCE(${resolvedPhone}, '') ~ '^120363[0-9]{6,}$'
+  )`;
+  const notGroup = sql`(${isGroupExpr}) = false`;
   const departmentFilter =
     departmentId != null ? sql`AND ct.department_id = ${departmentId}` : sql``;
   const filterClause =
     filter === null
       ? sql`TRUE`
       : filter === "groups"
-        ? sql`ct.is_group = true`
+        ? isGroupExpr
         : filter === "chatbot"
           ? // Bot is still handling it AND the most recent real message (ignoring
             // private notes and call logs) was sent by the bot — never a human.
@@ -1227,12 +1271,12 @@ async function loadDbConversations(
       COALESCE(l.channel_id, ct.channel_id) AS "channelId",
       ch.label AS "channelLabel",
       COALESCE(l.contact_phone, ct.contact_phone) AS "contactPhone",
-      COALESCE(ct.is_group, false) AS "isGroup",
+      ${isGroupExpr} AS "isGroup",
       ct.id AS "contactId",
       -- Groups always show their subject; only 1:1 chats fall back to the last
       -- message's sender name (which is the contact's own name there).
       CASE
-        WHEN COALESCE(ct.is_group, false) = true THEN ct.contact_name
+        WHEN ${isGroupExpr} THEN ct.contact_name
         ELSE COALESCE(ct.contact_name, l.contact_name)
       END AS "contactName",
       COALESCE(l.content, '') AS "lastMessage",
@@ -1463,7 +1507,11 @@ export function registerInboxRoutes(app: Express) {
           m.channel_id AS "channelId",
           m.contact_phone AS "contactPhone",
           COALESCE(ct.contact_name, m.contact_name) AS "contactName",
-          COALESCE(ct.is_group, false) AS "isGroup",
+          (
+            COALESCE(ct.is_group, false) = true
+            OR COALESCE(ct.contact_phone, m.contact_phone, '') ~ '^[0-9]{16,}$'
+            OR COALESCE(ct.contact_phone, m.contact_phone, '') ~ '^120363[0-9]{6,}$'
+          ) AS "isGroup",
           ct.muted_until AS "mutedUntil",
           m.content,
           m.created_at AS "createdAt"
@@ -2237,46 +2285,12 @@ export function registerInboxRoutes(app: Express) {
           }
         }
 
-        // Groups refresh via `GET /groups/{id}` (their icon); 1:1 contacts via
-        // `GET /contacts/{id}/profile`. Both store the (fresh) avatar URL.
-        const [existing] = await db
-          .select({ isGroup: chatContacts.isGroup })
-          .from(chatContacts)
-          .where(
-            and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone))
-          )
-          .limit(1);
-
-        let refreshed = false;
-        let status: number | null = null;
-        if (existing?.isGroup) {
-          // Explicit refresh forces WHAPI to resync the group metadata so an
-          // expired or newly changed avatar URL is replaced.
-          const meta = await getWhapiGroup(channel.whapiChannelToken, `${phone}@g.us`, null, {
-            resync: true,
-          });
-          if (meta?.profilePicUrl) {
-            await db
-              .update(chatContacts)
-              .set({
-                profilePicUrl: meta.profilePicUrl,
-                contactName: meta.name ?? undefined,
-                profileFetchedAt: new Date(),
-                updatedAt: new Date(),
-              })
-              .where(
-                and(
-                  eq(chatContacts.channelId, channel.id),
-                  eq(chatContacts.contactPhone, phone)
-                )
-              );
-            refreshed = true;
-          }
-        } else {
-          const result = await refreshContactProfile(channel, phone, { force: true });
-          refreshed = result.refreshed;
-          status = result.status;
-        }
+        // Groups refresh via `GET /groups/{id}` (subject + icon, resync=true);
+        // 1:1 contacts via `GET /contacts/{id}/profile`. The shared helper also
+        // repairs a legacy misflagged group before choosing the endpoint.
+        const result = await refreshContactProfile(channel, phone, { force: true });
+        const refreshed = result.refreshed;
+        const status = result.status;
 
         const [contact] = await db
           .select({

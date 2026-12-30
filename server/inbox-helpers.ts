@@ -200,6 +200,80 @@ export function normalizeInboxPhone(chatId: unknown): string | null {
 }
 
 /**
+ * True when a raw WHAPI chat id addresses a WhatsApp group (`...@g.us`).
+ * Checked before `normalizeInboxPhone` strips the suffix.
+ */
+export function isGroupChatId(chatId: unknown): boolean {
+  return typeof chatId === "string" && chatId.trim().endsWith("@g.us");
+}
+
+/**
+ * True when a stored contact key belongs to a group. Group ids have no phone
+ * number and exceed E.164's 15-digit maximum; modern WhatsApp groups start with
+ * `120363`. Mirrors the SQL fallback used by the Inbox conversation queries so
+ * legacy rows that were saved before group detection existed still classify
+ * correctly.
+ */
+export function isGroupChatPhone(phone: unknown): boolean {
+  const digits = String(phone ?? "").replace(/[^0-9]/g, "");
+  return digits.length > 15 || /^120363\d{6,}$/.test(digits);
+}
+
+/** True when a stored/fresh display name is just the raw phone/group id. */
+export function isRawContactName(name: unknown, phone: unknown): boolean {
+  const text = typeof name === "string" ? name.trim() : "";
+  if (!text) return false;
+  const digits = text.replace(/[^0-9]/g, "");
+  const phoneDigits = String(phone ?? "").replace(/[^0-9]/g, "");
+  return digits.length > 0 && digits === phoneDigits;
+}
+
+export interface StoredProfileFields {
+  contactName: string | null;
+  profilePicUrl: string | null;
+  about: string | null;
+}
+
+export interface FreshProfileFields {
+  name?: string | null;
+  profilePicUrl?: string | null;
+  about?: string | null;
+}
+
+function freshProfileText(value: unknown): string | null {
+  const text = typeof value === "string" ? value.trim() : "";
+  return text ? text : null;
+}
+
+/**
+ * Merge freshly fetched provider metadata into a stored chat-contact profile.
+ * Non-empty fresh values always win, so a stale raw id placeholder can be
+ * replaced by the real subject/name; empty or missing fresh values keep what is
+ * already stored instead of wiping it.
+ */
+export function mergeProfileFields(
+  existing: StoredProfileFields,
+  fresh: FreshProfileFields
+): StoredProfileFields {
+  return {
+    contactName: freshProfileText(fresh.name) ?? existing.contactName ?? null,
+    profilePicUrl: freshProfileText(fresh.profilePicUrl) ?? existing.profilePicUrl ?? null,
+    about: freshProfileText(fresh.about) ?? existing.about ?? null,
+  };
+}
+
+/**
+ * Identifier for `GET /contacts/{id}/profile`: the stored `<digits>@lid` when
+ * known, otherwise the plain phone digits (WHAPI accepts both; the phone JID
+ * form is not its contact id convention).
+ */
+export function contactProfileLookupId(phone: string, lid?: string | null): string {
+  const lidValue = typeof lid === "string" ? lid.trim() : "";
+  if (/^[0-9]+@lid$/.test(lidValue)) return lidValue;
+  return String(phone ?? "").replace(/[^0-9]/g, "");
+}
+
+/**
  * Map WHAPI's `source` value to a canonical device type for the contact panel.
  *
  * WHAPI's message `source` enum is `web | mobile | api | system | business_api |

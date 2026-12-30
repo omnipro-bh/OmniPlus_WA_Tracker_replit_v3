@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  contactProfileLookupId,
   buildGroupMember,
   extractInboxCall,
   extractInboxContent,
@@ -11,6 +12,10 @@ import {
   extractInboxPayload,
   extractInboxPollUpdate,
   extractInboxReaction,
+  isGroupChatId,
+  isGroupChatPhone,
+  isRawContactName,
+  mergeProfileFields,
   normalizePollPayload,
   groupChatPhone,
   groupMemberPhone,
@@ -1165,4 +1170,55 @@ test("extractInboxEventUpdate reads the full RSVP list from a messages.patch upd
 
   // Not an event update.
   assert.equal(extractInboxEventUpdate({ id: "x", after_update: { type: "poll" } }), null);
+});
+
+test("isGroupChatId / isGroupChatPhone detect WhatsApp group ids", () => {
+  assert.equal(isGroupChatId("120363413644989223@g.us"), true);
+  assert.equal(isGroupChatId("97339116526@s.whatsapp.net"), false);
+  assert.equal(isGroupChatId(null), false);
+
+  assert.equal(isGroupChatPhone("120363413644989223"), true);
+  // Longer than E.164's 15-digit max -> group/non-phone key.
+  assert.equal(isGroupChatPhone("1234567890123456"), true);
+  assert.equal(isGroupChatPhone("97339116526"), false);
+  assert.equal(isGroupChatPhone("+97339116526"), false);
+});
+
+test("contactProfileLookupId prefers a stored LID, otherwise plain digits", () => {
+  assert.equal(contactProfileLookupId("97339116526", "123456789012345@lid"), "123456789012345@lid");
+  assert.equal(contactProfileLookupId("97339116526", null), "97339116526");
+  assert.equal(contactProfileLookupId("+973 3911 6526", "not-a-lid"), "97339116526");
+});
+
+test("mergeProfileFields fresh values overwrite raw placeholders and preserve missing ones", () => {
+  const existing = {
+    contactName: "120363413644989223",
+    profilePicUrl: "https://example.invalid/old.jpg",
+    about: "Old about",
+  };
+  const refreshed = mergeProfileFields(existing, {
+    name: "  ZZ QA Groups 1796800645267  ",
+    profilePicUrl: "https://example.invalid/new.jpg",
+    about: null,
+  });
+  assert.deepEqual(refreshed, {
+    contactName: "ZZ QA Groups 1796800645267",
+    profilePicUrl: "https://example.invalid/new.jpg",
+    about: "Old about",
+  });
+
+  // Empty/missing fresh values never wipe what is already stored.
+  const kept = mergeProfileFields(refreshed, {
+    name: "   ",
+    profilePicUrl: null,
+    about: undefined,
+  });
+  assert.deepEqual(kept, refreshed);
+});
+
+test("isRawContactName detects names that are just the raw phone/group id", () => {
+  assert.equal(isRawContactName("120363413644989223", "120363413644989223"), true);
+  assert.equal(isRawContactName("+97339116526", "97339116526"), true);
+  assert.equal(isRawContactName("ZZ QA Groups 1796800645267", "120363413644989223"), false);
+  assert.equal(isRawContactName("", "97339116526"), false);
 });

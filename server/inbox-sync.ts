@@ -15,10 +15,14 @@ import {
   syncWhapiContacts,
 } from "./whapi";
 import {
+  contactProfileLookupId,
   extractInboxContent,
   extractInboxPayload,
   inboxMessageChatIds,
   inboxTimestampDate,
+  isGroupChatPhone,
+  isRawContactName,
+  mergeProfileFields,
   normalizeInboxPhone,
   secondsToIso,
   type WhapiInboxMessage,
@@ -180,13 +184,14 @@ async function syncChannelChats(channel: Channel): Promise<number> {
     if (!phone) return [];
     if (seenPhones.has(phone)) return [];
     seenPhones.add(phone);
+    const chatName = typeof chat?.name === "string" ? chat.name.trim() : "";
     return [
       {
         userId: channel.userId,
         channelId: channel.id,
         provider: "whapi" as const,
         contactPhone: phone,
-        contactName: typeof chat?.name === "string" && chat.name.trim() ? chat.name.trim() : null,
+        contactName: chatName && !isRawContactName(chatName, phone) ? chatName : null,
         isGroup: groupDigits !== null,
         whapiLid: groupDigits ? null : lidByPhone.get(phone) ?? null,
         profilePicUrl: whapiChatAvatar(chat),
@@ -263,26 +268,42 @@ async function backfillGroupMetadata(channel: Channel, groupPhones: string[]): P
   const now = new Date();
   for (const group of existing) {
     // Skip only when we have BOTH the subject and a fresh icon. A missing icon,
-    // or one fetched more than PROFILE_TTL_MS ago (signed avatar URLs lapse),
-    // triggers a re-fetch so a stale URL is replaced on the next sync.
+    // a raw-id placeholder in place of the subject, or an icon fetched more
+    // than PROFILE_TTL_MS ago (signed avatar URLs lapse) triggers a re-fetch.
     const fetchedAt = group.profileFetchedAt ? new Date(group.profileFetchedAt).getTime() : 0;
     const fresh = fetchedAt > 0 && Date.now() - fetchedAt < PROFILE_TTL_MS;
-    if (group.contactName && group.profilePicUrl && fresh) continue;
+    const storedName = typeof group.contactName === "string" ? group.contactName.trim() : "";
+    const hasRealName = storedName.length > 0 && !isRawContactName(storedName, group.contactPhone);
+    if (hasRealName && group.profilePicUrl && fresh) continue;
 
-    // Ask WHAPI to refresh the group metadata when the avatar is missing or the
-    // cached URL has aged out, instead of only reading WHAPI's own cache.
-    const resyncAvatar = !group.profilePicUrl || !fresh;
+    // Ask WHAPI to refresh the group metadata when the avatar/subject is missing
+    // or the cached URL has aged out, instead of only reading WHAPI's own cache.
+    const resyncMeta = !group.profilePicUrl || !fresh || !hasRealName;
     const meta = await getWhapiGroup(token, `${group.contactPhone}@g.us`, null, {
-      resync: resyncAvatar,
+      resync: resyncMeta,
     });
     if (!meta) continue;
+
+    // Fresh metadata wins over a stale/raw stored name and over a possibly
+    // expired avatar URL; missing fresh values keep the existing ones.
+    const merged = mergeProfileFields(
+      {
+        contactName: group.contactName,
+        profilePicUrl: group.profilePicUrl,
+        about: null,
+      },
+      {
+        name: isRawContactName(meta.name, group.contactPhone) ? null : meta.name,
+        profilePicUrl: meta.profilePicUrl,
+      }
+    );
 
     await db
       .update(chatContacts)
       .set({
-        contactName: sql`COALESCE(${chatContacts.contactName}, ${meta.name ?? null})`,
-        // Prefer the freshly fetched icon over a possibly-expired one.
-        profilePicUrl: meta.profilePicUrl ?? chatContacts.profilePicUrl,
+        isGroup: true,
+        contactName: merged.contactName,
+        profilePicUrl: merged.profilePicUrl,
         profileFetchedAt: now,
         updatedAt: now,
       })
@@ -313,15 +334,30 @@ export async function refreshContactProfile(
 
   const [contact] = await db
     .select({
+      isGroup: chatContacts.isGroup,
+      contactName: chatContacts.contactName,
       profileFetchedAt: chatContacts.profileFetchedAt,
       about: chatContacts.about,
       profilePicUrl: chatContacts.profilePicUrl,
+      whapiLid: chatContacts.whapiLid,
     })
     .from(chatContacts)
     .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)))
     .limit(1);
 
   if (!contact) return { refreshed: false, status: null };
+
+  // Repair legacy rows that were created before group detection was wired into
+  // the webhook: a group id is still treated as a group even when the stored
+  // flag is false, and the flag is corrected here.
+  const group = contact.isGroup === true || isGroupChatPhone(phone);
+  if (group && !contact.isGroup) {
+    await db
+      .update(chatContacts)
+      .set({ isGroup: true, updatedAt: new Date() })
+      .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
+  }
+
   if (
     !options.force &&
     contact.profileFetchedAt &&
@@ -330,16 +366,76 @@ export async function refreshContactProfile(
     return { refreshed: false, status: null };
   }
 
-  const { profile, status } = await getWhapiContactProfile(token, `${phone}@s.whatsapp.net`);
   const now = new Date();
+
+  if (group) {
+    // Groups refresh via `GET /groups/{id}` (subject + icon). Ask WHAPI to
+    // resync its cached metadata when forced or when the avatar is missing so
+    // an expired/changed icon URL is replaced.
+    const resync = options.force === true || !contact.profilePicUrl;
+    const meta = await getWhapiGroup(token, `${phone}@g.us`, null, { resync });
+    if (!meta) {
+      // Stamp the attempt so background sync does not hammer a failing/quota
+      // limited endpoint; explicit refresh still bypasses the TTL via force.
+      await db
+        .update(chatContacts)
+        .set({ isGroup: true, profileFetchedAt: now, updatedAt: now })
+        .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
+      return { refreshed: false, status: null };
+    }
+
+    const merged = mergeProfileFields(
+      {
+        contactName: contact.contactName,
+        profilePicUrl: contact.profilePicUrl,
+        about: contact.about,
+      },
+      {
+        name: isRawContactName(meta.name, phone) ? null : meta.name,
+        profilePicUrl: meta.profilePicUrl,
+      }
+    );
+
+    await db
+      .update(chatContacts)
+      .set({
+        isGroup: true,
+        contactName: merged.contactName,
+        profilePicUrl: merged.profilePicUrl,
+        about: merged.about,
+        profileFetchedAt: now,
+        updatedAt: now,
+      })
+      .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
+
+    // A returned group subject without an avatar is still a successful refresh.
+    return { refreshed: true, status: null };
+  }
+
+  // 1:1 contact profile. Prefer the stored LID; otherwise use plain digits,
+  // which is the id form `GET /contacts/{id}/profile` expects.
+  const lookupId = contactProfileLookupId(phone, contact.whapiLid);
+  const { profile, status } = await getWhapiContactProfile(token, lookupId);
+  const merged = mergeProfileFields(
+    {
+      contactName: contact.contactName,
+      profilePicUrl: contact.profilePicUrl,
+      about: contact.about,
+    },
+    {
+      name: isRawContactName(profile?.name, phone) ? null : profile?.name,
+      profilePicUrl: profile?.profilePicUrl,
+      about: profile?.about,
+    }
+  );
 
   await db
     .update(chatContacts)
     .set({
       profileFetchedAt: now,
-      about: profile?.about ?? contact.about ?? null,
-      profilePicUrl: profile?.profilePicUrl ?? contact.profilePicUrl ?? null,
-      contactName: sql`COALESCE(${chatContacts.contactName}, ${profile?.name ?? null})`,
+      about: merged.about,
+      profilePicUrl: merged.profilePicUrl,
+      contactName: merged.contactName,
       updatedAt: now,
     })
     .where(and(eq(chatContacts.channelId, channel.id), eq(chatContacts.contactPhone, phone)));
@@ -482,16 +578,6 @@ async function resolveContactLid(
 }
 
 /**
- * Group chats have no phone number and no LID: their id is a long
- * `120363…@g.us` value, and their history lives under `@g.us` rather than
- * `@s.whatsapp.net`. E.164 phone numbers never exceed 15 digits, so anything
- * longer is a group (or another non-phone chat) and must not get a LID lookup.
- */
-function isGroupChatId(phone: string): boolean {
-  return phone.length > 15 || /^120363\d{6,}$/.test(phone);
-}
-
-/**
  * Sync one chat.
  *
  * Full backfill (first run for a chat, an empty chat, or the manual "Sync")
@@ -568,7 +654,7 @@ async function syncChatMessages(
 
     // Groups live under `@g.us`; private chats under `@s.whatsapp.net`. Prefer
     // the persisted flag; fall back to the id heuristic for pre-migration rows.
-    const group = contact?.isGroup === true || isGroupChatId(phone);
+    const group = contact?.isGroup === true || isGroupChatPhone(phone);
     inserted += await walk(group ? `${phone}@g.us` : `${phone}@s.whatsapp.net`);
 
     const knownLid = isValidLid(contact?.whapiLid) ? contact!.whapiLid : null;
@@ -650,7 +736,7 @@ async function syncChatMessages(
   let inserted = 0;
   let sawInbound = false;
   const chatIds =
-    contact?.isGroup === true || isGroupChatId(phone)
+    contact?.isGroup === true || isGroupChatPhone(phone)
       ? [`${phone}@g.us`]
       : inboxMessageChatIds(phone, contact?.whapiLid);
   for (const chatId of chatIds) {

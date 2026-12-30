@@ -5,7 +5,7 @@ import assert from "node:assert";
 // DATABASE_URL is set. Set a dummy (the pool is lazy and these tests never query).
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:5432/test";
 
-const { syncWhapiContacts, getWhapiReachoutTimelock, getWhapiGroup } = await import(
+const { syncWhapiContacts, getWhapiReachoutTimelock, getWhapiGroup, getWhapiContactProfile } = await import(
   "./whapi"
 );
 
@@ -163,6 +163,30 @@ test("getWhapiGroup adds resync=true only when requested", async () => {
       await getWhapiGroup("tok", "120363000000000001@g.us");
       assert.equal(calls[1].url.endsWith("/groups/120363000000000001@g.us"), true);
       assert.equal(calls[1].url.includes("resync"), false);
+    }
+  );
+});
+
+test("getWhapiContactProfile requests the contact id and parses name/avatar/about", async () => {
+  await withMockFetch(
+    () =>
+      jsonResponse({
+        push_name: "Synthetic Contact",
+        about: "Synthetic about",
+        icon: "https://example.invalid/small.jpg",
+        icon_full: "https://example.invalid/full.jpg",
+      }),
+    async (calls) => {
+      const result = await getWhapiContactProfile("tok", "97339116526");
+      assert.deepEqual(result, {
+        profile: {
+          name: "Synthetic Contact",
+          about: "Synthetic about",
+          profilePicUrl: "https://example.invalid/full.jpg",
+        },
+        status: null,
+      });
+      assert.equal(calls[0].url.endsWith("/contacts/97339116526/profile"), true);
     }
   );
 });
