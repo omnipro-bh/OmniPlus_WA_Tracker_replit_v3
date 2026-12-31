@@ -1,9 +1,10 @@
 import type { Express, Response } from "express";
 import { and, eq, isNotNull, sql } from "drizzle-orm";
 import { db } from "./db";
-import { channels, chatContacts, departments, users } from "@shared/schema";
+import { branches, channels, chatContacts, departments, users } from "@shared/schema";
 import { storage } from "./storage";
 import { pruneStaleDepartmentChannels } from "./channel-access";
+import { resolveOptionalBranch } from "./branches";
 import {
   effectiveUserId,
   requireAuth,
@@ -26,13 +27,16 @@ const MAX_NAME_LENGTH = 50;
 function publicDepartment(row: {
   id: number;
   name: string;
+  branchId?: number | null;
   channelId?: number | null;
   createdAt: Date;
   updatedAt: Date;
-}) {
+}, branchName?: string | null) {
   return {
     id: row.id,
     name: row.name,
+    branchId: row.branchId ?? null,
+    branchName: branchName ?? null,
     channelId: row.channelId ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
@@ -153,9 +157,15 @@ export function registerDepartmentRoutes(app: Express) {
             .map((row) => [row.departmentId as number, row.count])
         );
 
+        const branchRows = await db
+          .select({ id: branches.id, name: branches.name })
+          .from(branches)
+          .where(eq(branches.userId, ownerId));
+        const branchNameById = new Map(branchRows.map((b) => [b.id, b.name]));
+
         res.json({
           departments: rows.map((row) => ({
-            ...publicDepartment(row),
+            ...publicDepartment(row, branchNameById.get(row.branchId ?? 0)),
             pendingCount: pendingByDepartment.get(row.id) ?? 0,
           })),
           departmentLimit,
@@ -227,11 +237,24 @@ export function registerDepartmentRoutes(app: Express) {
           return res.status(400).json({ error: error.message });
         }
 
+        let branch: { id: number; name: string; channelId: number | null } | null = null;
+        try {
+          branch = await resolveOptionalBranch(ownerId, req.body?.branchId);
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
+        if (branch && branch.channelId != null && channelId != null && branch.channelId !== channelId) {
+          return res.status(400).json({ error: "This branch is scoped to a different channel" });
+        }
+
         const [created] = await db
           .insert(departments)
-          .values({ userId: ownerId, name, channelId })
+          .values({ userId: ownerId, name, channelId, branchId: branch?.id ?? null })
           .returning();
-        res.json({ success: true, department: publicDepartment(created) });
+        res.json({
+          success: true,
+          department: publicDepartment(created, branch?.name ?? null),
+        });
       } catch (error: any) {
         console.error("[Departments] Create error:", error);
         res.status(500).json({ error: "Failed to create department" });
@@ -255,7 +278,8 @@ export function registerDepartmentRoutes(app: Express) {
         const body = req.body ?? {};
         const hasName = Object.prototype.hasOwnProperty.call(body, "name");
         const hasChannel = Object.prototype.hasOwnProperty.call(body, "channelId");
-        if (!hasName && !hasChannel) {
+        const hasBranch = Object.prototype.hasOwnProperty.call(body, "branchId");
+        if (!hasName && !hasChannel && !hasBranch) {
           return res.status(400).json({ error: "Nothing to update" });
         }
 
@@ -307,12 +331,65 @@ export function registerDepartmentRoutes(app: Express) {
           patch.channelId = channelId;
         }
 
+        let branchName: string | null | undefined;
+        if (hasBranch) {
+          let branch: { id: number; name: string; channelId: number | null } | null = null;
+          try {
+            branch = await resolveOptionalBranch(ownerId, body.branchId);
+          } catch (error: any) {
+            return res.status(400).json({ error: error.message });
+          }
+          const effectiveChannelId = hasChannel
+            ? (patch.channelId as number | null)
+            : (existing.channelId ?? null);
+          if (
+            branch &&
+            branch.channelId != null &&
+            effectiveChannelId != null &&
+            branch.channelId !== effectiveChannelId
+          ) {
+            return res.status(400).json({ error: "This branch is scoped to a different channel" });
+          }
+          patch.branchId = branch?.id ?? null;
+          branchName = branch?.name ?? null;
+        } else if (hasChannel) {
+          // Keep branch/channel scopes consistent when the department moves.
+          const nextChannelId = patch.channelId as number | null;
+          if (existing.branchId != null) {
+            const [currentBranch] = await db
+              .select({ id: branches.id, name: branches.name, channelId: branches.channelId })
+              .from(branches)
+              .where(and(eq(branches.id, existing.branchId), eq(branches.userId, ownerId)))
+              .limit(1);
+            if (
+              currentBranch &&
+              currentBranch.channelId != null &&
+              nextChannelId != null &&
+              currentBranch.channelId !== nextChannelId
+            ) {
+              return res.status(400).json({ error: "This branch is scoped to a different channel" });
+            }
+          }
+        }
+
         const [updated] = await db
           .update(departments)
           .set(patch)
           .where(eq(departments.id, id))
           .returning();
-        res.json({ success: true, department: publicDepartment(updated) });
+        let resolvedBranchName: string | null = branchName ?? null;
+        if (!hasBranch && updated.branchId != null) {
+          const [branchRow] = await db
+            .select({ name: branches.name })
+            .from(branches)
+            .where(eq(branches.id, updated.branchId))
+            .limit(1);
+          resolvedBranchName = branchRow?.name ?? null;
+        }
+        res.json({
+          success: true,
+          department: publicDepartment(updated, resolvedBranchName),
+        });
       } catch (error: any) {
         console.error("[Departments] Update error:", error);
         res.status(500).json({ error: "Failed to update department" });

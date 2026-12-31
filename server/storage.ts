@@ -2,6 +2,8 @@ import { db } from "./db";
 import { eq, and, or, asc, desc, sql, like, inArray, gt } from "drizzle-orm";
 import * as schema from "@shared/schema";
 import {
+  clearBranchChannel,
+  clearChatContactBranch,
   clearDepartmentChannel,
   isAssignableChannel,
   pruneChannelFromAgents,
@@ -78,6 +80,38 @@ async function pruneChannelFromDepartmentsSafely(
   }
 }
 
+async function pruneChannelFromBranchesSafely(
+  ownerId: number,
+  channelId: number
+): Promise<void> {
+  try {
+    const updated = await clearBranchChannel(ownerId, channelId);
+    if (updated > 0) {
+      console.log(
+        `[Branches] Reset channel ${channelId} to All channels on ${updated} branch${updated === 1 ? "" : "es"}`
+      );
+    }
+  } catch (error: any) {
+    console.error(
+      `[Branches] Failed to clear channel ${channelId} from branches:`,
+      error?.message || error
+    );
+  }
+  try {
+    const cleared = await clearChatContactBranch(ownerId, channelId);
+    if (cleared > 0) {
+      console.log(
+        `[Branches] Cleared branch routing on ${cleared} chat${cleared === 1 ? "" : "s"} for channel ${channelId}`
+      );
+    }
+  } catch (error: any) {
+    console.error(
+      `[Branches] Failed to clear chat branch routing for channel ${channelId}:`,
+      error?.message || error
+    );
+  }
+}
+
 async function pruneAgentsIfUnassignable(channel: {
   id: number;
   userId: number;
@@ -87,6 +121,7 @@ async function pruneAgentsIfUnassignable(channel: {
   if (isAssignableChannel(channel)) return;
   await pruneChannelFromAgentsSafely(channel.userId, channel.id);
   await pruneChannelFromDepartmentsSafely(channel.userId, channel.id);
+  await pruneChannelFromBranchesSafely(channel.userId, channel.id);
 }
 
 // Calendar view types (enriched slot + booking shapes returned by the calendar endpoint)
@@ -784,6 +819,7 @@ export class DatabaseStorage implements IStorage {
     if (channel) {
       await pruneChannelFromAgentsSafely(channel.userId, channel.id);
       await pruneChannelFromDepartmentsSafely(channel.userId, channel.id);
+      await pruneChannelFromBranchesSafely(channel.userId, channel.id);
     }
   }
 

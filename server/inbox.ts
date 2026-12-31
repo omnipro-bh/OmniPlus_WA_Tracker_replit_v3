@@ -5,7 +5,7 @@ import path from "path";
 import crypto from "crypto";
 import { and, desc, eq, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "./db";
-import { chatContacts, chatLabels, chatMessages, channels, departments, labels, users } from "@shared/schema";
+import { branches, chatContacts, chatLabels, chatMessages, channels, departments, labels, users } from "@shared/schema";
 import type { Channel, InsertChatMessage } from "@shared/schema";
 import { storage } from "./storage";
 import * as messaging from "./messaging";
@@ -83,6 +83,7 @@ import {
 } from "./inbox-helpers";
 import { applyNewsletterPollUpdates, ingestNewsletterPayload } from "./newsletters";
 import { resolveAllowedChannelIds } from "./channel-access";
+import { resolveOptionalBranch } from "./branches";
 import { shedWhenSaturated } from "./health";
 import { resolveInboxAccess } from "./plan-access";
 import { isTenantBlocked } from "./account-guard";
@@ -1174,7 +1175,8 @@ async function loadDbConversations(
   identityId: number,
   departmentId: number | null = null,
   search: InboxSearch = EMPTY_INBOX_SEARCH,
-  allowedChannelIds?: number[] | null
+  allowedChannelIds?: number[] | null,
+  branchId: number | null = null
 ): Promise<InboxConversation[]> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
@@ -1197,6 +1199,8 @@ async function loadDbConversations(
   const notGroup = sql`(${isGroupExpr}) = false`;
   const departmentFilter =
     departmentId != null ? sql`AND ct.department_id = ${departmentId}` : sql``;
+  const branchFilter =
+    branchId != null ? sql`AND ct.branch_id = ${branchId}` : sql``;
   const filterClause =
     filter === null
       ? sql`TRUE`
@@ -1343,6 +1347,8 @@ async function loadDbConversations(
       ct.ephemeral AS "ephemeral",
       ct.department_id AS "departmentId",
       d.name AS "departmentName",
+      ct.branch_id AS "branchId",
+      br.name AS "branchName",
       COALESCE(ct.is_bot_active, false) AS "isBotActive",
       COALESCE(bl.sender, '') AS "lastSender"
     FROM contacts ct
@@ -1359,7 +1365,8 @@ async function loadDbConversations(
     LEFT JOIN users a ON a.id = ct.assigned_to
     LEFT JOIN users la ON la.id = ct.last_assigned_to
     LEFT JOIN departments d ON d.id = ct.department_id
-    WHERE ${filterClause} ${departmentFilter} ${searchClause}
+    LEFT JOIN branches br ON br.id = ct.branch_id
+    WHERE ${filterClause} ${departmentFilter} ${branchFilter} ${searchClause}
     ORDER BY COALESCE(l.created_at, ct.last_message_at) DESC NULLS LAST
     LIMIT 200
   `);
@@ -1420,6 +1427,8 @@ async function loadDbConversations(
     status: parseChatStatus(row.status),
     departmentId: row.departmentId == null ? null : Number(row.departmentId),
     departmentName: (row.departmentName as string | null) ?? null,
+    branchId: row.branchId == null ? null : Number(row.branchId),
+    branchName: (row.branchName as string | null) ?? null,
     isBotActive: Boolean(row.isBotActive),
     lastSender: String(row.lastSender ?? ""),
     contactId: row.contactId == null ? null : Number(row.contactId),
@@ -1599,6 +1608,7 @@ export function registerInboxRoutes(app: Express) {
       const channelId = parseOptionalId(req.query.channelId);
       const filter = parseChatFilter(req.query.filter);
       const departmentId = parseOptionalId(req.query.departmentId);
+      const branchId = parseOptionalId(req.query.branchId);
       const identityId = identityUserId(req);
       // Command-palette search: `label:VIP agent:me message:invoice Ahmed`.
       const search = parseInboxSearch(req.query.search);
@@ -1616,7 +1626,8 @@ export function registerInboxRoutes(app: Express) {
           identityId,
           departmentId,
           search,
-          allowedChannelIds
+          allowedChannelIds,
+          branchId
         ),
         loadChatCounts(userId, channelId, identityId, allowedChannelIds),
         // Global across every connected channel: the sidebar badge is not
@@ -1643,9 +1654,12 @@ export function registerInboxRoutes(app: Express) {
           color: users.color,
           departmentId: users.departmentId,
           departmentName: departments.name,
+          branchId: users.branchId,
+          branchName: branches.name,
         })
         .from(users)
         .leftJoin(departments, eq(departments.id, users.departmentId))
+        .leftJoin(branches, eq(branches.id, users.branchId))
         .where(
           and(
             // An agent stuck "expired" (a legacy side-effect of the daily worker)
@@ -1678,18 +1692,39 @@ export function registerInboxRoutes(app: Express) {
           .map((row) => [row.assignedTo as number, row.count])
       );
 
+      // Inherited branch of each assignee's department (used when the agent has
+      // no branch of their own).
+      const deptRows = await db
+        .select({
+          id: departments.id,
+          branchId: departments.branchId,
+          branchName: branches.name,
+        })
+        .from(departments)
+        .leftJoin(branches, eq(branches.id, departments.branchId))
+        .where(eq(departments.userId, userId));
+      const deptById = new Map(deptRows.map((d) => [d.id, d]));
+
       res.json({
-        assignees: rows.map((row) => ({
-          id: row.id,
-          name: row.name,
-          email: row.email,
-          role: row.role,
-          isOwner: row.id === userId,
-          color: row.color ?? null,
-          departmentId: row.departmentId ?? null,
-          departmentName: row.departmentName ?? null,
-          pendingCount: pendingByAssignee.get(row.id) ?? 0,
-        })),
+        assignees: rows.map((row) => {
+          const dept = row.departmentId != null ? deptById.get(row.departmentId) : undefined;
+          return {
+            id: row.id,
+            name: row.name,
+            email: row.email,
+            role: row.role,
+            isOwner: row.id === userId,
+            color: row.color ?? null,
+            departmentId: row.departmentId ?? null,
+            departmentName: row.departmentName ?? null,
+            branchId: row.branchId ?? dept?.branchId ?? null,
+            branchName:
+              row.branchId != null
+                ? (row.branchName ?? null)
+                : (dept?.branchName ?? null),
+            pendingCount: pendingByAssignee.get(row.id) ?? 0,
+          };
+        }),
       });
     } catch (error: any) {
       console.error("[Inbox] List assignees error:", error);
@@ -1697,8 +1732,8 @@ export function registerInboxRoutes(app: Express) {
     }
   });
 
-  // Bulk actions: apply assign / assign_department / resolve / unresolve /
-  // unassign / apply_label to many chats at once. `chatIds` are
+  // Bulk actions: apply assign / assign_department / assign_branch / resolve /
+  // unresolve / unassign / apply_label to many chats at once. `chatIds` are
   // `chat_contacts.id` values (the conversation list's `contactId`), so one
   // transaction updates every selected row atomically and is always scoped to
   // the tenant (`user_id`).
@@ -1720,6 +1755,7 @@ export function registerInboxRoutes(app: Express) {
       const validActions = [
         "assign",
         "assign_department",
+        "assign_branch",
         "resolve",
         "unresolve",
         "unassign",
@@ -1735,12 +1771,23 @@ export function registerInboxRoutes(app: Express) {
       let target: number | null = null;
       let labelTarget: number | null = null;
       let departmentChannelId: number | null = null;
+      let departmentBranchId: number | null = null;
+      let branchChannelId: number | null = null;
+      let assigneeDepartmentId: number | null = null;
+      let assigneeBranchId: number | null = null;
+      let assigneeBranchChannelId: number | null = null;
       if (action === "assign") {
         target = parseOptionalId(targetId);
         if (!target) return res.status(400).json({ error: "Assignee id is required" });
         const [assignee] = await db
-          .select({ id: users.id })
+          .select({
+            id: users.id,
+            departmentId: users.departmentId,
+            branchId: users.branchId,
+            deptBranchId: departments.branchId,
+          })
           .from(users)
+          .leftJoin(departments, eq(departments.id, users.departmentId))
           .where(
             and(
               eq(users.id, target),
@@ -1755,16 +1802,46 @@ export function registerInboxRoutes(app: Express) {
         if (!assignee) {
           return res.status(400).json({ error: "Assignee is not an active member of this team" });
         }
+        assigneeDepartmentId = assignee.departmentId ?? null;
+        assigneeBranchId = assignee.branchId ?? assignee.deptBranchId ?? null;
+        if (assigneeBranchId != null) {
+          const [branchRow] = await db
+            .select({ channelId: branches.channelId })
+            .from(branches)
+            .where(and(eq(branches.id, assigneeBranchId), eq(branches.userId, userId)))
+            .limit(1);
+          if (!branchRow) {
+            assigneeBranchId = null;
+          } else {
+            assigneeBranchChannelId = branchRow.channelId ?? null;
+          }
+        }
       } else if (action === "assign_department") {
         target = parseOptionalId(targetId);
         if (!target) return res.status(400).json({ error: "Department id is required" });
         const [department] = await db
-          .select({ id: departments.id, channelId: departments.channelId })
+          .select({
+            id: departments.id,
+            channelId: departments.channelId,
+            branchId: departments.branchId,
+          })
           .from(departments)
           .where(and(eq(departments.id, target), eq(departments.userId, userId)))
           .limit(1);
         if (!department) return res.status(400).json({ error: "Department not found" });
         departmentChannelId = department.channelId ?? null;
+        departmentBranchId = department.branchId ?? null;
+      } else if (action === "assign_branch") {
+        target = parseOptionalId(targetId);
+        if (!target) return res.status(400).json({ error: "Branch id is required" });
+        let branch: { id: number; name: string; channelId: number | null } | null = null;
+        try {
+          branch = await resolveOptionalBranch(userId, target);
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
+        if (!branch) return res.status(400).json({ error: "Branch id is required" });
+        branchChannelId = branch.channelId;
       } else if (action === "apply_label") {
         labelTarget = parseOptionalId(labelId);
         if (!labelTarget) return res.status(400).json({ error: "Label id is required" });
@@ -1787,6 +1864,13 @@ export function registerInboxRoutes(app: Express) {
             .set({
               assignedTo: target,
               assignedAt: now,
+              // Selecting an agent inherits their department and branch. A
+              // channel-scoped branch only applies to chats on that channel.
+              departmentId: assigneeDepartmentId,
+              branchId:
+                assigneeBranchChannelId != null && assigneeBranchId != null
+                  ? sql`CASE WHEN ${chatContacts.channelId} = ${assigneeBranchChannelId} THEN ${assigneeBranchId} ELSE NULL END`
+                  : assigneeBranchId,
               // Preserve "who held it before" only when replacing a different owner.
               lastAssignedTo: sql`CASE WHEN ${chatContacts.assignedTo} IS NOT NULL AND ${chatContacts.assignedTo} <> ${target} THEN ${chatContacts.assignedTo} ELSE ${chatContacts.lastAssignedTo} END`,
               updatedAt: now,
@@ -1796,21 +1880,56 @@ export function registerInboxRoutes(app: Express) {
           updated = rows.length;
         } else if (action === "assign_department") {
           // A department scoped to one channel only applies to chats on that
-          // channel (null = all channels).
+          // channel (null = all channels). Selecting a department clears the
+          // assignee and inherits the department's branch.
           const departmentScope =
             departmentChannelId != null
               ? and(scope, eq(chatContacts.channelId, departmentChannelId))
               : scope;
           const rows = await tx
             .update(chatContacts)
-            .set({ departmentId: target, updatedAt: now })
+            .set({
+              departmentId: target,
+              branchId: departmentBranchId,
+              assignedTo: null,
+              assignedAt: null,
+              lastAssignedTo: sql`CASE WHEN ${chatContacts.assignedTo} IS NOT NULL THEN ${chatContacts.assignedTo} ELSE ${chatContacts.lastAssignedTo} END`,
+              updatedAt: now,
+            })
             .where(departmentScope)
             .returning({ id: chatContacts.id });
           updated = rows.length;
-        } else if (action === "unassign") {
+        } else if (action === "assign_branch") {
+          // Branch-scoped selection applies only to chats on its channel.
+          // Selecting a branch clears the department and assignee.
+          const branchScope =
+            branchChannelId != null
+              ? and(scope, eq(chatContacts.channelId, branchChannelId))
+              : scope;
           const rows = await tx
             .update(chatContacts)
-            .set({ assignedTo: null, assignedAt: null, updatedAt: now })
+            .set({
+              branchId: target,
+              departmentId: null,
+              assignedTo: null,
+              assignedAt: null,
+              lastAssignedTo: sql`CASE WHEN ${chatContacts.assignedTo} IS NOT NULL THEN ${chatContacts.assignedTo} ELSE ${chatContacts.lastAssignedTo} END`,
+              updatedAt: now,
+            })
+            .where(branchScope)
+            .returning({ id: chatContacts.id });
+          updated = rows.length;
+        } else if (action === "unassign") {
+          // Unassigning clears the whole routing chain.
+          const rows = await tx
+            .update(chatContacts)
+            .set({
+              assignedTo: null,
+              assignedAt: null,
+              departmentId: null,
+              branchId: null,
+              updatedAt: now,
+            })
             .where(scope)
             .returning({ id: chatContacts.id });
           updated = rows.length;
@@ -2045,12 +2164,13 @@ export function registerInboxRoutes(app: Express) {
         const actorName = actor?.name?.trim() || "System";
 
         // Read the current routing so a partial update (only assignee, or only
-        // department) never clears the other side.
+        // department/branch) never clears the other side unless requested.
         const [current] = await db
           .select({
             assignedTo: chatContacts.assignedTo,
             assignedAt: chatContacts.assignedAt,
             departmentId: chatContacts.departmentId,
+            branchId: chatContacts.branchId,
           })
           .from(chatContacts)
           .where(
@@ -2059,8 +2179,14 @@ export function registerInboxRoutes(app: Express) {
           .limit(1);
 
         const hasAssignee = Object.prototype.hasOwnProperty.call(body, "assignedTo");
+        const hasDepartment = Object.prototype.hasOwnProperty.call(body, "departmentId");
+        const hasBranch = Object.prototype.hasOwnProperty.call(body, "branchId");
+
         let assignedTo: number | null = current?.assignedTo ?? null;
         let assignedToName: string | null = null;
+        let assigneeDepartmentId: number | null | undefined;
+        let assigneeBranchId: number | null | undefined;
+        let assigneeBranchChannelId: number | null = null;
         if (hasAssignee) {
           const raw = body.assignedTo;
           if (raw !== null && raw !== undefined && raw !== "") {
@@ -2069,15 +2195,22 @@ export function registerInboxRoutes(app: Express) {
               return res.status(400).json({ error: "Invalid assignee" });
             }
             const [assignee] = await db
-              .select({ id: users.id, name: users.name })
+              .select({
+                id: users.id,
+                name: users.name,
+                departmentId: users.departmentId,
+                branchId: users.branchId,
+                deptBranchId: departments.branchId,
+              })
               .from(users)
+              .leftJoin(departments, eq(departments.id, users.departmentId))
               .where(
                 and(
                   eq(users.id, assignedTo),
                   // An agent stuck "expired" (a legacy side-effect of the daily worker)
-            // is still an active team member: treat it like "active" here so it
-            // stays assignable and appears in the picker.
-            inArray(users.status, ["active", "expired"]),
+                  // is still an active team member: treat it like "active" here so it
+                  // stays assignable and appears in the picker.
+                  inArray(users.status, ["active", "expired"]),
                   or(eq(users.id, userId), eq(users.parentUserId, userId))
                 )
               )
@@ -2088,16 +2221,56 @@ export function registerInboxRoutes(app: Express) {
                 .json({ error: "Assignee is not an active member of this team" });
             }
             assignedToName = assignee.name;
+            assigneeDepartmentId = assignee.departmentId ?? null;
+            assigneeBranchId = assignee.branchId ?? assignee.deptBranchId ?? null;
+            if (assigneeBranchId != null) {
+              const [branchRow] = await db
+                .select({ channelId: branches.channelId })
+                .from(branches)
+                .where(and(eq(branches.id, assigneeBranchId), eq(branches.userId, userId)))
+                .limit(1);
+              if (!branchRow) {
+                assigneeBranchId = null;
+              } else {
+                assigneeBranchChannelId = branchRow.channelId ?? null;
+              }
+            }
           } else {
             assignedTo = null;
           }
         }
 
-        // Optional department routing (Stage 2 CRM). Only touched when the caller
-        // sends the key, so the existing assignee-only calls are unaffected.
-        const hasDepartment = Object.prototype.hasOwnProperty.call(body, "departmentId");
+        // Optional branch routing (top of the hierarchy). Only touched when the
+        // caller sends the key; validated against tenant and channel scope.
+        let branchId: number | null = current?.branchId ?? null;
+        let branchName: string | null = null;
+        let selectedBranch: { id: number; name: string; channelId: number | null } | null = null;
+        if (hasBranch) {
+          try {
+            selectedBranch = await resolveOptionalBranch(userId, body.branchId);
+          } catch (error: any) {
+            return res.status(400).json({ error: error.message });
+          }
+          if (
+            selectedBranch &&
+            selectedBranch.channelId != null &&
+            selectedBranch.channelId !== channel.id
+          ) {
+            return res.status(400).json({ error: "This branch is scoped to a different channel" });
+          }
+          branchId = selectedBranch?.id ?? null;
+          branchName = selectedBranch?.name ?? null;
+        }
+
+        // Optional department routing (Stage 2 CRM).
         let departmentId: number | null = current?.departmentId ?? null;
         let departmentName: string | null = null;
+        let selectedDepartment: {
+          id: number;
+          name: string;
+          channelId: number | null;
+          branchId: number | null;
+        } | null = null;
         if (hasDepartment) {
           const rawDepartment = body.departmentId;
           if (rawDepartment !== null && rawDepartment !== undefined && rawDepartment !== "") {
@@ -2106,7 +2279,12 @@ export function registerInboxRoutes(app: Express) {
               return res.status(400).json({ error: "Invalid department" });
             }
             const [department] = await db
-              .select({ id: departments.id, channelId: departments.channelId, name: departments.name })
+              .select({
+                id: departments.id,
+                name: departments.name,
+                channelId: departments.channelId,
+                branchId: departments.branchId,
+              })
               .from(departments)
               .where(and(eq(departments.id, departmentId), eq(departments.userId, userId)))
               .limit(1);
@@ -2116,24 +2294,92 @@ export function registerInboxRoutes(app: Express) {
             if (department.channelId != null && department.channelId !== channel.id) {
               return res.status(400).json({ error: "This department is scoped to a different channel" });
             }
+            selectedDepartment = department;
             departmentName = department.name;
           } else {
             departmentId = null;
           }
         }
 
+        // Routing consistency:
+        // - Selecting an agent inherits their department/branch unless the
+        //   caller sent explicit department/branch keys.
+        // - Selecting a department clears the assignee and inherits its branch.
+        // - Selecting a branch clears the department and assignee.
+        // - Unassigning (assignedTo: null alone) clears the whole chain.
+        const implicitClearAssignee =
+          !hasAssignee && (hasDepartment || (hasBranch && branchId != null));
+        if (implicitClearAssignee) {
+          assignedTo = null;
+        }
+
+        if (hasAssignee && assignedTo != null) {
+          if (!hasDepartment) departmentId = assigneeDepartmentId ?? null;
+          if (!hasBranch) {
+            branchId = assigneeBranchId ?? null;
+            if (
+              branchId != null &&
+              assigneeBranchChannelId != null &&
+              assigneeBranchChannelId !== channel.id
+            ) {
+              branchId = null;
+            }
+          }
+        } else if (hasAssignee && assignedTo == null) {
+          if (!hasDepartment && !hasBranch) {
+            departmentId = null;
+            branchId = null;
+          }
+        }
+
+        if (hasDepartment && !hasBranch) {
+          branchId = selectedDepartment ? (selectedDepartment.branchId ?? null) : branchId;
+        }
+        if (hasBranch && !hasDepartment && branchId != null) {
+          departmentId = null;
+        }
+
+        // Resolve names for inherited/retained targets (response + audit trail).
+        if (departmentId != null && departmentName == null) {
+          if (selectedDepartment && selectedDepartment.id === departmentId) {
+            departmentName = selectedDepartment.name;
+          } else {
+            const [department] = await db
+              .select({ name: departments.name })
+              .from(departments)
+              .where(and(eq(departments.id, departmentId), eq(departments.userId, userId)))
+              .limit(1);
+            departmentName = department?.name ?? null;
+          }
+        }
+        if (branchId != null && branchName == null) {
+          if (selectedBranch && selectedBranch.id === branchId) {
+            branchName = selectedBranch.name;
+          } else {
+            const [branch] = await db
+              .select({ name: branches.name })
+              .from(branches)
+              .where(and(eq(branches.id, branchId), eq(branches.userId, userId)))
+              .limit(1);
+            branchName = branch?.name ?? null;
+          }
+        }
+
         // Track who last held the chat before this reassignment. First assignment
         // (no prior owner) leaves last_assigned_to null; unassigning preserves it.
         const previousOwner = current?.assignedTo ?? null;
-        const assignedAt = hasAssignee
-          ? assignedTo
-            ? now
-            : null
-          : (current?.assignedAt ?? null);
+        const assignedAt =
+          assignedTo == null
+            ? null
+            : hasAssignee
+              ? now
+              : (current?.assignedAt ?? null);
         const lastAssignedTo =
           hasAssignee && assignedTo !== null && previousOwner !== null && previousOwner !== assignedTo
             ? previousOwner
-            : null;
+            : implicitClearAssignee && previousOwner !== null
+              ? previousOwner
+              : null;
 
         const contactValues = {
           userId,
@@ -2144,6 +2390,7 @@ export function registerInboxRoutes(app: Express) {
           assignedTo,
           assignedAt,
           departmentId,
+          branchId,
           lastSyncedAt: now,
           updatedAt: now,
         };
@@ -2154,26 +2401,35 @@ export function registerInboxRoutes(app: Express) {
           .onConflictDoUpdate({
             target: [chatContacts.channelId, chatContacts.contactPhone],
             set: {
-              ...(hasAssignee ? { assignedTo, assignedAt } : {}),
+              assignedTo,
+              assignedAt,
+              departmentId,
+              branchId,
               // Only overwrite last_assigned_to when we actually found a previous
               // owner being replaced; otherwise keep whatever history exists.
               ...(lastAssignedTo !== null ? { lastAssignedTo } : {}),
-              ...(hasDepartment ? { departmentId } : {}),
               updatedAt: now,
             },
           });
 
         // Audit trail: when the routing actually changes, leave a centered system
-        // message so every reassignment is visible in the thread. Only assignment
-        // (to a user or a department) is logged, per product requirement; clearing
-        // stays silent.
+        // message so every reassignment is visible in the thread. Clearing stays
+        // silent.
         const assignedChanged =
           hasAssignee && assignedTo !== null && assignedTo !== (current?.assignedTo ?? null);
         const departmentChanged =
           hasDepartment && departmentId !== null && departmentId !== (current?.departmentId ?? null);
-        if (assignedChanged || departmentChanged) {
-          const targetName = assignedTo != null ? assignedToName : departmentName;
-          const label = targetName ?? (assignedTo != null ? "a teammate" : "a department");
+        const branchChanged =
+          hasBranch && branchId !== null && branchId !== (current?.branchId ?? null);
+        if (assignedChanged || departmentChanged || branchChanged) {
+          const targetName = assignedChanged
+            ? assignedToName
+            : departmentChanged
+              ? departmentName
+              : branchName;
+          const label =
+            targetName ??
+            (assignedChanged ? "a teammate" : departmentChanged ? "a department" : "a branch");
           await db.insert(chatMessages).values({
             userId,
             channelId: channel.id,
@@ -2197,6 +2453,9 @@ export function registerInboxRoutes(app: Express) {
           assignedToName,
           assignedAt: assignedAt ? new Date(assignedAt).toISOString() : null,
           departmentId,
+          departmentName,
+          branchId,
+          branchName,
         });
       } catch (error: any) {
         console.error("[Inbox] Assign error:", error);

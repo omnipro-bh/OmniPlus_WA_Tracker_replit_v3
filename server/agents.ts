@@ -1,9 +1,10 @@
 import type { Express, Response } from "express";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "./db";
-import { channels, chatContacts, departments, users } from "@shared/schema";
+import { branches, channels, chatContacts, departments, users } from "@shared/schema";
 import { storage } from "./storage";
 import { pruneStaleChannelIdsForAgents } from "./channel-access";
+import { resolveOptionalBranch } from "./branches";
 import {
   effectiveUserId,
   hashPassword,
@@ -38,9 +39,11 @@ function publicAgent(
     status: string;
     createdAt: Date | null;
     departmentId?: number | null;
+    branchId?: number | null;
     channelIds?: unknown;
   },
-  departmentName?: string | null
+  departmentName?: string | null,
+  branchName?: string | null
 ) {
   const rawChannelIds = Array.isArray(user.channelIds) ? user.channelIds : null;
   const channelIds = rawChannelIds
@@ -59,6 +62,8 @@ function publicAgent(
     createdAt: user.createdAt,
     departmentId: user.departmentId ?? null,
     departmentName: departmentName ?? null,
+    branchId: user.branchId ?? null,
+    branchName: branchName ?? null,
     channelIds,
   };
 }
@@ -201,8 +206,20 @@ export function registerAgentRoutes(app: Express) {
           .where(eq(departments.userId, ownerId));
         const nameById = new Map(departmentRows.map((d) => [d.id, d.name]));
 
+        const branchRows = await db
+          .select({ id: branches.id, name: branches.name })
+          .from(branches)
+          .where(eq(branches.userId, ownerId));
+        const branchNameById = new Map(branchRows.map((b) => [b.id, b.name]));
+
         res.json({
-          agents: rows.map((row) => publicAgent(row, nameById.get(row.departmentId ?? 0))),
+          agents: rows.map((row) =>
+            publicAgent(
+              row,
+              nameById.get(row.departmentId ?? 0),
+              branchNameById.get(row.branchId ?? 0)
+            )
+          ),
           agentLimit,
           inboxAccess,
           activeCount: rows.filter((row) => row.status === "active" || row.status === "expired").length,
@@ -286,6 +303,13 @@ export function registerAgentRoutes(app: Express) {
 
         const color = normalizeAgentColor(req.body?.color);
 
+        let branch: { id: number; name: string; channelId: number | null } | null = null;
+        try {
+          branch = await resolveOptionalBranch(ownerId, req.body?.branchId);
+        } catch (error: any) {
+          return res.status(400).json({ error: error.message });
+        }
+
         const passwordHash = await hashPassword(password);
         const [agent] = await db
           .insert(users)
@@ -298,10 +322,14 @@ export function registerAgentRoutes(app: Express) {
             status: "active",
             channelIds,
             color,
+            branchId: branch?.id ?? null,
           })
           .returning();
 
-        res.status(201).json({ success: true, agent: publicAgent(agent) });
+        res.status(201).json({
+          success: true,
+          agent: publicAgent(agent, null, branch?.name ?? null),
+        });
       } catch (error: any) {
         console.error("[Agents] Create error:", error);
         res.status(500).json({ error: "Failed to create agent" });
@@ -519,9 +547,10 @@ export function registerAgentRoutes(app: Express) {
 
         const body = req.body ?? {};
         const hasDepartment = Object.prototype.hasOwnProperty.call(body, "departmentId");
+        const hasBranch = Object.prototype.hasOwnProperty.call(body, "branchId");
         const hasChannels = Object.prototype.hasOwnProperty.call(body, "channelIds");
         const hasColor = Object.prototype.hasOwnProperty.call(body, "color");
-        if (!hasDepartment && !hasChannels && !hasColor) {
+        if (!hasDepartment && !hasBranch && !hasChannels && !hasColor) {
           return res.status(400).json({ error: "Nothing to update" });
         }
 
@@ -545,6 +574,16 @@ export function registerAgentRoutes(app: Express) {
             }
           }
           patch.departmentId = departmentId;
+        }
+
+        if (hasBranch) {
+          let branch: { id: number; name: string; channelId: number | null } | null = null;
+          try {
+            branch = await resolveOptionalBranch(ownerId, body.branchId);
+          } catch (error: any) {
+            return res.status(400).json({ error: error.message });
+          }
+          patch.branchId = branch?.id ?? null;
         }
 
         if (hasChannels) {

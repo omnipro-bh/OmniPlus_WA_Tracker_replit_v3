@@ -1,6 +1,6 @@
 import { and, eq, or, inArray } from "drizzle-orm";
 import { db } from "../db";
-import { channels, chatContacts, chatLabels, departments, labels, users } from "@shared/schema";
+import { branches, channels, chatContacts, chatLabels, departments, labels, users } from "@shared/schema";
 
 /**
  * Handover side-effect shared by the Inbox and the Workflow "Handover" node.
@@ -14,6 +14,7 @@ export type HandoverActions = {
   labelId?: number | null;
   agentId?: number | null;
   departmentId?: number | null;
+  branchId?: number | null;
   resolved?: boolean;
 };
 
@@ -21,6 +22,7 @@ export type HandoverResult = {
   contactId: number;
   assignedTo: number | null;
   departmentId: number | null;
+  branchId: number | null;
   labelApplied: boolean;
   resolved: boolean;
 };
@@ -66,6 +68,7 @@ export async function applyHandover(
   const labelId = idOrNull(actions.labelId);
   const agentId = idOrNull(actions.agentId);
   const departmentId = idOrNull(actions.departmentId);
+  const branchId = idOrNull(actions.branchId);
   const resolved = actions.resolved === true;
   const now = new Date();
 
@@ -93,6 +96,17 @@ export async function applyHandover(
     if (!department) throw new HandoverError("Department not found");
     if (department.channelId != null && department.channelId !== channelId) {
       throw new HandoverError("This department is scoped to a different channel");
+    }
+  }
+  if (branchId != null) {
+    const [branch] = await db
+      .select({ id: branches.id, channelId: branches.channelId })
+      .from(branches)
+      .where(and(eq(branches.id, branchId), eq(branches.userId, userId)))
+      .limit(1);
+    if (!branch) throw new HandoverError("Branch not found");
+    if (branch.channelId != null && branch.channelId !== channelId) {
+      throw new HandoverError("This branch is scoped to a different channel");
     }
   }
   if (labelId != null) {
@@ -124,6 +138,7 @@ export async function applyHandover(
           isBotActive: false,
           ...(agentId != null ? { assignedTo: agentId, assignedAt: now } : {}),
           ...(departmentId != null ? { departmentId } : {}),
+          ...(branchId != null ? { branchId } : {}),
           ...(resolved ? { status: "resolved" } : {}),
           updatedAt: now,
         },
@@ -132,6 +147,7 @@ export async function applyHandover(
         id: chatContacts.id,
         assignedTo: chatContacts.assignedTo,
         departmentId: chatContacts.departmentId,
+        branchId: chatContacts.branchId,
         status: chatContacts.status,
       });
 
@@ -149,6 +165,7 @@ export async function applyHandover(
       contactId: contact.id,
       assignedTo: contact.assignedTo,
       departmentId: contact.departmentId,
+      branchId: contact.branchId,
       labelApplied,
       resolved: contact.status === "resolved",
     };

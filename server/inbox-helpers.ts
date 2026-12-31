@@ -1523,6 +1523,9 @@ export interface InboxConversation {
   // Stage 2 (Departments): routed department of the conversation.
   departmentId: number | null;
   departmentName: string | null;
+  // Optional routed branch (top of the routing hierarchy).
+  branchId: number | null;
+  branchName: string | null;
   // True while a chatbot/workflow is actively handling this conversation.
   isBotActive: boolean;
   // Author of the most recent real message (ignoring private notes and call

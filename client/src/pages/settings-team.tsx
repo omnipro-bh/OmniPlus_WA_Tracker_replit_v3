@@ -6,6 +6,7 @@ import {
   Building2,
   Check,
   Crown,
+  GitBranch,
   KeyRound,
   Loader2,
   Pencil,
@@ -61,6 +62,8 @@ type Agent = {
   createdAt: string | null;
   departmentId?: number | null;
   departmentName?: string | null;
+  branchId?: number | null;
+  branchName?: string | null;
   channelIds?: number[] | null;
 };
 
@@ -74,9 +77,20 @@ type AgentsResponse = {
 type Department = {
   id: number;
   name: string;
+  branchId?: number | null;
+  branchName?: string | null;
   channelId?: number | null;
   createdAt: string;
   updatedAt: string;
+};
+
+type Branch = {
+  id: number;
+  name: string;
+  channelId?: number | null;
+  createdAt: string;
+  updatedAt: string;
+  pendingCount?: number;
 };
 
 type Channel = {
@@ -93,16 +107,412 @@ type DepartmentsResponse = {
   inboxAccess: boolean;
 };
 
+type BranchesResponse = {
+  branches: Branch[];
+  branchLimit: number;
+  inboxAccess: boolean;
+};
+
 const AGENTS_KEY = ["/api/agents"] as const;
 const DEPARTMENTS_KEY = ["/api/departments"] as const;
+const BRANCHES_KEY = ["/api/branches"] as const;
+
+/** Branches tab: optional routing layer above departments. */
+function BranchesPanel() {
+  const { toast } = useToast();
+  const [newName, setNewName] = useState("");
+  const [newChannelId, setNewChannelId] = useState<string>("all");
+  const [renameTarget, setRenameTarget] = useState<Branch | null>(null);
+  const [renameValue, setRenameValue] = useState("");
+  const [renameChannelId, setRenameChannelId] = useState<string>("all");
+  const [deleteTarget, setDeleteTarget] = useState<Branch | null>(null);
+
+  const { data, isLoading } = useQuery<BranchesResponse>({
+    queryKey: BRANCHES_KEY,
+  });
+  const branches = data?.branches ?? [];
+  const branchLimit = data?.branchLimit ?? 0;
+  const inboxAccess = data?.inboxAccess ?? false;
+  const available = inboxAccess && branchLimit > 0;
+  const atLimit = branches.length >= branchLimit;
+
+  const { data: channels = [], isLoading: channelsLoading } = useQuery<Channel[]>({
+    queryKey: ["/api/channels"],
+  });
+  const activeChannels = channels.filter(
+    (channel) => channel.status === "ACTIVE" && channel.authStatus === "AUTHORIZED"
+  );
+
+  const channelLabelFor = (channelId: number | null | undefined): string => {
+    if (channelId == null) return "All channels";
+    const channel = activeChannels.find((c) => c.id === channelId);
+    if (!channel) return "Channel unavailable";
+    return channel.label || channel.phone || "Channel unavailable";
+  };
+
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: BRANCHES_KEY });
+    queryClient.invalidateQueries({ queryKey: DEPARTMENTS_KEY });
+    queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
+    queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+  };
+
+  const createMutation = useMutation({
+    mutationFn: async () => {
+      const res = await apiRequest("POST", "/api/branches", {
+        name: newName,
+        channelId: newChannelId === "all" ? null : Number(newChannelId),
+      });
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      setNewName("");
+      setNewChannelId("all");
+      invalidate();
+      toast({ title: "Branch created" });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not create branch",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const renameMutation = useMutation({
+    mutationFn: async ({
+      id,
+      name,
+      channelId,
+    }: {
+      id: number;
+      name: string;
+      channelId: string;
+    }) => {
+      const res = await apiRequest("PATCH", `/api/branches/${id}`, {
+        name,
+        channelId: channelId === "all" ? null : Number(channelId),
+      });
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      setRenameTarget(null);
+      setRenameValue("");
+      setRenameChannelId("all");
+      invalidate();
+      toast({ title: "Branch updated" });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not update branch",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: async (id: number) => {
+      const res = await apiRequest("DELETE", `/api/branches/${id}`);
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      setDeleteTarget(null);
+      invalidate();
+      toast({
+        title: "Branch deleted",
+        description: "Departments, agents and chats linked to it keep working without a branch.",
+      });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not delete branch",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  if (!available) {
+    return (
+      <Card className="border-dashed">
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2">
+            <Crown className="h-5 w-5 text-amber-500" /> Branches are not included
+          </CardTitle>
+          <CardDescription>
+            Your current plan does not include branches. Upgrade to group departments and
+            agents under branches.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <Button asChild>
+            <Link href="/pricing">View plans</Link>
+          </Button>
+        </CardContent>
+      </Card>
+    );
+  }
+
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-muted/30 px-4 py-3">
+        <div className="text-sm">
+          <span className="font-medium">{branches.length}</span> of{" "}
+          <span className="font-medium">{branchLimit}</span> branches used
+        </div>
+        <Badge variant={atLimit ? "destructive" : "secondary"}>
+          {atLimit ? "Limit reached" : `${branchLimit - branches.length} available`}
+        </Badge>
+      </div>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-lg">
+            <GitBranch className="h-5 w-5" /> Add a branch
+          </CardTitle>
+          <CardDescription>
+            Branches are an optional layer above departments. Bind a branch to one channel or
+            leave it for all channels.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form
+            className="flex flex-wrap items-end gap-3"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (newName.trim() && !atLimit && !createMutation.isPending) {
+                createMutation.mutate();
+              }
+            }}
+          >
+            <div className="min-w-[220px] flex-1 space-y-1.5">
+              <Label htmlFor="branch-name">Name</Label>
+              <Input
+                id="branch-name"
+                value={newName}
+                onChange={(event) => setNewName(event.target.value)}
+                placeholder="Main Branch"
+                maxLength={50}
+                disabled={atLimit}
+              />
+            </div>
+            <div className="w-[200px] space-y-1.5">
+              <Label htmlFor="branch-channel">Channel</Label>
+              <Select value={newChannelId} onValueChange={setNewChannelId} disabled={atLimit}>
+                <SelectTrigger id="branch-channel" data-testid="branch-channel-select">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All channels</SelectItem>
+                  {activeChannels.map((channel) => (
+                    <SelectItem key={channel.id} value={String(channel.id)}>
+                      {channel.label || channel.phone}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <Button
+              type="submit"
+              className="gap-1.5"
+              disabled={!newName.trim() || atLimit || createMutation.isPending}
+            >
+              {createMutation.isPending ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Plus className="h-4 w-4" />
+              )}
+              Add branch
+            </Button>
+          </form>
+          {atLimit && (
+            <p className="mt-2 flex items-center gap-1 text-xs text-amber-600">
+              <AlertCircle className="h-3.5 w-3.5" />
+              You have reached your branch limit. Delete one to add another.
+            </p>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-lg">Branches</CardTitle>
+          <CardDescription>
+            {isLoading ? "Loading…" : `${branches.length} total`}
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2">
+          {branches.length === 0 && !isLoading && (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              No branches yet. Add your first one above.
+            </p>
+          )}
+          {branches.map((branch) => {
+            const channelLabel = channelLabelFor(branch.channelId);
+            const channelUnavailable =
+              branch.channelId != null && channelLabel === "Channel unavailable";
+            return (
+              <div
+                key={branch.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+              >
+                <div className="min-w-0">
+                  <p className="truncate font-medium">
+                    <GitBranch className="mr-1.5 inline h-4 w-4 text-muted-foreground" />
+                    {branch.name}
+                    <span
+                      className={cn(
+                        "ml-2 text-xs",
+                        channelUnavailable ? "text-amber-600" : "text-muted-foreground"
+                      )}
+                      data-testid={`branch-channel-${branch.id}`}
+                    >
+                      {channelLabel}
+                    </span>
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {(branch.pendingCount ?? 0) === 0
+                      ? "No open chats routed here"
+                      : `${branch.pendingCount} open chat${branch.pendingCount === 1 ? "" : "s"} routed here`}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-muted-foreground"
+                    onClick={() => {
+                      setRenameTarget(branch);
+                      setRenameValue(branch.name);
+                      setRenameChannelId(
+                        branch.channelId != null &&
+                          activeChannels.some((c) => c.id === branch.channelId)
+                          ? String(branch.channelId)
+                          : "all"
+                      );
+                    }}
+                    aria-label={`Edit ${branch.name}`}
+                  >
+                    <Pencil className="h-4 w-4" />
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-8 w-8 text-muted-foreground hover:text-destructive"
+                    onClick={() => setDeleteTarget(branch)}
+                    aria-label={`Delete ${branch.name}`}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </CardContent>
+      </Card>
+
+      <AlertDialog
+        open={renameTarget !== null}
+        onOpenChange={(open) => !open && setRenameTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Edit branch</AlertDialogTitle>
+            <AlertDialogDescription>
+              Update “{renameTarget?.name}”. Existing assignments are kept.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <div className="space-y-3 py-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-branch-name">Name</Label>
+              <Input
+                id="edit-branch-name"
+                value={renameValue}
+                onChange={(event) => setRenameValue(event.target.value)}
+                maxLength={50}
+                placeholder="Branch name"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="edit-branch-channel">Channel</Label>
+              <Select
+                value={renameChannelId}
+                onValueChange={setRenameChannelId}
+                disabled={channelsLoading}
+              >
+                <SelectTrigger id="edit-branch-channel">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All channels</SelectItem>
+                  {activeChannels.map((channel) => (
+                    <SelectItem key={channel.id} value={String(channel.id)}>
+                      {channel.label || channel.phone}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() =>
+                renameTarget &&
+                renameValue.trim() &&
+                renameMutation.mutate({
+                  id: renameTarget.id,
+                  name: renameValue,
+                  channelId: renameChannelId,
+                })
+              }
+              disabled={!renameValue.trim() || renameMutation.isPending || channelsLoading}
+            >
+              {renameMutation.isPending && <Loader2 className="mr-1 h-4 w-4 animate-spin" />}
+              Save
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={deleteTarget !== null}
+        onOpenChange={(open) => !open && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete “{deleteTarget?.name}”?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Departments, agents and chats linked to this branch keep working without a
+              branch. This cannot be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+            >
+              Delete branch
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
+}
 
 /** Departments tab: create/rename/delete departments and assign agents. */
 function DepartmentsPanel() {
   const { toast } = useToast();
   const [newName, setNewName] = useState("");
+  const [newBranchId, setNewBranchId] = useState<string>("none");
   const [newChannelId, setNewChannelId] = useState<string>("all");
   const [renameTarget, setRenameTarget] = useState<Department | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [renameBranchId, setRenameBranchId] = useState<string>("none");
   const [renameChannelId, setRenameChannelId] = useState<string>("all");
   const [deleteTarget, setDeleteTarget] = useState<Department | null>(null);
 
@@ -132,8 +542,12 @@ function DepartmentsPanel() {
   const { data: agentsData } = useQuery<AgentsResponse>({ queryKey: AGENTS_KEY });
   const agents = (agentsData?.agents ?? []).filter((agent) => agent.status === "active");
 
+  const { data: branchesData } = useQuery<BranchesResponse>({ queryKey: BRANCHES_KEY });
+  const branches = branchesData?.branches ?? [];
+
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: DEPARTMENTS_KEY });
+    queryClient.invalidateQueries({ queryKey: BRANCHES_KEY });
     queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
     queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
   };
@@ -142,12 +556,14 @@ function DepartmentsPanel() {
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/departments", {
         name: newName,
+        branchId: newBranchId === "none" ? null : Number(newBranchId),
         channelId: newChannelId === "all" ? null : Number(newChannelId),
       });
       return (await res.json()) as { success: boolean };
     },
     onSuccess: () => {
       setNewName("");
+      setNewBranchId("none");
       setNewChannelId("all");
       invalidate();
       toast({ title: "Department created" });
@@ -165,14 +581,17 @@ function DepartmentsPanel() {
     mutationFn: async ({
       id,
       name,
+      branchId,
       channelId,
     }: {
       id: number;
       name: string;
+      branchId: string;
       channelId: string;
     }) => {
       const res = await apiRequest("PATCH", `/api/departments/${id}`, {
         name,
+        branchId: branchId === "none" ? null : Number(branchId),
         channelId: channelId === "all" ? null : Number(channelId),
       });
       return (await res.json()) as { success: boolean };
@@ -180,6 +599,7 @@ function DepartmentsPanel() {
     onSuccess: () => {
       setRenameTarget(null);
       setRenameValue("");
+      setRenameBranchId("none");
       setRenameChannelId("all");
       invalidate();
       toast({ title: "Department updated" });
@@ -297,6 +717,22 @@ function DepartmentsPanel() {
                 disabled={atLimit}
               />
             </div>
+            <div className="w-[180px] space-y-1.5">
+              <Label htmlFor="department-branch">Branch (optional)</Label>
+              <Select value={newBranchId} onValueChange={setNewBranchId} disabled={atLimit}>
+                <SelectTrigger id="department-branch" data-testid="department-branch-select">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No branch</SelectItem>
+                  {branches.map((branch) => (
+                    <SelectItem key={branch.id} value={String(branch.id)}>
+                      {branch.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <div className="w-[200px] space-y-1.5">
               <Label htmlFor="department-channel">Channel</Label>
               <Select value={newChannelId} onValueChange={setNewChannelId} disabled={atLimit}>
@@ -362,6 +798,17 @@ function DepartmentsPanel() {
                   <p className="truncate font-medium">
                     <Building2 className="mr-1.5 inline h-4 w-4 text-muted-foreground" />
                     {department.name}
+                    {department.branchId != null && (
+                      <span
+                        className="ml-2 text-xs text-muted-foreground"
+                        data-testid={`department-branch-${department.id}`}
+                      >
+                        <GitBranch className="mr-0.5 inline h-3 w-3" />
+                        {department.branchName ??
+                          branches.find((b) => b.id === department.branchId)?.name ??
+                          "Branch unavailable"}
+                      </span>
+                    )}
                     <span
                       className={cn(
                         "ml-2 text-xs",
@@ -388,6 +835,12 @@ function DepartmentsPanel() {
                     onClick={() => {
                       setRenameTarget(department);
                       setRenameValue(department.name);
+                      setRenameBranchId(
+                        department.branchId != null &&
+                          branches.some((b) => b.id === department.branchId)
+                          ? String(department.branchId)
+                          : "none"
+                      );
                       setRenameChannelId(
                         department.channelId != null &&
                           activeChannels.some((c) => c.id === department.channelId)
@@ -485,6 +938,22 @@ function DepartmentsPanel() {
               />
             </div>
             <div className="space-y-1.5">
+              <Label htmlFor="edit-department-branch">Branch (optional)</Label>
+              <Select value={renameBranchId} onValueChange={setRenameBranchId}>
+                <SelectTrigger id="edit-department-branch">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="none">No branch</SelectItem>
+                  {branches.map((branch) => (
+                    <SelectItem key={branch.id} value={String(branch.id)}>
+                      {branch.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
               <Label htmlFor="edit-department-channel">Channel</Label>
               <Select
                 value={renameChannelId}
@@ -514,6 +983,7 @@ function DepartmentsPanel() {
                 renameMutation.mutate({
                   id: renameTarget.id,
                   name: renameValue,
+                  branchId: renameBranchId,
                   channelId: renameChannelId,
                 })
               }
@@ -560,6 +1030,7 @@ export default function SettingsTeam() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [branchId, setBranchId] = useState<string>("none");
   const [channelIds, setChannelIds] = useState<number[]>([]);
   const [removeTarget, setRemoveTarget] = useState<Agent | null>(null);
   const [accessTarget, setAccessTarget] = useState<Agent | null>(null);
@@ -581,6 +1052,9 @@ export default function SettingsTeam() {
   );
   const activeChannelIdSet = new Set(activeChannels.map((channel) => channel.id));
 
+  const { data: branchesData } = useQuery<BranchesResponse>({ queryKey: BRANCHES_KEY });
+  const branches = branchesData?.branches ?? [];
+
   const agents = data?.agents ?? [];
   const activeAgents = agents.filter((agent) => agent.status === "active");
   const suspendedAgents = agents.filter((agent) => agent.status !== "active");
@@ -595,6 +1069,7 @@ export default function SettingsTeam() {
         name,
         email,
         password,
+        branchId: branchId === "none" ? null : Number(branchId),
         channelIds: channelIds.length > 0 ? channelIds : null,
         color: agentColor,
       });
@@ -604,14 +1079,44 @@ export default function SettingsTeam() {
       setName("");
       setEmail("");
       setPassword("");
+      setBranchId("none");
       setChannelIds([]);
       setAgentColor(null);
       queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
+      queryClient.invalidateQueries({ queryKey: BRANCHES_KEY });
       toast({ title: "Agent added", description: "They can now sign in with their email and password." });
     },
     onError: (error: any) => {
       toast({
         title: "Could not add agent",
+        description: error?.error || error?.message || "Please try again.",
+        variant: "destructive",
+      });
+    },
+  });
+
+  const branchMutation = useMutation({
+    mutationFn: async ({
+      agentId,
+      branchId: nextBranchId,
+    }: {
+      agentId: number;
+      branchId: number | null;
+    }) => {
+      const res = await apiRequest("PATCH", `/api/agents/${agentId}`, {
+        branchId: nextBranchId,
+      });
+      return (await res.json()) as { success: boolean };
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
+      queryClient.invalidateQueries({ queryKey: DEPARTMENTS_KEY });
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
+      toast({ title: "Agent branch updated" });
+    },
+    onError: (error: any) => {
+      toast({
+        title: "Could not update agent branch",
         description: error?.error || error?.message || "Please try again.",
         variant: "destructive",
       });
@@ -754,6 +1259,9 @@ export default function SettingsTeam() {
           <TabsTrigger value="departments" className="gap-1.5">
             <Building2 className="h-4 w-4" /> Departments
           </TabsTrigger>
+          <TabsTrigger value="branches" className="gap-1.5">
+            <GitBranch className="h-4 w-4" /> Branches
+          </TabsTrigger>
         </TabsList>
 
         <TabsContent value="agents" className="space-y-6">
@@ -835,6 +1343,24 @@ export default function SettingsTeam() {
                     disabled={atLimit}
                   />
                 </div>
+                {branches.length > 0 && (
+                  <div className="space-y-1.5 sm:col-span-2">
+                    <Label htmlFor="agent-branch">Branch (optional)</Label>
+                    <Select value={branchId} onValueChange={setBranchId} disabled={atLimit}>
+                      <SelectTrigger id="agent-branch" data-testid="agent-branch-select">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="none">No branch</SelectItem>
+                        {branches.map((branch) => (
+                          <SelectItem key={branch.id} value={String(branch.id)}>
+                            {branch.name}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                )}
                 <div className="space-y-1.5 sm:col-span-2">
                   <Label>Channel access</Label>
                   <div className="flex flex-wrap gap-2">
@@ -935,6 +1461,30 @@ export default function SettingsTeam() {
                     <p className="truncate text-xs text-muted-foreground">{agent.email}</p>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
+                    {branches.length > 0 && (
+                      <Select
+                        value={agent.branchId != null ? String(agent.branchId) : "none"}
+                        onValueChange={(value) =>
+                          branchMutation.mutate({
+                            agentId: agent.id,
+                            branchId: value === "none" ? null : Number(value),
+                          })
+                        }
+                        disabled={branchMutation.isPending}
+                      >
+                        <SelectTrigger className="h-8 w-[150px] text-xs">
+                          <SelectValue placeholder="No branch" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="none">No branch</SelectItem>
+                          {branches.map((branch) => (
+                            <SelectItem key={branch.id} value={String(branch.id)}>
+                              {branch.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    )}
                     {agent.departmentName && (
                       <Badge variant="outline" className="gap-1">
                         <Building2 className="h-3 w-3" /> {agent.departmentName}
@@ -1054,6 +1604,10 @@ export default function SettingsTeam() {
 
         <TabsContent value="departments" className="space-y-6">
           <DepartmentsPanel />
+        </TabsContent>
+
+        <TabsContent value="branches" className="space-y-6">
+          <BranchesPanel />
         </TabsContent>
       </Tabs>
 

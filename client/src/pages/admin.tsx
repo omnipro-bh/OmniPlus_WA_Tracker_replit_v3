@@ -2038,6 +2038,7 @@ export default function Admin() {
     inboxAccess: false,
     agentLimit: "5",
     departmentLimit: "0",
+    branchLimit: "0",
     chatbotsLimit: "10",
     captureSequenceLimit: "10",
     bookingSchedulerLimit: "10",
@@ -2654,6 +2655,7 @@ export default function Admin() {
       inboxAccess: false,
       agentLimit: "",
       departmentLimit: "",
+      branchLimit: "",
       chatbotsLimit: "",
       captureSequenceLimit: "",
       bookingSchedulerLimit: "",
@@ -2775,6 +2777,7 @@ export default function Admin() {
       inboxAccess: (plan as any).inboxAccess === true,
       agentLimit: String((plan as any).agentLimit ?? ""),
       departmentLimit: String((plan as any).departmentLimit ?? ""),
+      branchLimit: String((plan as any).branchLimit ?? ""),
       chatbotsLimit: String(plan.chatbotsLimit || ""),
       captureSequenceLimit: String((plan as any).captureSequenceLimit || ""),
       bookingSchedulerLimit: String((plan as any).bookingSchedulerLimit || ""),
@@ -2993,6 +2996,7 @@ export default function Admin() {
       inboxAccess: planForm.inboxAccess,
       agentLimit: parseInt(planForm.agentLimit || "0", 10) || 0,
       departmentLimit: parseInt(planForm.departmentLimit || "0", 10) || 0,
+      branchLimit: parseInt(planForm.branchLimit || "0", 10) || 0,
       chatbotsLimit,
       phonebookLimit,
       captureSequenceLimit,
@@ -4966,6 +4970,24 @@ export default function Admin() {
                       <p className="text-xs text-muted-foreground">
                         0 = departments disabled. E.g. 5 allows the owner to create five
                         departments.
+                      </p>
+                    </div>
+                    <div className="space-y-1.5">
+                      <Label htmlFor="plan-branch-limit">Branches limit</Label>
+                      <Input
+                        id="plan-branch-limit"
+                        type="number"
+                        min={0}
+                        placeholder="0"
+                        value={planForm.branchLimit}
+                        onChange={(e) =>
+                          setPlanForm({ ...planForm, branchLimit: e.target.value })
+                        }
+                        data-testid="input-plan-branch-limit"
+                      />
+                      <p className="text-xs text-muted-foreground">
+                        0 = branches disabled. E.g. 3 allows the owner to create three
+                        branches above departments.
                       </p>
                     </div>
                   </div>

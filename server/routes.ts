@@ -15,6 +15,7 @@ import { registerLabelRoutes } from "./labels";
 import { registerChatContactRoutes } from "./chat-contacts";
 import { registerAgentRoutes } from "./agents";
 import { registerDepartmentRoutes } from "./departments";
+import { registerBranchRoutes } from "./branches";
 import { registerGroupRoutes } from "./groups";
 import { registerNewsletterRoutes } from "./newsletters";
 import { resolveAiStudioAccess } from "./plan-access";
@@ -9503,6 +9504,7 @@ export function registerRoutes(app: Express) {
         labelId: req.body?.labelId,
         agentId: req.body?.agentId,
         departmentId: req.body?.departmentId,
+        branchId: req.body?.branchId,
         resolved: req.body?.resolved === true,
       });
 
@@ -12422,6 +12424,7 @@ export function registerRoutes(app: Express) {
         channelsLimit: original.channelsLimit,
         allowedChannelTypes: normalizeAllowedChannelTypes(original.allowedChannelTypes),
         apiAccess: original.apiAccess,
+        branchLimit: original.branchLimit,
         chatbotsLimit: original.chatbotsLimit,
         phonebookLimit: original.phonebookLimit,
         maxImageSizeMB: original.maxImageSizeMB,
@@ -14100,6 +14103,7 @@ export function registerRoutes(app: Express) {
                       labelId: config.labelId,
                       agentId: config.agentId,
                       departmentId: config.departmentId,
+                      branchId: config.branchId,
                       resolved: config.resolved,
                     });
                     executionLog.responsesSent.push({
@@ -15559,6 +15563,7 @@ export function registerRoutes(app: Express) {
             labelId: config.labelId,
             agentId: config.agentId,
             departmentId: config.departmentId,
+            branchId: config.branchId,
             resolved: config.resolved,
           });
           executionLog.responsesSent.push({ nodeId, nodeType: 'action.handover', success: true, result });
@@ -16684,6 +16689,9 @@ export function registerRoutes(app: Express) {
 
   // Departments: owner-scoped routing buckets + agent assignment.
   registerDepartmentRoutes(app);
+
+  // Branches: optional routing layer above departments.
+  registerBranchRoutes(app);
 
   // WhatsApp group management: list/create/rename/participants/leave.
   registerGroupRoutes(app);

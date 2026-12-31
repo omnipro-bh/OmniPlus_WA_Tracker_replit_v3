@@ -81,6 +81,9 @@ export const users = pgTable("users", {
   // in the delete route, since this is a plain id to avoid a users↔departments
   // circular FK).
   departmentId: integer("department_id"),
+  // Agent's branch (optional routing layer). Deleting the branch clears this.
+  // Annotated return breaks the users ↔ branches type-inference cycle.
+  branchId: integer("branch_id").references((): AnyPgColumn => branches.id, { onDelete: "set null" }),
   // Agent channel access. JSON array of channel ids; null or [] = all channels.
   channelIds: jsonb("channel_ids"),
   // Per-user badge color (hex, e.g. "#E0F2FE"). Null = a deterministic pastel is
@@ -112,6 +115,20 @@ export const usersRelations = relations(users, ({ many, one }) => ({
   agents: many(users, { relationName: "parentUser" }),
 }));
 
+// Branches (optional routing layer above departments): channel-scoped buckets
+// owned by a tenant. Branch count is gated by `plans.branchLimit` (0 = disabled).
+export const branches = pgTable("branches", {
+  id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  // Channel scope. null = applies to all of the owner's channels.
+  channelId: integer("channel_id"),
+  createdAt: timestamp("created_at").notNull().defaultNow(),
+  updatedAt: timestamp("updated_at").notNull().defaultNow(),
+}, (table) => ({
+  ownerNameIdx: uniqueIndex("branches_owner_name_idx").on(table.userId, table.name),
+}));
+
 // Departments (Stage 2 CRM): the owner's routing buckets. Agents belong to one
 // department; chats are routed to a department. Department count is gated by
 // `plans.departmentLimit` (0 = disabled).
@@ -119,6 +136,8 @@ export const departments = pgTable("departments", {
   id: integer("id").primaryKey().generatedAlwaysAsIdentity(),
   userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
   name: text("name").notNull(),
+  // Optional parent branch. Deleting the branch keeps the department (unscoped).
+  branchId: integer("branch_id").references(() => branches.id, { onDelete: "set null" }),
   // Channel scope. null = applies to all of the owner's channels.
   channelId: integer("channel_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
@@ -180,6 +199,7 @@ export const plans = pgTable("plans", {
   inboxAccess: boolean("inbox_access").notNull().default(false),
   agentLimit: integer("agent_limit").notNull().default(0),
   departmentLimit: integer("department_limit").notNull().default(0),
+  branchLimit: integer("branch_limit").notNull().default(0),
   chatbotsLimit: integer("chatbots_limit").notNull().default(-1),
   phonebookLimit: integer("phonebook_limit").notNull().default(-1), // Max contacts per phonebook (-1 = unlimited)
   captureSequenceLimit: integer("capture_sequence_limit").notNull().default(-1), // Max capture sequences user can create (-1 = unlimited)
@@ -741,6 +761,8 @@ export const chatContacts = pgTable("chat_contacts", {
   lastAssignedTo: integer("last_assigned_to").references(() => users.id, { onDelete: "set null" }),
   // Routed department (Stage 2 CRM). null = unassigned.
   departmentId: integer("department_id").references(() => departments.id, { onDelete: "set null" }),
+  // Optional routed branch (top of the Inbox routing hierarchy).
+  branchId: integer("branch_id").references(() => branches.id, { onDelete: "set null" }),
   // Customer's device, parsed from the WHAPI webhook `source`/`device` on inbound
   // messages ("iphone" | "android" | "web" | "business" | "unknown", or null).
   deviceType: text("device_type"),

@@ -87,6 +87,10 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
     queryKey: ['/api/departments'],
     enabled: nodeType === 'action.handover',
   });
+  const { data: handoverBranchesData } = useQuery<{ branches: Array<{ id: number; name: string }> }>({
+    queryKey: ['/api/branches'],
+    enabled: nodeType === 'action.handover',
+  });
   const { data: handoverChannelsData } = useQuery<any[]>({
     queryKey: ['/api/channels'],
     enabled: nodeType === 'action.handover',
@@ -1917,6 +1921,9 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
     const departments = Array.isArray(handoverDepartmentsData?.departments)
       ? handoverDepartmentsData.departments
       : [];
+    const branches = Array.isArray(handoverBranchesData?.branches)
+      ? handoverBranchesData.branches
+      : [];
     const channels = (Array.isArray(handoverChannelsData) ? handoverChannelsData : []).filter(
       (ch: any) => ch.status === 'ACTIVE' && ch.authStatus === 'AUTHORIZED'
     );
@@ -2007,6 +2014,27 @@ export function NodeConfigPanel({ node, onUpdate }: NodeConfigProps) {
               ) : (
                 departments.map((department) => (
                   <SelectItem key={department.id} value={String(department.id)}>{department.name}</SelectItem>
+                ))
+              )}
+            </SelectContent>
+          </Select>
+        </div>
+        <div>
+          <Label>Assign to branch (optional)</Label>
+          <Select
+            value={config.branchId ? String(config.branchId) : 'none'}
+            onValueChange={(value) => updateConfig('branchId', value === 'none' ? null : Number(value))}
+          >
+            <SelectTrigger data-testid="handover-branch-select">
+              <SelectValue placeholder="No branch" />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">No branch</SelectItem>
+              {branches.length === 0 ? (
+                <div className="px-2 py-1.5 text-xs text-muted-foreground">No branches available</div>
+              ) : (
+                branches.map((branch) => (
+                  <SelectItem key={branch.id} value={String(branch.id)}>{branch.name}</SelectItem>
                 ))
               )}
             </SelectContent>

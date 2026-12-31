@@ -18,6 +18,7 @@ import {
   Code,
   FileText,
   Forward,
+  GitBranch,
   HelpCircle,
   History,
   Image as ImageIcon,
@@ -159,10 +160,21 @@ type Assignee = {
   isOwner: boolean;
   departmentId?: number | null;
   departmentName?: string | null;
+  branchId?: number | null;
+  branchName?: string | null;
   pendingCount?: number;
 };
 
 type Department = {
+  id: number;
+  name: string;
+  channelId?: number | null;
+  createdAt: string;
+  updatedAt: string;
+  pendingCount?: number;
+};
+
+type Branch = {
   id: number;
   name: string;
   channelId?: number | null;
@@ -202,6 +214,8 @@ type Conversation = {
   ephemeral: string | null;
   departmentId: number | null;
   departmentName: string | null;
+  branchId: number | null;
+  branchName: string | null;
   isBotActive: boolean;
   lastSender: string;
 };
@@ -729,6 +743,7 @@ export default function Inbox() {
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [filter, setFilter] = useState<ChatFilter>("all");
   const [departmentFilter, setDepartmentFilter] = useState<number | null>(null);
+  const [branchFilter, setBranchFilter] = useState<number | null>(null);
   const [messageLimit, setMessageLimit] = useState(100);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [quickReplyIndex, setQuickReplyIndex] = useState(0);
@@ -876,15 +891,24 @@ export default function Inbox() {
   }, [search]);
 
   const { data: chatsData, isLoading: chatsLoading } = useQuery<ChatsResponse>({
-    // One cached list per channel + department filter + search (no tab filter in
-    // the key): the server evaluates the search syntax, tabs are derived on the
-    // client so switching All/Mine/Unassigned/Resolved/Groups is instant.
-    queryKey: ["/api/chats", selectedChannelId, "full", departmentFilter, debouncedSearch],
+    // One cached list per channel + department/branch filter + search (no tab
+    // filter in the key): the server evaluates the search syntax, tabs are
+    // derived on the client so switching tabs is instant.
+    queryKey: [
+      "/api/chats",
+      selectedChannelId,
+      "full",
+      departmentFilter,
+      branchFilter,
+      debouncedSearch,
+    ],
     queryFn: () =>
       getJson(
         `/api/chats?channelId=${selectedChannelId}&scope=full${
           departmentFilter != null ? `&departmentId=${departmentFilter}` : ""
-        }${debouncedSearch ? `&search=${encodeURIComponent(debouncedSearch)}` : ""}`
+        }${branchFilter != null ? `&branchId=${branchFilter}` : ""}${
+          debouncedSearch ? `&search=${encodeURIComponent(debouncedSearch)}` : ""
+        }`
       ),
     enabled: selectedChannelId !== null,
     placeholderData: keepPreviousData,
@@ -975,6 +999,17 @@ export default function Inbox() {
   });
   const departments = departmentsData?.departments ?? [];
   const departmentsEnabled = (departmentsData?.departmentLimit ?? 0) > 0;
+
+  // Branches (optional routing layer above departments).
+  const { data: branchesData } = useQuery<{
+    branches: Branch[];
+    branchLimit: number;
+    inboxAccess: boolean;
+  }>({
+    queryKey: ["/api/branches"],
+  });
+  const branches = branchesData?.branches ?? [];
+  const branchesEnabled = (branchesData?.branchLimit ?? 0) > 0;
 
   const { data: quickRepliesData } = useQuery<{ quickReplies: QuickReply[] }>({
     queryKey: ["/api/quick-replies"],
@@ -1116,6 +1151,26 @@ export default function Inbox() {
           department.channelId === selectedConversation?.channelId
       ),
     [departments, selectedConversation?.channelId]
+  );
+
+  // Branches available for the selected chat's channel.
+  const branchesForSelectedChannel = useMemo(
+    () =>
+      branches.filter(
+        (branch) =>
+          branch.channelId == null || branch.channelId === selectedConversation?.channelId
+      ),
+    [branches, selectedConversation?.channelId]
+  );
+
+  // Branches offered in the sidebar filter for the chosen channel.
+  const branchesForSelectedFilter = useMemo(
+    () =>
+      branches.filter(
+        (branch) =>
+          branch.channelId == null || branch.channelId === selectedChannelId
+      ),
+    [branches, selectedChannelId]
   );
 
   const isChatMuted = Boolean(
@@ -1841,7 +1896,11 @@ export default function Inbox() {
   };
 
   const assignMutation = useMutation({
-    mutationFn: async (payload: { assignedTo?: number | null; departmentId?: number | null }) => {
+    mutationFn: async (payload: {
+      assignedTo?: number | null;
+      departmentId?: number | null;
+      branchId?: number | null;
+    }) => {
       const res = await apiRequest(
         "PATCH",
         `/api/chats/${encodeURIComponent(selectedPhone!)}/assign`,
@@ -1852,11 +1911,17 @@ export default function Inbox() {
         assignedTo: number | null;
         assignedToName: string | null;
         departmentId: number | null;
+        departmentName: string | null;
+        branchId: number | null;
+        branchName: string | null;
       };
     },
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
-      const departmentName = departments.find((d) => d.id === result.departmentId)?.name;
+      const departmentName =
+        result.departmentName ?? departments.find((d) => d.id === result.departmentId)?.name;
+      const branchName =
+        result.branchName ?? branches.find((b) => b.id === result.branchId)?.name;
       if (result.assignedTo) {
         toast({
           title: "Conversation assigned",
@@ -1866,6 +1931,11 @@ export default function Inbox() {
         toast({
           title: "Routed to department",
           description: departmentName ?? "Department.",
+        });
+      } else if (result.branchId) {
+        toast({
+          title: "Routed to branch",
+          description: branchName ?? "Branch.",
         });
       } else {
         toast({
@@ -1915,6 +1985,7 @@ export default function Inbox() {
   type BulkAction =
     | "assign"
     | "assign_department"
+    | "assign_branch"
     | "resolve"
     | "unresolve"
     | "unassign"
@@ -3062,6 +3133,7 @@ export default function Inbox() {
                 setSelectedPhone(null);
                 setDraft("");
                 setDepartmentFilter(null);
+                setBranchFilter(null);
               }}
             >
               <SelectTrigger data-testid="select-inbox-channel">
@@ -3097,6 +3169,25 @@ export default function Inbox() {
                 {departments.map((department) => (
                   <SelectItem key={department.id} value={String(department.id)}>
                     {department.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+
+          {branchesEnabled && branches.length > 0 && (
+            <Select
+              value={branchFilter != null ? String(branchFilter) : "all"}
+              onValueChange={(value) => setBranchFilter(value === "all" ? null : Number(value))}
+            >
+              <SelectTrigger data-testid="select-inbox-branch">
+                <SelectValue placeholder="All branches" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All branches</SelectItem>
+                {branchesForSelectedFilter.map((branch) => (
+                  <SelectItem key={branch.id} value={String(branch.id)}>
+                    {branch.name}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -3348,6 +3439,34 @@ export default function Inbox() {
                 </DropdownMenuContent>
               </DropdownMenu>
             )}
+            {branchesEnabled && branches.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 gap-1 px-2 text-xs"
+                    disabled={bulkActionMutation.isPending}
+                    data-testid="bulk-assign-branch"
+                  >
+                    <GitBranch className="h-3.5 w-3.5" />
+                    Branch
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+                  {branchesForSelectedFilter.map((branch) => (
+                    <DropdownMenuItem
+                      key={branch.id}
+                      onSelect={() =>
+                        bulkActionMutation.mutate({ action: "assign_branch", targetId: branch.id })
+                      }
+                    >
+                      {branch.name}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -3483,7 +3602,12 @@ export default function Inbox() {
                   {selectedConversation && (
                     <>
                       <span className="shrink-0">·</span>
-                      <span className="truncate">{selectedConversation.assignedToName ?? "Unassigned"}</span>
+                      <span className="truncate">
+                        {selectedConversation.assignedToName ??
+                          selectedConversation.departmentName ??
+                          selectedConversation.branchName ??
+                          "Unassigned"}
+                      </span>
                       <span className="shrink-0">·</span>
                       <span
                         className={cn(
@@ -3683,6 +3807,7 @@ export default function Inbox() {
                       <span className="truncate">
                         {selectedConversation?.assignedToName ??
                           selectedConversation?.departmentName ??
+                          selectedConversation?.branchName ??
                           "Unassigned"}
                       </span>
                       <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
@@ -3692,13 +3817,6 @@ export default function Inbox() {
                     <DropdownMenuLabel className="text-xs text-muted-foreground">
                       Agents
                     </DropdownMenuLabel>
-                    <DropdownMenuItem
-                      onSelect={() =>
-                        assignMutation.mutate({ assignedTo: null, departmentId: null })
-                      }
-                    >
-                      <span className="text-muted-foreground">Unassigned</span>
-                    </DropdownMenuItem>
                     {selectedConversation?.assignedTo != null &&
                       !assigneeIds.has(selectedConversation.assignedTo) && (
                         <DropdownMenuItem disabled>
@@ -3710,18 +3828,15 @@ export default function Inbox() {
                     {assignees.map((assignee) => (
                       <DropdownMenuItem
                         key={assignee.id}
-                        onSelect={() =>
-                          assignMutation.mutate({
-                            assignedTo: assignee.id,
-                            departmentId: assignee.departmentId ?? null,
-                          })
-                        }
+                        onSelect={() => assignMutation.mutate({ assignedTo: assignee.id })}
                       >
                         <span className="min-w-0 flex-1 truncate">
                           {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
-                          {assignee.departmentName && (
+                          {(assignee.branchName || assignee.departmentName) && (
                             <span className="ml-1.5 text-[10px] text-muted-foreground">
-                              {assignee.departmentName}
+                              {[assignee.branchName, assignee.departmentName]
+                                .filter(Boolean)
+                                .join(" · ")}
                             </span>
                           )}
                         </span>
@@ -3759,6 +3874,48 @@ export default function Inbox() {
                         ))}
                       </>
                     )}
+                    {branchesEnabled && branchesForSelectedChannel.length > 0 && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuLabel className="text-xs text-muted-foreground">
+                          Branches
+                        </DropdownMenuLabel>
+                        {branchesForSelectedChannel.map((branch) => (
+                          <DropdownMenuItem
+                            key={branch.id}
+                            onSelect={() =>
+                              assignMutation.mutate({
+                                branchId: branch.id,
+                                departmentId: null,
+                                assignedTo: null,
+                              })
+                            }
+                          >
+                            <span className="min-w-0 flex-1 truncate">{branch.name}</span>
+                            {(branch.pendingCount ?? 0) > 0 && (
+                              <span className="ml-2 shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] font-medium text-slate-600">
+                                {branch.pendingCount}
+                              </span>
+                            )}
+                          </DropdownMenuItem>
+                        ))}
+                      </>
+                    )}
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel className="text-xs text-muted-foreground">
+                      Unassigned
+                    </DropdownMenuLabel>
+                    <DropdownMenuItem
+                      onSelect={() =>
+                        assignMutation.mutate({
+                          assignedTo: null,
+                          departmentId: null,
+                          branchId: null,
+                        })
+                      }
+                    >
+                      <span className="text-muted-foreground">Unassigned</span>
+                    </DropdownMenuItem>
                   </DropdownMenuContent>
                 </DropdownMenu>
                 {selectedConversation?.status === "resolved" ? (
