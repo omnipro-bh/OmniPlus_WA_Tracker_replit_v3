@@ -64,6 +64,7 @@ import {
   extractInboxEventUpdate,
   extractInboxPollUpdate,
   extractInboxReaction,
+  inboxSendRecipient,
   isGroupChatId,
   isGroupChatPhone,
   isRawContactName,
@@ -116,12 +117,38 @@ function providerMessageIdOf(result: any): string | null {
 }
 
 /**
+ * Resolve the provider recipient for an Inbox chat. Stored contact keys are
+ * digits-only, but WHAPI needs `@g.us` for groups (from `is_group` or the
+ * legacy group-id pattern) and plain digits for 1:1 chats.
+ */
+async function resolveInboxSendRecipient(
+  channelId: number,
+  contactPhone: string
+): Promise<string> {
+  const digits = String(contactPhone ?? "").replace(/[^0-9]/g, "");
+  const [contact] = await db
+    .select({ isGroup: chatContacts.isGroup })
+    .from(chatContacts)
+    .where(
+      and(
+        eq(chatContacts.channelId, channelId),
+        eq(chatContacts.contactPhone, digits)
+      )
+    )
+    .limit(1);
+  return inboxSendRecipient(contactPhone, contact?.isGroup === true);
+}
+
+/**
  * Outbound Inbox send with per-channel burst pacing. This wrapper is the ONLY
  * caller of the pacer; workflow/chatbot sends use `messaging.sendMessage`
- * directly and must stay immediate.
+ * directly and must stay immediate. It also centralises group JID resolution
+ * so every Inbox send path (text, media, template, catalog, poll, event,
+ * location, contact, edit) addresses groups correctly.
  */
-function sendInboxMessage(channel: Channel, phone: string, message: OutboundMessage) {
-  return inboxPacer.send(channel.id, () => messaging.sendMessage(channel, phone, message));
+async function sendInboxMessage(channel: Channel, phone: string, message: OutboundMessage) {
+  const recipient = await resolveInboxSendRecipient(channel.id, phone);
+  return inboxPacer.send(channel.id, () => messaging.sendMessage(channel, recipient, message));
 }
 
 function parseOptionalId(value: unknown): number | null {
@@ -3327,16 +3354,18 @@ export function registerInboxRoutes(app: Express) {
           await db.delete(chatMessages).where(eq(chatMessages.id, row.id));
           return res.json({ success: true, deleted: true });
         } else if (action === "forward") {
-          const to = String(req.body?.to ?? "").replace(/[^0-9]/g, "");
-          if (to.length < 7) {
+          const rawTo = String(req.body?.to ?? "").trim();
+          const toDigits = rawTo.replace(/[^0-9]/g, "");
+          if (toDigits.length < 7) {
             return res.status(400).json({ error: "Enter a valid destination number" });
           }
           if (!providerId) {
             return res.status(400).json({ error: "This message cannot be forwarded." });
           }
+          const to = await resolveInboxSendRecipient(channel.id, rawTo);
           const providerResult = await forwardWhapiMessage(token, providerId, to);
           console.log(`[Inbox] forward ${providerId} -> ${to}:`, JSON.stringify(providerResult));
-          return res.json({ success: true, forwardedTo: to });
+          return res.json({ success: true, forwardedTo: toDigits });
         }
 
         res.json({ success: true, message: updated });
@@ -3873,7 +3902,6 @@ export function registerInboxRoutes(app: Express) {
           return res.status(400).json({ error: sendError });
         }
 
-        const recipient = whapiChatId(phone, isGroupChatPhone(phone));
         const [knownContact] = await db
           .select({ contactName: chatMessages.contactName })
           .from(chatMessages)
@@ -3915,7 +3943,7 @@ export function registerInboxRoutes(app: Express) {
         const savedMessages: any[] = [];
 
         if (message) {
-          const result = await sendInboxMessage(channel, recipient, {
+          const result = await sendInboxMessage(channel, phone, {
             kind: "text",
             body: message,
           });
@@ -3945,7 +3973,7 @@ export function registerInboxRoutes(app: Express) {
         }
 
         for (const productId of productIds) {
-          const result = await sendInboxMessage(channel, recipient, {
+          const result = await sendInboxMessage(channel, phone, {
             kind: "product",
             productId,
           });

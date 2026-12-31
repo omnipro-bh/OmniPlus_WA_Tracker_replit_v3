@@ -12,6 +12,7 @@ import {
   extractInboxPayload,
   extractInboxPollUpdate,
   extractInboxReaction,
+  inboxSendRecipient,
   isGroupChatId,
   isGroupChatPhone,
   isRawContactName,
@@ -1182,6 +1183,31 @@ test("isGroupChatId / isGroupChatPhone detect WhatsApp group ids", () => {
   assert.equal(isGroupChatPhone("1234567890123456"), true);
   assert.equal(isGroupChatPhone("97339116526"), false);
   assert.equal(isGroupChatPhone("+97339116526"), false);
+});
+
+test("inboxSendRecipient uses @g.us for groups and plain digits for 1:1 chats", () => {
+  // Real reported example: group id stored as digits.
+  assert.equal(
+    inboxSendRecipient("120363040833382310", false),
+    "120363040833382310@g.us"
+  );
+  assert.equal(
+    inboxSendRecipient("120363040833382310", true),
+    "120363040833382310@g.us"
+  );
+  assert.equal(
+    inboxSendRecipient("120363040833382310@g.us", false),
+    "120363040833382310@g.us"
+  );
+  // Stored is_group=true wins even if the digits don't match the pattern.
+  assert.equal(inboxSendRecipient("12345", true), "12345@g.us");
+  // Long numeric group keys (>15 digits) are detected as groups.
+  assert.equal(inboxSendRecipient("1234567890123456", false), "1234567890123456@g.us");
+
+  // 1:1 chats stay on plain digits.
+  assert.equal(inboxSendRecipient("97333123456", false), "97333123456");
+  assert.equal(inboxSendRecipient("+973 3312 3456", null), "97333123456");
+  assert.equal(inboxSendRecipient("97333123456@s.whatsapp.net", false), "97333123456");
 });
 
 test("contactProfileLookupId prefers a stored LID, otherwise plain digits", () => {

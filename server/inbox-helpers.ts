@@ -219,6 +219,24 @@ export function isGroupChatPhone(phone: unknown): boolean {
   return digits.length > 15 || /^120363\d{6,}$/.test(digits);
 }
 
+/**
+ * Resolve the recipient WHAPI expects for an Inbox send. Group chats must use
+ * `<digits>@g.us`; 1:1 chats keep the plain digits used by existing send paths.
+ * `isGroup` is the stored `chat_contacts.is_group` flag; the pattern check also
+ * catches legacy group rows that predate the flag.
+ */
+export function inboxSendRecipient(
+  contactPhone: unknown,
+  isGroup?: boolean | null
+): string {
+  const raw = String(contactPhone ?? "").trim();
+  const digits = raw.replace(/[^0-9]/g, "");
+  if (isGroup === true || raw.endsWith("@g.us") || isGroupChatPhone(digits)) {
+    return `${digits}@g.us`;
+  }
+  return digits;
+}
+
 /** True when a stored/fresh display name is just the raw phone/group id. */
 export function isRawContactName(name: unknown, phone: unknown): boolean {
   const text = typeof name === "string" ? name.trim() : "";

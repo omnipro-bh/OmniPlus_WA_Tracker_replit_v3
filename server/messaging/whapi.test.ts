@@ -18,7 +18,8 @@ function jsonResponse(body: any, status = 200): Response {
 const channel = { whapiChannelToken: "test-token" } as any;
 
 async function captureSend(
-  message: Parameters<typeof whapiProvider.sendMessage>[2]
+  message: Parameters<typeof whapiProvider.sendMessage>[2],
+  to = "97333123456"
 ): Promise<{ url: string; body: any; headers: any }> {
   let called: { url: string; body: any; headers: any } | null = null;
   const originalFetch = globalThis.fetch;
@@ -32,7 +33,7 @@ async function captureSend(
   }) as typeof fetch;
 
   try {
-    await whapiProvider.sendMessage(channel, "97333123456", message);
+    await whapiProvider.sendMessage(channel, to, message);
   } finally {
     globalThis.fetch = originalFetch;
   }
@@ -156,4 +157,40 @@ test("whapi product → POST /business/products/{id} with recipient", async () =
     to: "97333123456",
     catalog_id: "cat-1",
   });
+});
+
+test("whapi adapter preserves @g.us group JIDs across every send kind", async () => {
+  const group = "120363040833382310@g.us";
+  const messages: Array<Parameters<typeof whapiProvider.sendMessage>[2]> = [
+    { kind: "text", body: "hello group" },
+    {
+      kind: "interactive",
+      type: "button",
+      body: { text: "choose" },
+      action: { buttons: [{ type: "quick_reply", title: "OK", id: "ok" }] },
+    },
+    { kind: "media", media: "data:image/png;base64,AAAA", caption: "pic", mediaType: "Image" },
+    { kind: "location", latitude: 26.2, longitude: 50.5, name: "HQ" },
+    { kind: "poll", title: "Lunch?", options: ["Yes", "No"], count: 1 },
+    { kind: "event", title: "Meeting", startTime: 1767225600 },
+    { kind: "contact", name: "Sara", phone: "+97333123456" },
+    { kind: "product", productId: "p1", catalogId: "cat-1" },
+    {
+      kind: "carousel",
+      body: { text: "cards" },
+      cards: [
+        {
+          id: "c1",
+          media: { media: "https://example.invalid/1.png" },
+          text: "card",
+          buttons: [{ type: "quick_reply", title: "OK", id: "ok" }],
+        },
+      ],
+    },
+  ];
+
+  for (const message of messages) {
+    const called = await captureSend(message, group);
+    assert.equal(called.body.to, group, `to preserved for kind=${message.kind}`);
+  }
 });
