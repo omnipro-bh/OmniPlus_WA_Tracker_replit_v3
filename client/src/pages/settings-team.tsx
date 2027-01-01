@@ -49,6 +49,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { apiRequest, queryClient } from "@/lib/queryClient";
+import { departmentOptionLabel, derivedBranchLabel } from "@shared/routing";
 import { USER_COLORS } from "@/lib/user-colors";
 import { cn } from "@/lib/utils";
 import { format } from "date-fns";
@@ -544,6 +545,7 @@ function DepartmentsPanel() {
 
   const { data: branchesData } = useQuery<BranchesResponse>({ queryKey: BRANCHES_KEY });
   const branches = branchesData?.branches ?? [];
+  const branchesEnabled = (branchesData?.branchLimit ?? 0) > 0;
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: DEPARTMENTS_KEY });
@@ -717,22 +719,24 @@ function DepartmentsPanel() {
                 disabled={atLimit}
               />
             </div>
-            <div className="w-[180px] space-y-1.5">
-              <Label htmlFor="department-branch">Branch (optional)</Label>
-              <Select value={newBranchId} onValueChange={setNewBranchId} disabled={atLimit}>
-                <SelectTrigger id="department-branch" data-testid="department-branch-select">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No branch</SelectItem>
-                  {branches.map((branch) => (
-                    <SelectItem key={branch.id} value={String(branch.id)}>
-                      {branch.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {branchesEnabled && (
+              <div className="w-[180px] space-y-1.5">
+                <Label htmlFor="department-branch">Branch (optional)</Label>
+                <Select value={newBranchId} onValueChange={setNewBranchId} disabled={atLimit}>
+                  <SelectTrigger id="department-branch" data-testid="department-branch-select">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No branch</SelectItem>
+                    {branches.map((branch) => (
+                      <SelectItem key={branch.id} value={String(branch.id)}>
+                        {branch.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <div className="w-[200px] space-y-1.5">
               <Label htmlFor="department-channel">Channel</Label>
               <Select value={newChannelId} onValueChange={setNewChannelId} disabled={atLimit}>
@@ -798,7 +802,7 @@ function DepartmentsPanel() {
                   <p className="truncate font-medium">
                     <Building2 className="mr-1.5 inline h-4 w-4 text-muted-foreground" />
                     {department.name}
-                    {department.branchId != null && (
+                    {branchesEnabled && department.branchId != null && (
                       <span
                         className="ml-2 text-xs text-muted-foreground"
                         data-testid={`department-branch-${department.id}`}
@@ -879,39 +883,52 @@ function DepartmentsPanel() {
               No active agents yet. Add one in the Agents tab.
             </p>
           )}
-          {agents.map((agent) => (
-            <div
-              key={agent.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
-            >
-              <div className="min-w-0">
-                <p className="truncate font-medium">{agent.name}</p>
-                <p className="truncate text-xs text-muted-foreground">{agent.email}</p>
-              </div>
-              <Select
-                value={agent.departmentId != null ? String(agent.departmentId) : "none"}
-                onValueChange={(value) =>
-                  assignMutation.mutate({
-                    agentId: agent.id,
-                    departmentId: value === "none" ? null : Number(value),
-                  })
-                }
-                disabled={assignMutation.isPending}
+          {agents.map((agent) => {
+            const derivedBranch = derivedBranchLabel(agent.departmentName, agent.branchName);
+            return (
+              <div
+                key={agent.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
               >
-                <SelectTrigger className="h-8 w-[180px] text-xs">
-                  <SelectValue placeholder="No department" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No department</SelectItem>
-                  {departments.map((department) => (
-                    <SelectItem key={department.id} value={String(department.id)}>
-                      {department.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          ))}
+                <div className="min-w-0">
+                  <p className="truncate font-medium">{agent.name}</p>
+                  <p className="truncate text-xs text-muted-foreground">{agent.email}</p>
+                  {branchesEnabled && (
+                    <p
+                      className="truncate text-[11px] text-muted-foreground"
+                      data-testid={`agent-departments-branch-${agent.id}`}
+                    >
+                      {derivedBranch ?? "No department selected — branch derived from department"}
+                    </p>
+                  )}
+                </div>
+                <Select
+                  value={agent.departmentId != null ? String(agent.departmentId) : "none"}
+                  onValueChange={(value) =>
+                    assignMutation.mutate({
+                      agentId: agent.id,
+                      departmentId: value === "none" ? null : Number(value),
+                    })
+                  }
+                  disabled={assignMutation.isPending}
+                >
+                  <SelectTrigger className="h-8 w-[180px] text-xs">
+                    <SelectValue placeholder="No department" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No department</SelectItem>
+                    {departments.map((department) => (
+                      <SelectItem key={department.id} value={String(department.id)}>
+                        {branchesEnabled
+                          ? departmentOptionLabel(department.name, department.branchName)
+                          : department.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            );
+          })}
         </CardContent>
       </Card>
 
@@ -937,22 +954,24 @@ function DepartmentsPanel() {
                 placeholder="Department name"
               />
             </div>
-            <div className="space-y-1.5">
-              <Label htmlFor="edit-department-branch">Branch (optional)</Label>
-              <Select value={renameBranchId} onValueChange={setRenameBranchId}>
-                <SelectTrigger id="edit-department-branch">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="none">No branch</SelectItem>
-                  {branches.map((branch) => (
-                    <SelectItem key={branch.id} value={String(branch.id)}>
-                      {branch.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
+            {branchesEnabled && (
+              <div className="space-y-1.5">
+                <Label htmlFor="edit-department-branch">Branch (optional)</Label>
+                <Select value={renameBranchId} onValueChange={setRenameBranchId}>
+                  <SelectTrigger id="edit-department-branch">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="none">No branch</SelectItem>
+                    {branches.map((branch) => (
+                      <SelectItem key={branch.id} value={String(branch.id)}>
+                        {branch.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="edit-department-channel">Channel</Label>
               <Select
@@ -1030,7 +1049,7 @@ export default function SettingsTeam() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [branchId, setBranchId] = useState<string>("none");
+  const [departmentId, setDepartmentId] = useState<string>("none");
   const [channelIds, setChannelIds] = useState<number[]>([]);
   const [removeTarget, setRemoveTarget] = useState<Agent | null>(null);
   const [accessTarget, setAccessTarget] = useState<Agent | null>(null);
@@ -1053,7 +1072,12 @@ export default function SettingsTeam() {
   const activeChannelIdSet = new Set(activeChannels.map((channel) => channel.id));
 
   const { data: branchesData } = useQuery<BranchesResponse>({ queryKey: BRANCHES_KEY });
-  const branches = branchesData?.branches ?? [];
+  const branchesEnabled = (branchesData?.branchLimit ?? 0) > 0;
+  const { data: departmentsData } = useQuery<DepartmentsResponse>({
+    queryKey: DEPARTMENTS_KEY,
+  });
+  const departments = departmentsData?.departments ?? [];
+  const departmentsEnabled = (departmentsData?.departmentLimit ?? 0) > 0;
 
   const agents = data?.agents ?? [];
   const activeAgents = agents.filter((agent) => agent.status === "active");
@@ -1063,13 +1087,21 @@ export default function SettingsTeam() {
   const teamAvailable = inboxAccess && agentLimit > 0;
   const atLimit = activeAgents.length >= agentLimit;
 
+  const selectedInviteDepartment =
+    departments.find((department) => String(department.id) === departmentId) ?? null;
+  const inviteDerivedBranch = selectedInviteDepartment
+    ? derivedBranchLabel(selectedInviteDepartment.name, selectedInviteDepartment.branchName)
+    : null;
+
   const createMutation = useMutation({
     mutationFn: async () => {
       const res = await apiRequest("POST", "/api/agents", {
         name,
         email,
         password,
-        branchId: branchId === "none" ? null : Number(branchId),
+        // Branch is derived from the department on the server; never send an
+        // independent branch selection.
+        departmentId: departmentId === "none" ? null : Number(departmentId),
         channelIds: channelIds.length > 0 ? channelIds : null,
         color: agentColor,
       });
@@ -1079,44 +1111,18 @@ export default function SettingsTeam() {
       setName("");
       setEmail("");
       setPassword("");
-      setBranchId("none");
+      setDepartmentId("none");
       setChannelIds([]);
       setAgentColor(null);
       queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
+      queryClient.invalidateQueries({ queryKey: DEPARTMENTS_KEY });
       queryClient.invalidateQueries({ queryKey: BRANCHES_KEY });
+      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
       toast({ title: "Agent added", description: "They can now sign in with their email and password." });
     },
     onError: (error: any) => {
       toast({
         title: "Could not add agent",
-        description: error?.error || error?.message || "Please try again.",
-        variant: "destructive",
-      });
-    },
-  });
-
-  const branchMutation = useMutation({
-    mutationFn: async ({
-      agentId,
-      branchId: nextBranchId,
-    }: {
-      agentId: number;
-      branchId: number | null;
-    }) => {
-      const res = await apiRequest("PATCH", `/api/agents/${agentId}`, {
-        branchId: nextBranchId,
-      });
-      return (await res.json()) as { success: boolean };
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
-      queryClient.invalidateQueries({ queryKey: DEPARTMENTS_KEY });
-      queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
-      toast({ title: "Agent branch updated" });
-    },
-    onError: (error: any) => {
-      toast({
-        title: "Could not update agent branch",
         description: error?.error || error?.message || "Please try again.",
         variant: "destructive",
       });
@@ -1343,22 +1349,38 @@ export default function SettingsTeam() {
                     disabled={atLimit}
                   />
                 </div>
-                {branches.length > 0 && (
+                {departmentsEnabled && (
                   <div className="space-y-1.5 sm:col-span-2">
-                    <Label htmlFor="agent-branch">Branch (optional)</Label>
-                    <Select value={branchId} onValueChange={setBranchId} disabled={atLimit}>
-                      <SelectTrigger id="agent-branch" data-testid="agent-branch-select">
-                        <SelectValue />
+                    <Label htmlFor="agent-department">Department (optional)</Label>
+                    <Select
+                      value={departmentId}
+                      onValueChange={setDepartmentId}
+                      disabled={atLimit}
+                    >
+                      <SelectTrigger id="agent-department" data-testid="agent-department-select">
+                        <SelectValue placeholder="No department" />
                       </SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="none">No branch</SelectItem>
-                        {branches.map((branch) => (
-                          <SelectItem key={branch.id} value={String(branch.id)}>
-                            {branch.name}
+                        <SelectItem value="none">No department</SelectItem>
+                        {departments.map((department) => (
+                          <SelectItem key={department.id} value={String(department.id)}>
+                            {branchesEnabled
+                              ? departmentOptionLabel(department.name, department.branchName)
+                              : department.name}
                           </SelectItem>
                         ))}
                       </SelectContent>
                     </Select>
+                    {branchesEnabled && (
+                      <p
+                        className="text-[11px] text-muted-foreground"
+                        data-testid="agent-derived-branch"
+                      >
+                        {selectedInviteDepartment
+                          ? inviteDerivedBranch
+                          : "Branch is derived from the selected department."}
+                      </p>
+                    )}
                   </div>
                 )}
                 <div className="space-y-1.5 sm:col-span-2">
@@ -1451,7 +1473,9 @@ export default function SettingsTeam() {
                   No agents yet. Add your first team member above.
                 </p>
               )}
-              {activeAgents.map((agent) => (
+              {activeAgents.map((agent) => {
+                const derivedBranch = derivedBranchLabel(agent.departmentName, agent.branchName);
+                return (
                 <div
                   key={agent.id}
                   className="flex items-center justify-between gap-3 rounded-md border p-3"
@@ -1459,32 +1483,16 @@ export default function SettingsTeam() {
                   <div className="min-w-0">
                     <p className="truncate font-medium">{agent.name}</p>
                     <p className="truncate text-xs text-muted-foreground">{agent.email}</p>
+                    {branchesEnabled && (
+                      <p
+                        className="truncate text-[11px] text-muted-foreground"
+                        data-testid={`agent-derived-branch-${agent.id}`}
+                      >
+                        {derivedBranch ?? "No department selected — branch derived from department"}
+                      </p>
+                    )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    {branches.length > 0 && (
-                      <Select
-                        value={agent.branchId != null ? String(agent.branchId) : "none"}
-                        onValueChange={(value) =>
-                          branchMutation.mutate({
-                            agentId: agent.id,
-                            branchId: value === "none" ? null : Number(value),
-                          })
-                        }
-                        disabled={branchMutation.isPending}
-                      >
-                        <SelectTrigger className="h-8 w-[150px] text-xs">
-                          <SelectValue placeholder="No branch" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="none">No branch</SelectItem>
-                          {branches.map((branch) => (
-                            <SelectItem key={branch.id} value={String(branch.id)}>
-                              {branch.name}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
                     {agent.departmentName && (
                       <Badge variant="outline" className="gap-1">
                         <Building2 className="h-3 w-3" /> {agent.departmentName}
@@ -1547,7 +1555,8 @@ export default function SettingsTeam() {
                     </Button>
                   </div>
                 </div>
-              ))}
+                );
+              })}
 
               {suspendedAgents.length > 0 && (
                 <div className="pt-4">

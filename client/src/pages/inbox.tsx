@@ -88,7 +88,9 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
@@ -110,6 +112,12 @@ import { useInboxPresence } from "@/lib/inbox-presence";
 import { labelColorFor, LABEL_COLORS, DEFAULT_LABEL_COLOR } from "@/lib/label-colors";
 import { userColorFor, initials } from "@/lib/user-colors";import { tokenizeMentions } from "@/lib/mentions";
 import { apiRequest } from "@/lib/queryClient";
+import {
+  agentOptionLabel,
+  buildRoutingFilterGroups,
+  departmentOptionLabel,
+  routingFilterLabel,
+} from "@shared/routing";
 import { cn } from "@/lib/utils";
 
 type InboxChannel = {
@@ -168,6 +176,8 @@ type Assignee = {
 type Department = {
   id: number;
   name: string;
+  branchId?: number | null;
+  branchName?: string | null;
   channelId?: number | null;
   createdAt: string;
   updatedAt: string;
@@ -1172,6 +1182,39 @@ export default function Inbox() {
       ),
     [branches, selectedChannelId]
   );
+
+  // Grouped Routing filter: Branch groups with their departments + unassigned.
+  const routingFilterGroups = useMemo(
+    () =>
+      buildRoutingFilterGroups({
+        branches,
+        departments,
+        channelId: selectedChannelId,
+      }),
+    [branches, departments, selectedChannelId]
+  );
+
+  const routingFilterValue =
+    branchFilter != null
+      ? `branch:${branchFilter}`
+      : departmentFilter != null
+        ? `department:${departmentFilter}`
+        : "all";
+
+  const setRoutingFilterValue = (value: string) => {
+    if (value.startsWith("branch:")) {
+      setBranchFilter(Number(value.slice("branch:".length)));
+      setDepartmentFilter(null);
+      return;
+    }
+    if (value.startsWith("department:")) {
+      setDepartmentFilter(Number(value.slice("department:".length)));
+      setBranchFilter(null);
+      return;
+    }
+    setDepartmentFilter(null);
+    setBranchFilter(null);
+  };
 
   const isChatMuted = Boolean(
     selectedConversation?.mutedUntil && new Date(selectedConversation.mutedUntil) > new Date()
@@ -3154,44 +3197,54 @@ export default function Inbox() {
             </Select>
           )}
 
-          {departmentsEnabled && departments.length > 0 && (
-            <Select
-              value={departmentFilter != null ? String(departmentFilter) : "all"}
-              onValueChange={(value) =>
-                setDepartmentFilter(value === "all" ? null : Number(value))
-              }
-            >
-              <SelectTrigger data-testid="select-inbox-department">
-                <SelectValue placeholder="All departments" />
+          {branchesEnabled && (branches.length > 0 || departments.length > 0) ? (
+            <Select value={routingFilterValue} onValueChange={setRoutingFilterValue}>
+              <SelectTrigger data-testid="select-inbox-routing">
+                <SelectValue placeholder="Routing">
+                  {routingFilterLabel(
+                    branchFilter,
+                    departmentFilter,
+                    branches,
+                    departments
+                  )}
+                </SelectValue>
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="all">All departments</SelectItem>
-                {departments.map((department) => (
-                  <SelectItem key={department.id} value={String(department.id)}>
-                    {department.name}
-                  </SelectItem>
+                <SelectItem value="all">All</SelectItem>
+                {routingFilterGroups.map((group) => (
+                  <SelectGroup key={group.key}>
+                    <SelectLabel>{group.label}</SelectLabel>
+                    {group.options.map((option) => (
+                      <SelectItem key={option.value} value={option.value}>
+                        {option.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
                 ))}
               </SelectContent>
             </Select>
-          )}
-
-          {branchesEnabled && branches.length > 0 && (
-            <Select
-              value={branchFilter != null ? String(branchFilter) : "all"}
-              onValueChange={(value) => setBranchFilter(value === "all" ? null : Number(value))}
-            >
-              <SelectTrigger data-testid="select-inbox-branch">
-                <SelectValue placeholder="All branches" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All branches</SelectItem>
-                {branchesForSelectedFilter.map((branch) => (
-                  <SelectItem key={branch.id} value={String(branch.id)}>
-                    {branch.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+          ) : (
+            departmentsEnabled &&
+            departments.length > 0 && (
+              <Select
+                value={departmentFilter != null ? String(departmentFilter) : "all"}
+                onValueChange={(value) =>
+                  setDepartmentFilter(value === "all" ? null : Number(value))
+                }
+              >
+                <SelectTrigger data-testid="select-inbox-department">
+                  <SelectValue placeholder="All departments" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All departments</SelectItem>
+                  {departments.map((department) => (
+                    <SelectItem key={department.id} value={String(department.id)}>
+                      {department.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            )
           )}
 
           <div className="flex items-stretch gap-1">
@@ -3406,7 +3459,7 @@ export default function Inbox() {
                     key={assignee.id}
                     onSelect={() => bulkActionMutation.mutate({ action: "assign", targetId: assignee.id })}
                   >
-                    {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
+                    {agentOptionLabel(assignee)}
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
@@ -3433,7 +3486,9 @@ export default function Inbox() {
                         bulkActionMutation.mutate({ action: "assign_department", targetId: department.id })
                       }
                     >
-                      {department.name}
+                      {branchesEnabled
+                        ? departmentOptionLabel(department.name, department.branchName)
+                        : department.name}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
@@ -3461,7 +3516,7 @@ export default function Inbox() {
                         bulkActionMutation.mutate({ action: "assign_branch", targetId: branch.id })
                       }
                     >
-                      {branch.name}
+                      Branch: {branch.name}
                     </DropdownMenuItem>
                   ))}
                 </DropdownMenuContent>
@@ -3806,9 +3861,16 @@ export default function Inbox() {
                       )}
                       <span className="truncate">
                         {selectedConversation?.assignedToName ??
-                          selectedConversation?.departmentName ??
-                          selectedConversation?.branchName ??
-                          "Unassigned"}
+                          (selectedConversation?.departmentName
+                            ? branchesEnabled
+                              ? departmentOptionLabel(
+                                  selectedConversation.departmentName,
+                                  selectedConversation.branchName
+                                )
+                              : selectedConversation.departmentName
+                            : selectedConversation?.branchName
+                              ? `Branch: ${selectedConversation.branchName}`
+                              : "Unassigned")}
                       </span>
                       <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
                     </Button>
@@ -3828,17 +3890,16 @@ export default function Inbox() {
                     {assignees.map((assignee) => (
                       <DropdownMenuItem
                         key={assignee.id}
-                        onSelect={() => assignMutation.mutate({ assignedTo: assignee.id })}
+                        onSelect={() =>
+                          assignMutation.mutate({
+                            assignedTo: assignee.id,
+                            departmentId: null,
+                            branchId: null,
+                          })
+                        }
                       >
                         <span className="min-w-0 flex-1 truncate">
-                          {assignee.isOwner ? `${assignee.name} (Super Agent)` : assignee.name}
-                          {(assignee.branchName || assignee.departmentName) && (
-                            <span className="ml-1.5 text-[10px] text-muted-foreground">
-                              {[assignee.branchName, assignee.departmentName]
-                                .filter(Boolean)
-                                .join(" · ")}
-                            </span>
-                          )}
+                          {agentOptionLabel(assignee)}
                         </span>
                         {(assignee.pendingCount ?? 0) > 0 && (
                           <span className="ml-2 shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] font-medium text-slate-600">
@@ -3861,10 +3922,15 @@ export default function Inbox() {
                               assignMutation.mutate({
                                 departmentId: department.id,
                                 assignedTo: null,
+                                branchId: null,
                               })
                             }
                           >
-                            <span className="min-w-0 flex-1 truncate">{department.name}</span>
+                            <span className="min-w-0 flex-1 truncate">
+                              {branchesEnabled
+                                ? departmentOptionLabel(department.name, department.branchName)
+                                : department.name}
+                            </span>
                             {(department.pendingCount ?? 0) > 0 && (
                               <span className="ml-2 shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] font-medium text-slate-600">
                                 {department.pendingCount}
@@ -3891,7 +3957,9 @@ export default function Inbox() {
                               })
                             }
                           >
-                            <span className="min-w-0 flex-1 truncate">{branch.name}</span>
+                            <span className="min-w-0 flex-1 truncate">
+                              Branch: {branch.name}
+                            </span>
                             {(branch.pendingCount ?? 0) > 0 && (
                               <span className="ml-2 shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] font-medium text-slate-600">
                                 {branch.pendingCount}

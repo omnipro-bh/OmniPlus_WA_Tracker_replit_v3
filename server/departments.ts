@@ -377,6 +377,14 @@ export function registerDepartmentRoutes(app: Express) {
           .set(patch)
           .where(eq(departments.id, id))
           .returning();
+        if ((updated.branchId ?? null) !== (existing.branchId ?? null)) {
+          // Keep the legacy users.branch_id mirror in sync with the department's
+          // branch. Reads always derive the branch from the department.
+          await db
+            .update(users)
+            .set({ branchId: updated.branchId ?? null, updatedAt: new Date() })
+            .where(and(eq(users.parentUserId, ownerId), eq(users.departmentId, id)));
+        }
         let resolvedBranchName: string | null = branchName ?? null;
         if (!hasBranch && updated.branchId != null) {
           const [branchRow] = await db
@@ -423,7 +431,7 @@ export function registerDepartmentRoutes(app: Express) {
         // plain id; chat_contacts.departmentId clears via its FK onDelete set null).
         await db
           .update(users)
-          .set({ departmentId: null })
+          .set({ departmentId: null, branchId: null, updatedAt: new Date() })
           .where(and(eq(users.parentUserId, ownerId), eq(users.departmentId, id)));
 
         await db.delete(departments).where(eq(departments.id, id));

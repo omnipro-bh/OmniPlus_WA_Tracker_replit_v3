@@ -72,11 +72,28 @@ export async function applyHandover(
   const resolved = actions.resolved === true;
   const now = new Date();
 
-  // Validate routing targets (same rules as the single-chat assign endpoint).
+  // Validate routing targets using the same hierarchy as the chat assign
+  // endpoint: agent implies its department + derived branch, department implies
+  // its branch, and branch-only clears the more specific routing.
+  let agentDepartmentId: number | null = null;
+  let agentBranchId: number | null = null;
   if (agentId != null) {
     const [assignee] = await db
-      .select({ id: users.id })
+      .select({
+        id: users.id,
+        // Agent branch is derived from the department only.
+        departmentId: departments.id,
+        branchId: branches.id,
+      })
       .from(users)
+      .leftJoin(
+        departments,
+        and(eq(departments.id, users.departmentId), eq(departments.userId, userId))
+      )
+      .leftJoin(
+        branches,
+        and(eq(branches.id, departments.branchId), eq(branches.userId, userId))
+      )
       .where(
         and(
           eq(users.id, agentId),
@@ -86,17 +103,29 @@ export async function applyHandover(
       )
       .limit(1);
     if (!assignee) throw new HandoverError("Assignee is not an active member of this team");
+    agentDepartmentId = assignee.departmentId ?? null;
+    agentBranchId = assignee.branchId ?? null;
   }
+  let departmentBranchId: number | null = null;
   if (departmentId != null) {
     const [department] = await db
-      .select({ id: departments.id, channelId: departments.channelId })
+      .select({
+        id: departments.id,
+        channelId: departments.channelId,
+        branchId: branches.id,
+      })
       .from(departments)
+      .leftJoin(
+        branches,
+        and(eq(branches.id, departments.branchId), eq(branches.userId, userId))
+      )
       .where(and(eq(departments.id, departmentId), eq(departments.userId, userId)))
       .limit(1);
     if (!department) throw new HandoverError("Department not found");
     if (department.channelId != null && department.channelId !== channelId) {
       throw new HandoverError("This department is scoped to a different channel");
     }
+    departmentBranchId = department.branchId ?? null;
   }
   if (branchId != null) {
     const [branch] = await db
@@ -118,6 +147,48 @@ export async function applyHandover(
     if (!label) throw new HandoverError("Label not found");
   }
 
+  if (agentId != null) {
+    if (departmentId != null && departmentId !== agentDepartmentId) {
+      throw new HandoverError("The selected agent does not belong to the selected department");
+    }
+    if (branchId != null && branchId !== agentBranchId) {
+      throw new HandoverError("This branch conflicts with the selected agent's department");
+    }
+  } else if (departmentId != null && branchId != null && branchId !== departmentBranchId) {
+    throw new HandoverError("This branch conflicts with the selected department");
+  }
+
+  // Compute the routing patch once: selecting a more specific target clears any
+  // conflicting value, while omitting all routing targets leaves routing alone.
+  let routingPatch: {
+    assignedTo?: number | null;
+    assignedAt?: Date | null;
+    departmentId?: number | null;
+    branchId?: number | null;
+  } = {};
+  if (agentId != null) {
+    routingPatch = {
+      assignedTo: agentId,
+      assignedAt: now,
+      departmentId: agentDepartmentId,
+      branchId: agentBranchId,
+    };
+  } else if (departmentId != null) {
+    routingPatch = {
+      assignedTo: null,
+      assignedAt: null,
+      departmentId,
+      branchId: departmentBranchId,
+    };
+  } else if (branchId != null) {
+    routingPatch = {
+      assignedTo: null,
+      assignedAt: null,
+      departmentId: null,
+      branchId,
+    };
+  }
+
   return db.transaction(async (tx) => {
     // Upsert the chat row so the handover works even when the contact row is
     // missing (e.g. the workflow started before the inbox sync created it).
@@ -130,15 +201,14 @@ export async function applyHandover(
         contactPhone: phone,
         contactName: null,
         isBotActive: false,
+        ...routingPatch,
         updatedAt: now,
       })
       .onConflictDoUpdate({
         target: [chatContacts.channelId, chatContacts.contactPhone],
         set: {
           isBotActive: false,
-          ...(agentId != null ? { assignedTo: agentId, assignedAt: now } : {}),
-          ...(departmentId != null ? { departmentId } : {}),
-          ...(branchId != null ? { branchId } : {}),
+          ...routingPatch,
           ...(resolved ? { status: "resolved" } : {}),
           updatedAt: now,
         },

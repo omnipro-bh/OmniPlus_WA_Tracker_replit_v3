@@ -5,6 +5,7 @@ import { branches, channels, chatContacts, departments, users } from "@shared/sc
 import { storage } from "./storage";
 import { pruneStaleChannelIdsForAgents } from "./channel-access";
 import { resolveOptionalBranch } from "./branches";
+import { agentBranchConflictError } from "@shared/routing";
 import {
   effectiveUserId,
   hashPassword,
@@ -30,6 +31,56 @@ function normalizeAgentColor(value: unknown): string | null {
   return /^#[0-9a-fA-F]{6}$/.test(color) ? color.toLowerCase() : null;
 }
 
+type AgentDepartment = {
+  id: number;
+  name: string;
+  branchId: number | null;
+  branchName: string | null;
+};
+
+/** Load a department (with its derived branch) for an agent of this tenant. */
+async function loadAgentDepartment(
+  ownerId: number,
+  departmentId: number
+): Promise<AgentDepartment | null> {
+  const [row] = await db
+    .select({
+      id: departments.id,
+      name: departments.name,
+      branchId: branches.id,
+      branchName: branches.name,
+    })
+    .from(departments)
+    .leftJoin(
+      branches,
+      and(eq(branches.id, departments.branchId), eq(branches.userId, ownerId))
+    )
+    .where(and(eq(departments.id, departmentId), eq(departments.userId, ownerId)))
+    .limit(1);
+  if (!row) return null;
+  return {
+    id: row.id,
+    name: row.name,
+    branchId: row.branchId ?? null,
+    branchName: row.branchName ?? null,
+  };
+}
+
+/** Resolve an optional agent department id; throws a user-facing message. */
+async function resolveOptionalAgentDepartment(
+  ownerId: number,
+  raw: unknown
+): Promise<AgentDepartment | null> {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const departmentId = parseInt(String(raw), 10);
+  if (!Number.isFinite(departmentId) || departmentId <= 0) {
+    throw new Error("Invalid department id");
+  }
+  const department = await loadAgentDepartment(ownerId, departmentId);
+  if (!department) throw new Error("Department not found");
+  return department;
+}
+
 function publicAgent(
   user: {
     id: number;
@@ -39,11 +90,9 @@ function publicAgent(
     status: string;
     createdAt: Date | null;
     departmentId?: number | null;
-    branchId?: number | null;
     channelIds?: unknown;
   },
-  departmentName?: string | null,
-  branchName?: string | null
+  department?: AgentDepartment | null
 ) {
   const rawChannelIds = Array.isArray(user.channelIds) ? user.channelIds : null;
   const channelIds = rawChannelIds
@@ -61,9 +110,11 @@ function publicAgent(
     status,
     createdAt: user.createdAt,
     departmentId: user.departmentId ?? null,
-    departmentName: departmentName ?? null,
-    branchId: user.branchId ?? null,
-    branchName: branchName ?? null,
+    departmentName: department?.name ?? null,
+    // Agent branch is derived from the department only; users.branch_id is a
+    // legacy column and is intentionally not read here.
+    branchId: department?.branchId ?? null,
+    branchName: department?.branchName ?? null,
     channelIds,
   };
 }
@@ -199,25 +250,37 @@ export function registerAgentRoutes(app: Express) {
 
         const { inboxAccess, agentLimit } = await resolveAgentLimit(ownerId);
 
-        // Resolve each agent's department name in one query.
+        // Resolve each agent's department and its branch in one query.
         const departmentRows = await db
-          .select({ id: departments.id, name: departments.name })
+          .select({
+            id: departments.id,
+            name: departments.name,
+            branchId: branches.id,
+            branchName: branches.name,
+          })
           .from(departments)
+          .leftJoin(
+            branches,
+            and(eq(branches.id, departments.branchId), eq(branches.userId, ownerId))
+          )
           .where(eq(departments.userId, ownerId));
-        const nameById = new Map(departmentRows.map((d) => [d.id, d.name]));
-
-        const branchRows = await db
-          .select({ id: branches.id, name: branches.name })
-          .from(branches)
-          .where(eq(branches.userId, ownerId));
-        const branchNameById = new Map(branchRows.map((b) => [b.id, b.name]));
+        const departmentById = new Map<number, AgentDepartment>(
+          departmentRows.map((d) => [
+            d.id,
+            {
+              id: d.id,
+              name: d.name,
+              branchId: d.branchId ?? null,
+              branchName: d.branchName ?? null,
+            },
+          ])
+        );
 
         res.json({
           agents: rows.map((row) =>
             publicAgent(
               row,
-              nameById.get(row.departmentId ?? 0),
-              branchNameById.get(row.branchId ?? 0)
+              row.departmentId != null ? (departmentById.get(row.departmentId) ?? null) : null
             )
           ),
           agentLimit,
@@ -303,11 +366,28 @@ export function registerAgentRoutes(app: Express) {
 
         const color = normalizeAgentColor(req.body?.color);
 
-        let branch: { id: number; name: string; channelId: number | null } | null = null;
+        let department: AgentDepartment | null = null;
         try {
-          branch = await resolveOptionalBranch(ownerId, req.body?.branchId);
+          department = await resolveOptionalAgentDepartment(ownerId, req.body?.departmentId);
         } catch (error: any) {
           return res.status(400).json({ error: error.message });
+        }
+
+        // Branch is derived from the department; reject any independent branch
+        // request that would conflict with it.
+        const body = req.body ?? {};
+        if (Object.prototype.hasOwnProperty.call(body, "branchId")) {
+          let requestedBranch: { id: number; name: string; channelId: number | null } | null = null;
+          try {
+            requestedBranch = await resolveOptionalBranch(ownerId, body.branchId);
+          } catch (error: any) {
+            return res.status(400).json({ error: error.message });
+          }
+          const conflict = agentBranchConflictError(
+            requestedBranch?.id ?? null,
+            department?.branchId ?? null
+          );
+          if (conflict) return res.status(400).json({ error: conflict });
         }
 
         const passwordHash = await hashPassword(password);
@@ -320,15 +400,18 @@ export function registerAgentRoutes(app: Express) {
             role: "agent",
             parentUserId: ownerId,
             status: "active",
+            departmentId: department?.id ?? null,
+            // Stored mirror of the department branch for backwards compatibility;
+            // all reads derive the branch from departments.branch_id.
+            branchId: department?.branchId ?? null,
             channelIds,
             color,
-            branchId: branch?.id ?? null,
           })
           .returning();
 
         res.status(201).json({
           success: true,
-          agent: publicAgent(agent, null, branch?.name ?? null),
+          agent: publicAgent(agent, department),
         });
       } catch (error: any) {
         console.error("[Agents] Create error:", error);
@@ -537,7 +620,7 @@ export function registerAgentRoutes(app: Express) {
         }
 
         const [agent] = await db
-          .select({ id: users.id })
+          .select({ id: users.id, departmentId: users.departmentId })
           .from(users)
           .where(and(eq(users.id, agentId), eq(users.parentUserId, ownerId)))
           .limit(1);
@@ -556,34 +639,38 @@ export function registerAgentRoutes(app: Express) {
 
         const patch: Record<string, unknown> = { updatedAt: new Date() };
 
+        let nextDepartmentId: number | null = agent.departmentId ?? null;
+        let department: AgentDepartment | null = null;
         if (hasDepartment) {
-          const rawDepartment = body.departmentId;
-          let departmentId: number | null = null;
-          if (rawDepartment !== null && rawDepartment !== undefined && rawDepartment !== "") {
-            departmentId = parseInt(String(rawDepartment), 10);
-            if (!Number.isFinite(departmentId) || departmentId <= 0) {
-              return res.status(400).json({ error: "Invalid department id" });
-            }
-            const [department] = await db
-              .select({ id: departments.id })
-              .from(departments)
-              .where(and(eq(departments.id, departmentId), eq(departments.userId, ownerId)))
-              .limit(1);
-            if (!department) {
-              return res.status(400).json({ error: "Department not found" });
-            }
-          }
-          patch.departmentId = departmentId;
-        }
-
-        if (hasBranch) {
-          let branch: { id: number; name: string; channelId: number | null } | null = null;
           try {
-            branch = await resolveOptionalBranch(ownerId, body.branchId);
+            department = await resolveOptionalAgentDepartment(ownerId, body.departmentId);
           } catch (error: any) {
             return res.status(400).json({ error: error.message });
           }
-          patch.branchId = branch?.id ?? null;
+          nextDepartmentId = department?.id ?? null;
+          patch.departmentId = nextDepartmentId;
+        } else if (nextDepartmentId != null) {
+          department = await loadAgentDepartment(ownerId, nextDepartmentId);
+        }
+
+        if (hasBranch) {
+          let requestedBranch: { id: number; name: string; channelId: number | null } | null = null;
+          try {
+            requestedBranch = await resolveOptionalBranch(ownerId, body.branchId);
+          } catch (error: any) {
+            return res.status(400).json({ error: error.message });
+          }
+          const conflict = agentBranchConflictError(
+            requestedBranch?.id ?? null,
+            department?.branchId ?? null
+          );
+          if (conflict) return res.status(400).json({ error: conflict });
+        }
+
+        if (hasDepartment || hasBranch) {
+          // Always mirror the department's branch; agents never own an
+          // independent branch.
+          patch.branchId = department?.branchId ?? null;
         }
 
         if (hasChannels) {
@@ -608,7 +695,14 @@ export function registerAgentRoutes(app: Express) {
 
         await db.update(users).set(patch).where(eq(users.id, agentId));
 
-        res.json({ success: true, ...patch });
+        res.json({
+          success: true,
+          ...patch,
+          departmentId: nextDepartmentId,
+          departmentName: department?.name ?? null,
+          branchId: department?.branchId ?? null,
+          branchName: department?.branchName ?? null,
+        });
       } catch (error: any) {
         console.error("[Agents] Update error:", error);
         res.status(500).json({ error: "Failed to update agent" });
