@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { format, isToday, isYesterday } from "date-fns";
 import {
   AlertCircle,
@@ -452,6 +452,10 @@ type ChatsResponse = {
   /** Global unread across every channel; also fed by the activity poller. */
   unreadTotal?: number;
   identityId: number;
+  limit?: number;
+  offset?: number;
+  hasMore?: boolean;
+  nextOffset?: number | null;
 };
 
 // Conversation list: 5s is plenty for a sidebar preview and cuts the heaviest
@@ -459,6 +463,34 @@ type ChatsResponse = {
 // instant (and inbound messages arrive via the activity feed anyway).
 const CHATS_POLL_MS = 5000;
 const MESSAGES_POLL_MS = 3000;
+const CHATS_PAGE_SIZE = 50;
+
+/**
+ * Apply an optimistic conversation edit to cached chat-list queries,
+ * supporting both the paginated infinite-query shape ({ pages }) and plain
+ * { chats } payloads without touching unrelated `/api/chats/...` caches.
+ */
+function updateChatConversations(
+  old: unknown,
+  updater: (conversation: Conversation) => Conversation
+): unknown {
+  if (!old || typeof old !== "object") return old;
+  const data = old as { chats?: Conversation[]; pages?: ChatsResponse[] };
+  if (Array.isArray(data.pages)) {
+    return {
+      ...data,
+      pages: data.pages.map((page) =>
+        page && Array.isArray(page.chats)
+          ? { ...page, chats: page.chats.map(updater) }
+          : page
+      ),
+    };
+  }
+  if (Array.isArray(data.chats)) {
+    return { ...data, chats: data.chats.map(updater) };
+  }
+  return old;
+}
 
 /** Quick reactions offered in the message hover menu. */
 const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
@@ -918,97 +950,82 @@ export default function Inbox() {
     return () => clearTimeout(timer);
   }, [search]);
 
-  const { data: chatsData, isLoading: chatsLoading } = useQuery<ChatsResponse>({
-    // One cached list per channel + department/branch filter + search (no tab
-    // filter in the key): the server evaluates the search syntax, tabs are
-    // derived on the client so switching tabs is instant.
+  const {
+    data: chatsPages,
+    isLoading: chatsLoading,
+    hasNextPage: hasMoreConversations,
+    fetchNextPage: fetchMoreConversations,
+    isFetchingNextPage: isFetchingMoreConversations,
+  } = useInfiniteQuery<ChatsResponse>({
+    // One cached paginated list per channel + tab + department/branch + search.
+    // Filters, search syntax and tab counts are evaluated server-side; "Load
+    // more" appends the next page at the bottom of the list.
     queryKey: [
       "/api/chats",
       selectedChannelId,
-      "full",
+      filter,
       departmentFilter,
       branchFilter,
       debouncedSearch,
     ],
-    queryFn: () =>
-      getJson(
-        `/api/chats?channelId=${selectedChannelId}&scope=full${
-          departmentFilter != null ? `&departmentId=${departmentFilter}` : ""
-        }${branchFilter != null ? `&branchId=${branchFilter}` : ""}${
-          debouncedSearch ? `&search=${encodeURIComponent(debouncedSearch)}` : ""
-        }`
-      ),
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({
+        channelId: String(selectedChannelId),
+        filter,
+        limit: String(CHATS_PAGE_SIZE),
+        offset: String(pageParam),
+      });
+      if (departmentFilter != null) params.set("departmentId", String(departmentFilter));
+      if (branchFilter != null) params.set("branchId", String(branchFilter));
+      if (debouncedSearch) params.set("search", debouncedSearch);
+      return getJson(`/api/chats?${params.toString()}`);
+    },
+    initialPageParam: 0,
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore
+        ? lastPage.nextOffset ?? (lastPage.offset ?? 0) + lastPage.chats.length
+        : undefined,
     enabled: selectedChannelId !== null,
     placeholderData: keepPreviousData,
     refetchInterval: selectedChannelId !== null ? CHATS_POLL_MS : false,
     refetchOnWindowFocus: true,
   });
 
-  const allConversations = chatsData?.chats ?? [];
-  const identityId = chatsData?.identityId ?? null;
+  const allConversations = useMemo(() => {
+    // Offset pages can briefly overlap when a new message shifts the list while
+    // "Load more" is appending; keep the first occurrence of each conversation.
+    const byKey = new Map<string, Conversation>();
+    for (const page of chatsPages?.pages ?? []) {
+      for (const conversation of page.chats) {
+        const key = `${conversation.channelId}-${conversation.contactPhone}`;
+        if (!byKey.has(key)) byKey.set(key, conversation);
+      }
+    }
+    return Array.from(byKey.values());
+  }, [chatsPages]);
+  const latestChatsPage = chatsPages?.pages[chatsPages.pages.length - 1];
+  const identityId = latestChatsPage?.identityId ?? null;
 
   const conversations = useMemo(() => {
-    const openOneToOne = allConversations.filter(
-      (conversation) => !conversation.isGroup && conversation.status !== "resolved"
-    );
-    const list =
-      filter === "unread"
-        ? allConversations.filter((conversation) => conversation.unreadCount > 0)
-        : filter === "mine"
-          ? openOneToOne.filter(
-              (conversation) =>
-                conversation.assignedTo !== null && conversation.assignedTo === identityId
-            )
-          : filter === "unassigned"
-            ? openOneToOne.filter((conversation) => conversation.assignedTo === null)
-            : filter === "resolved"
-              ? allConversations.filter(
-                  (conversation) => !conversation.isGroup && conversation.status === "resolved"
-                )
-              : filter === "groups"
-                ? allConversations.filter((conversation) => conversation.isGroup)
-                : filter === "chatbot"
-                  ? allConversations.filter(
-                      (conversation) =>
-                        !conversation.isGroup &&
-                        conversation.isBotActive &&
-                        conversation.lastSender === "bot"
-                    )
-                  : openOneToOne;
-
-    // Pinned chats float to the top, then newest activity first.
-    return [...list].sort((a, b) => {
+    // Pinned chats float to the top, then newest activity first (the server
+    // orders pages the same way; this keeps appended/optimistic rows stable).
+    return [...allConversations].sort((a, b) => {
       if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
       const aTime = a.lastMessageAt ? Date.parse(a.lastMessageAt) : 0;
       const bTime = b.lastMessageAt ? Date.parse(b.lastMessageAt) : 0;
       return bTime - aTime;
     });
-  }, [allConversations, filter, identityId]);
+  }, [allConversations]);
 
-  const counts = useMemo<ChatCounts>(() => {
-    const openOneToOne = allConversations.filter(
-      (conversation) => !conversation.isGroup && conversation.status !== "resolved"
-    );
-    return {
-      all: openOneToOne.length,
-      unread: allConversations.filter((conversation) => conversation.unreadCount > 0).length,
-      mine: openOneToOne.filter(
-        (conversation) =>
-          conversation.assignedTo !== null && conversation.assignedTo === identityId
-      ).length,
-      unassigned: openOneToOne.filter((conversation) => conversation.assignedTo === null).length,
-      resolved: allConversations.filter(
-        (conversation) => !conversation.isGroup && conversation.status === "resolved"
-      ).length,
-      groups: allConversations.filter((conversation) => conversation.isGroup).length,
-      chatbot: allConversations.filter(
-        (conversation) =>
-          !conversation.isGroup &&
-          conversation.isBotActive &&
-          conversation.lastSender === "bot"
-      ).length,
-    };
-  }, [allConversations, identityId]);
+  const counts: ChatCounts = latestChatsPage?.counts ?? {
+    all: 0,
+    unread: 0,
+    mine: 0,
+    unassigned: 0,
+    resolved: 0,
+    groups: 0,
+    chatbot: 0,
+  };
 
   const { data: assigneesData } = useQuery<{ assignees: Assignee[] }>({
     queryKey: ["/api/chats/assignees"],
@@ -1165,9 +1182,32 @@ export default function Inbox() {
     [filteredConversations]
   );
 
-  const selectedConversation = conversations.find(
-    (conversation) => conversation.contactPhone === selectedPhone
-  );
+  // Keep the last known snapshot for the open chat so switching tabs/filters
+  // (which can drop the open chat from the loaded page) doesn't blank the header.
+  const selectedConversationMatch = selectedPhone
+    ? conversations.find((conversation) => conversation.contactPhone === selectedPhone)
+    : undefined;
+  const selectedConversationSnapshotRef = useRef<{
+    phone: string;
+    channelId: number | null;
+    conversation: Conversation;
+  } | null>(null);
+  if (selectedConversationMatch && selectedPhone) {
+    selectedConversationSnapshotRef.current = {
+      phone: selectedPhone,
+      channelId: selectedChannelId,
+      conversation: selectedConversationMatch,
+    };
+  }
+  const selectedSnapshot = selectedConversationSnapshotRef.current;
+  const selectedConversation =
+    selectedConversationMatch ??
+    (selectedPhone &&
+    selectedSnapshot &&
+    selectedSnapshot.phone === selectedPhone &&
+    selectedSnapshot.channelId === selectedChannelId
+      ? selectedSnapshot.conversation
+      : undefined);
 
   const selectedAssignee =
     selectedConversation?.assignedTo != null
@@ -2149,18 +2189,12 @@ export default function Inbox() {
 
       queryClient.setQueriesData(
         { queryKey: ["/api/chats"] },
-        (old) => {
-          if (!old) return old;
-          const data = old as { chats: Conversation[] };
-          return {
-            ...data,
-            chats: (data.chats ?? []).map((conversation) =>
-              conversation.contactPhone === selectedPhone
-                ? { ...conversation, labels: nextLabels }
-                : conversation
-            ),
-          };
-        }
+        (old) =>
+          updateChatConversations(old, (conversation) =>
+            conversation.contactPhone === selectedPhone
+              ? { ...conversation, labels: nextLabels }
+              : conversation
+          )
       );
 
       return { snapshot };
@@ -2322,26 +2356,20 @@ export default function Inbox() {
     onMutate: async (patch) => {
       await queryClient.cancelQueries({ queryKey: ["/api/chats"] });
       const snapshot = queryClient.getQueriesData({ queryKey: ["/api/chats"] });
-      queryClient.setQueriesData({ queryKey: ["/api/chats"] }, (old) => {
-        if (!old) return old;
-        const data = old as Partial<ChatsResponse>;
-        if (!Array.isArray(data.chats)) return old;
-        return {
-          ...data,
-          chats: data.chats.map((conversation) => {
-            if (conversation.contactPhone !== selectedPhone) return conversation;
-            const next = { ...conversation };
-            if (patch.pin !== undefined) next.pinned = patch.pin;
-            if (patch.muted !== undefined) {
-              next.mutedUntil = patch.muted
-                ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()
-                : null;
-            }
-            if (patch.ephemeral !== undefined) next.ephemeral = patch.ephemeral;
-            return next;
-          }),
-        };
-      });
+      queryClient.setQueriesData({ queryKey: ["/api/chats"] }, (old) =>
+        updateChatConversations(old, (conversation) => {
+          if (conversation.contactPhone !== selectedPhone) return conversation;
+          const next = { ...conversation };
+          if (patch.pin !== undefined) next.pinned = patch.pin;
+          if (patch.muted !== undefined) {
+            next.mutedUntil = patch.muted
+              ? new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()
+              : null;
+          }
+          if (patch.ephemeral !== undefined) next.ephemeral = patch.ephemeral;
+          return next;
+        })
+      );
       return { snapshot };
     },
     onSuccess: () => {
@@ -3164,7 +3192,7 @@ export default function Inbox() {
               Inbox
             </h1>
             <div className="flex items-center gap-1">
-              <Badge variant="secondary">{conversations.length}</Badge>
+              <Badge variant="secondary">{counts[filter]}</Badge>
               <Button
                 variant="outline"
                 size="sm"
@@ -3453,7 +3481,29 @@ export default function Inbox() {
                           : "No unassigned conversations."}
             </p>
           ) : (
-            otherConversations.map(renderConversationRow)
+            <>
+              {otherConversations.map(renderConversationRow)}
+              {hasMoreConversations && (
+                <div className="flex justify-center border-t p-3">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => fetchMoreConversations()}
+                    disabled={isFetchingMoreConversations}
+                    data-testid="button-inbox-load-more"
+                  >
+                    {isFetchingMoreConversations ? (
+                      <>
+                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                        Loading…
+                      </>
+                    ) : (
+                      "Load more"
+                    )}
+                  </Button>
+                </div>
+              )}
+            </>
           )}
         </ScrollArea>
 

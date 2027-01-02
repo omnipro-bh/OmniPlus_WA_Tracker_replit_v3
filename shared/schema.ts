@@ -719,6 +719,40 @@ export const chatMessages = pgTable("chat_messages", {
     table.providerMessageId
   ),
   userIdx: index("chat_messages_user_idx").on(table.userId),
+  // Thread lookup / paginated Inbox list: newest message per conversation and
+  // newest-first message pages within a conversation.
+  // `.nullsFirst()` matches PostgreSQL's `ORDER BY ... DESC` default so the
+  // index definition is identical to the queried sort order.
+  threadIdx: index("chat_messages_thread_idx").on(
+    table.userId,
+    table.channelId,
+    table.contactPhone,
+    table.createdAt.desc().nullsFirst(),
+    table.id.desc().nullsFirst()
+  ),
+  // Inbox activity polling: newest inbound rows since the cursor.
+  activityIdx: index("chat_messages_activity_idx")
+    .on(table.userId, table.createdAt.desc().nullsFirst(), table.id.desc().nullsFirst())
+    .where(sql`direction = 'in'`),
+  // Per-chat unread counts and the distinct-unread-chat sidebar badge.
+  unreadIdx: index("chat_messages_unread_idx")
+    .on(table.userId, table.channelId, table.contactPhone)
+    .where(sql`direction = 'in' AND read_at IS NULL`),
+  // Last real (non-note, non-call) message per chat, used by the Chatbot tab
+  // and `lastSender`. The partial predicate must match `bot_last` in inbox.ts
+  // so PostgreSQL can stream the index in contact/time order without sorting.
+  botLastIdx: index("chat_messages_bot_last_idx")
+    .on(
+      table.userId,
+      table.channelId,
+      table.contactPhone,
+      table.createdAt.desc().nullsFirst(),
+      table.id.desc().nullsFirst(),
+      table.sender
+    )
+    .where(
+      sql`COALESCE(is_private, false) = false AND COALESCE(message_type, '') NOT IN ('call', 'note')`
+    ),
 }));
 
 export const chatMessagesRelations = relations(chatMessages, ({ one }) => ({
@@ -1384,7 +1418,14 @@ export const phonebookContacts = pgTable("phonebook_contacts", {
   
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
-});
+}, (table) => ({
+  // Server-side contacts pagination and newest-first ordering.
+  phonebookIdx: index("phonebook_contacts_phonebook_idx").on(
+    table.phonebookId,
+    table.createdAt.desc().nullsFirst(),
+    table.id.desc().nullsFirst()
+  ),
+}));
 
 export const phonebookContactsRelations = relations(phonebookContacts, ({ one }) => ({
   phonebook: one(phonebooks, {

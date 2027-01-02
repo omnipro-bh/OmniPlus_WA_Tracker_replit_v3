@@ -1,5 +1,5 @@
 import { db } from "./db";
-import { eq, and, or, asc, desc, sql, like, inArray, gt } from "drizzle-orm";
+import { eq, and, or, asc, desc, sql, like, ilike, inArray, gt } from "drizzle-orm";
 import * as schema from "@shared/schema";
 import {
   clearBranchChannel,
@@ -391,6 +391,11 @@ export interface IStorage {
 
   // Phonebook Contacts
   getContactsForPhonebook(phonebookId: number): Promise<schema.PhonebookContact[]>;
+  getContactCountsForPhonebooks(phonebookIds: number[]): Promise<Map<number, number>>;
+  getContactsPage(
+    phonebookId: number,
+    options: { limit: number; offset: number; search?: string }
+  ): Promise<{ contacts: schema.PhonebookContact[]; total: number }>;
   getContact(id: number): Promise<schema.PhonebookContact | undefined>;
   createContact(contact: schema.InsertPhonebookContact): Promise<schema.PhonebookContact>;
   createContactsBatch(contacts: schema.InsertPhonebookContact[]): Promise<number>; // Batch insert for CSV import
@@ -1551,7 +1556,51 @@ export class DatabaseStorage implements IStorage {
       .select()
       .from(schema.phonebookContacts)
       .where(eq(schema.phonebookContacts.phonebookId, phonebookId))
-      .orderBy(desc(schema.phonebookContacts.createdAt));
+      .orderBy(desc(schema.phonebookContacts.createdAt), desc(schema.phonebookContacts.id));
+  }
+
+  async getContactCountsForPhonebooks(phonebookIds: number[]): Promise<Map<number, number>> {
+    if (phonebookIds.length === 0) return new Map();
+    const rows = await db
+      .select({
+        phonebookId: schema.phonebookContacts.phonebookId,
+        count: sql<number>`count(*)::int`,
+      })
+      .from(schema.phonebookContacts)
+      .where(inArray(schema.phonebookContacts.phonebookId, phonebookIds))
+      .groupBy(schema.phonebookContacts.phonebookId);
+    return new Map(rows.map((row) => [row.phonebookId, Number(row.count)]));
+  }
+
+  async getContactsPage(
+    phonebookId: number,
+    options: { limit: number; offset: number; search?: string }
+  ): Promise<{ contacts: schema.PhonebookContact[]; total: number }> {
+    const search = options.search?.trim();
+    const escaped = search ? search.replace(/[\\%_]/g, (char) => `\\${char}`) : "";
+    const pattern = `%${escaped}%`;
+    const where = search
+      ? and(
+          eq(schema.phonebookContacts.phonebookId, phonebookId),
+          or(
+            ilike(schema.phonebookContacts.phone, pattern),
+            ilike(schema.phonebookContacts.name, pattern)
+          )
+        )
+      : eq(schema.phonebookContacts.phonebookId, phonebookId);
+
+    const [countRow] = await db
+      .select({ total: sql<number>`count(*)::int` })
+      .from(schema.phonebookContacts)
+      .where(where);
+    const contacts = await db
+      .select()
+      .from(schema.phonebookContacts)
+      .where(where)
+      .orderBy(desc(schema.phonebookContacts.createdAt), desc(schema.phonebookContacts.id))
+      .limit(options.limit)
+      .offset(options.offset);
+    return { contacts, total: Number(countRow?.total ?? 0) };
   }
 
   async getContact(id: number): Promise<schema.PhonebookContact | undefined> {

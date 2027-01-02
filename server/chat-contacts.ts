@@ -24,11 +24,17 @@ function parseLimit(value: unknown): number {
   return Math.min(limit, MAX_LIMIT);
 }
 
+function parseOffset(value: unknown): number {
+  const offset = parseInt(String(value ?? ""), 10);
+  return Number.isFinite(offset) && offset > 0 ? offset : 0;
+}
+
 export function registerChatContactRoutes(app: Express) {
   app.get("/api/chat-contacts", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const userId = effectiveUserId(req);
       const limit = parseLimit(req.query.limit);
+      const offset = parseOffset(req.query.offset);
       const term = String(req.query.search ?? "").trim();
       const channelId = parseInt(String(req.query.channelId ?? ""), 10);
       const hasChannel = Number.isFinite(channelId) && channelId > 0;
@@ -69,8 +75,8 @@ export function registerChatContactRoutes(app: Express) {
         JOIN channels ch ON ch.id = ct.channel_id
         LEFT JOIN users a ON a.id = ct.assigned_to
         WHERE ct.user_id = ${userId} ${channelClause} ${searchClause}
-        ORDER BY COALESCE(ct.last_message_at, ct.created_at) DESC NULLS LAST
-        LIMIT ${limit}
+        ORDER BY COALESCE(ct.last_message_at, ct.created_at) DESC NULLS LAST, ct.id DESC
+        LIMIT ${limit} OFFSET ${offset}
       `);
 
       const rows = ((result as any).rows ?? []) as Array<Record<string, unknown>>;
@@ -105,8 +111,13 @@ export function registerChatContactRoutes(app: Express) {
         }
       }
 
+      const hasMore = offset + rows.length < total;
       res.json({
         total,
+        limit,
+        offset,
+        hasMore,
+        nextOffset: hasMore ? offset + rows.length : null,
         contacts: rows.map((row) => ({
           id: Number(row.id),
           channelId: Number(row.channelId),

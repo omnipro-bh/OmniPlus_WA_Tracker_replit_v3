@@ -4290,23 +4290,34 @@ export function registerRoutes(app: Express) {
   // PHONEBOOKS
   // ============================================================================
 
+  // Phonebook contacts are paginated so a phonebook with thousands of contacts
+  // never returns its whole payload in one response.
+  const PHONEBOOK_CONTACTS_DEFAULT_LIMIT = 100;
+  const PHONEBOOK_CONTACTS_MAX_LIMIT = 200;
+  const parsePhonebookContactsLimit = (value: unknown): number => {
+    const limit = parseInt(String(value ?? ""), 10);
+    if (!Number.isFinite(limit) || limit <= 0) return PHONEBOOK_CONTACTS_DEFAULT_LIMIT;
+    return Math.min(limit, PHONEBOOK_CONTACTS_MAX_LIMIT);
+  };
+  const parsePhonebookContactsOffset = (value: unknown): number => {
+    const offset = parseInt(String(value ?? ""), 10);
+    return Number.isFinite(offset) && offset > 0 ? offset : 0;
+  };
+
   // Get phonebooks
   app.get("/api/phonebooks", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const effectiveUserId = getEffectiveUserId(req);
       const phonebooks = await storage.getPhonebooksForUser(effectiveUserId);
-      
-      // Include contact count for each phonebook
-      const phonebooksWithCount = await Promise.all(
-        phonebooks.map(async (phonebook) => {
-          const contacts = await storage.getContactsForPhonebook(phonebook.id);
-          return {
-            ...phonebook,
-            contactCount: contacts.length,
-          };
-        })
+      const contactCounts = await storage.getContactCountsForPhonebooks(
+        phonebooks.map((phonebook) => phonebook.id)
       );
-      
+
+      const phonebooksWithCount = phonebooks.map((phonebook) => ({
+        ...phonebook,
+        contactCount: contactCounts.get(phonebook.id) ?? 0,
+      }));
+
       res.json(phonebooksWithCount);
     } catch (error: any) {
       console.error("Get phonebooks error:", error);
@@ -4388,7 +4399,7 @@ export function registerRoutes(app: Express) {
     res.send(sampleCSV);
   });
 
-  // Get single phonebook with contacts
+  // Get single phonebook metadata (contacts are paginated via /contacts)
   app.get("/api/phonebooks/:id", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const effectiveUserId = getEffectiveUserId(req);
@@ -4399,11 +4410,10 @@ export function registerRoutes(app: Express) {
         return res.status(404).json({ error: "Phonebook not found" });
       }
 
-      const contacts = await storage.getContactsForPhonebook(phonebookId);
-      
+      const contactCounts = await storage.getContactCountsForPhonebooks([phonebookId]);
       res.json({
         ...phonebook,
-        contacts,
+        contactCount: contactCounts.get(phonebookId) ?? 0,
       });
     } catch (error: any) {
       console.error("Get phonebook error:", error);
@@ -4537,7 +4547,7 @@ export function registerRoutes(app: Express) {
   // PHONEBOOK CONTACTS
   // ============================================================================
 
-  // Get contacts for a phonebook
+  // Get contacts for a phonebook (paginated, optional search by phone/name)
   app.get("/api/phonebooks/:id/contacts", requireAuth, async (req: AuthRequest, res: Response) => {
     try {
       const effectiveUserId = getEffectiveUserId(req);
@@ -4548,8 +4558,23 @@ export function registerRoutes(app: Express) {
         return res.status(404).json({ error: "Phonebook not found" });
       }
 
-      const contacts = await storage.getContactsForPhonebook(phonebookId);
-      res.json(contacts);
+      const limit = parsePhonebookContactsLimit(req.query.limit);
+      const offset = parsePhonebookContactsOffset(req.query.offset);
+      const search = String(req.query.search ?? "").trim();
+      const { contacts, total } = await storage.getContactsPage(phonebookId, {
+        limit,
+        offset,
+        search,
+      });
+      const hasMore = offset + contacts.length < total;
+      res.json({
+        contacts,
+        total,
+        limit,
+        offset,
+        hasMore,
+        nextOffset: hasMore ? offset + contacts.length : null,
+      });
     } catch (error: any) {
       console.error("Get contacts error:", error);
       res.status(500).json({ error: "Failed to fetch contacts" });
@@ -4568,11 +4593,10 @@ export function registerRoutes(app: Express) {
 
       // Check phonebook limit
       const limit = await getPhonebookLimit(req.userId!);
-      console.log(`[Add Contact] User ${req.userId} phonebook ${phonebookId} limit:`, limit);
       if (limit !== null) {
-        const currentContacts = await storage.getContactsForPhonebook(phonebookId);
-        console.log(`[Add Contact] Current contacts: ${currentContacts.length}, Limit: ${limit}`);
-        if (currentContacts.length >= limit) {
+        const contactCounts = await storage.getContactCountsForPhonebooks([phonebookId]);
+        const currentCount = contactCounts.get(phonebookId) ?? 0;
+        if (currentCount >= limit) {
           return res.status(400).json({ 
             error: `Phonebook limit reached. Your plan allows a maximum of ${limit} contacts per phonebook.`
           });

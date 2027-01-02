@@ -435,6 +435,8 @@ test("secondsToIso converts WHAPI Unix seconds", () => {
 
 test("parseChatFilter accepts the sidebar tabs and defaults to all", () => {
   assert.equal(parseChatFilter("all"), "all");
+  assert.equal(parseChatFilter("unread"), "unread");
+  assert.equal(parseChatFilter(" Unread "), "unread");
   assert.equal(parseChatFilter("mine"), "mine");
   assert.equal(parseChatFilter("unassigned"), "unassigned");
   assert.equal(parseChatFilter("resolved"), "resolved");

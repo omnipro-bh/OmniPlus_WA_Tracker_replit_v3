@@ -1556,13 +1556,16 @@ export type ChatStatus = "open" | "resolved";
 /**
  * Sidebar filter (Stage 2):
  * - all:        every open 1:1 conversation (resolved chats live in their own tab)
+ * - unread:     conversations with at least one unread inbound message (any status)
  * - mine:       open 1:1 conversations assigned to the signed-in user
  * - unassigned: open 1:1 conversations with no assignee
  * - resolved:   resolved 1:1 conversations
  * - groups:     group chats (isolated from the 1:1 tabs)
+ * - chatbot:    conversations where the bot is active and sent the last real message
  */
 export type ChatFilter =
   | "all"
+  | "unread"
   | "mine"
   | "unassigned"
   | "resolved"
@@ -1571,6 +1574,7 @@ export type ChatFilter =
 
 export const CHAT_FILTERS: readonly ChatFilter[] = [
   "all",
+  "unread",
   "mine",
   "unassigned",
   "resolved",

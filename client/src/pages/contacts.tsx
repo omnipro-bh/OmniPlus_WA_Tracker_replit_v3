@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import { useQuery, useInfiniteQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
-import { Search, Users, Download } from "lucide-react";
+import { Loader2, Search, Users, Download } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -48,11 +48,16 @@ type ChatContact = {
 type ChatContactsResponse = {
   contacts: ChatContact[];
   total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  nextOffset: number | null;
 };
 
 type Channel = { id: number; label: string };
 
 const SEARCH_DEBOUNCE_MS = 300;
+const CONTACTS_PAGE_SIZE = 100;
 
 export default function Contacts() {
   const { toast } = useToast();
@@ -96,24 +101,36 @@ export default function Contacts() {
     queryKey: ["/api/channels"],
   });
 
-  const params = new URLSearchParams();
-  if (debouncedSearch) params.set("search", debouncedSearch);
-  if (channelId !== "all") params.set("channelId", channelId);
-  const queryString = params.toString();
-
-  const { data, isLoading } = useQuery<ChatContactsResponse>({
+  const {
+    data: contactsPages,
+    isLoading,
+    hasNextPage,
+    fetchNextPage,
+    isFetchingNextPage,
+  } = useInfiniteQuery<ChatContactsResponse>({
     queryKey: ["/api/chat-contacts", debouncedSearch, channelId],
-    queryFn: async () => {
-      const res = await fetch(`/api/chat-contacts${queryString ? `?${queryString}` : ""}`, {
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams();
+      if (debouncedSearch) params.set("search", debouncedSearch);
+      if (channelId !== "all") params.set("channelId", channelId);
+      params.set("limit", String(CONTACTS_PAGE_SIZE));
+      params.set("offset", String(pageParam));
+      const res = await fetch(`/api/chat-contacts?${params.toString()}`, {
         credentials: "include",
       });
       if (!res.ok) throw new Error("Failed to load contacts");
       return res.json();
     },
+    initialPageParam: 0,
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore ? lastPage.nextOffset ?? lastPage.offset + lastPage.contacts.length : undefined,
   });
 
-  const contacts = data?.contacts ?? [];
-  const total = data?.total ?? 0;
+  const contacts = useMemo(
+    () => contactsPages?.pages.flatMap((page) => page.contacts) ?? [],
+    [contactsPages]
+  );
+  const total = contactsPages?.pages[0]?.total ?? 0;
 
   return (
     <div className="space-y-6">
@@ -269,10 +286,30 @@ export default function Contacts() {
                   ))}
                 </TableBody>
               </Table>
-              {total > contacts.length && (
-                <p className="pt-3 text-xs text-muted-foreground">
-                  Showing {contacts.length} of {total}. Narrow the search to see more.
-                </p>
+              {contacts.length > 0 && (
+                <div className="flex flex-col items-center gap-2 pt-3 sm:flex-row sm:justify-between">
+                  <p className="text-xs text-muted-foreground">
+                    Showing {contacts.length} of {total}
+                  </p>
+                  {hasNextPage && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => fetchNextPage()}
+                      disabled={isFetchingNextPage}
+                      data-testid="button-contacts-load-more"
+                    >
+                      {isFetchingNextPage ? (
+                        <>
+                          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                          Loading…
+                        </>
+                      ) : (
+                        "Load more"
+                      )}
+                    </Button>
+                  )}
+                </div>
               )}
             </div>
           )}

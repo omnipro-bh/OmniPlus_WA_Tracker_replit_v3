@@ -119,6 +119,10 @@ const DEFAULT_PAGE_SIZE = 50;
 // "Load More" widens the window past the default; cap it so a single request
 // never pulls an unbounded number of rows.
 const MAX_PAGE_SIZE = 1000;
+// Conversation list pagination. The page size stays bounded (200 max) so a
+// tenant with thousands of chats still fetches a small first payload.
+const DEFAULT_CHATS_PAGE_SIZE = 50;
+const MAX_CHATS_PAGE_SIZE = 200;
 // WHAPI media ids look like "abc123-1a2b-3c4d"; the pattern also blocks path tricks.
 const MEDIA_ID_PATTERN = /^[A-Za-z0-9]+-[0-9a-fA-F-]+$/;
 
@@ -164,6 +168,17 @@ async function sendInboxMessage(channel: Channel, phone: string, message: Outbou
 function parseOptionalId(value: unknown): number | null {
   const id = parseInt(String(value ?? ""), 10);
   return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+function parseChatsLimit(value: unknown): number {
+  const limit = parseInt(String(value ?? ""), 10);
+  if (!Number.isFinite(limit) || limit <= 0) return DEFAULT_CHATS_PAGE_SIZE;
+  return Math.min(limit, MAX_CHATS_PAGE_SIZE);
+}
+
+function parseOffset(value: unknown): number {
+  const offset = parseInt(String(value ?? ""), 10);
+  return Number.isFinite(offset) && offset > 0 ? offset : 0;
 }
 
 const INBOX_MEDIA_EXTENSIONS: Record<string, string> = {
@@ -1038,6 +1053,7 @@ async function applyInboxEventEdit(
 /** Sidebar counters for the filter tabs (same join as the list). */
 export interface InboxChatCounts {
   all: number;
+  unread: number;
   mine: number;
   unassigned: number;
   resolved: number;
@@ -1060,6 +1076,104 @@ export interface InboxChatCounts {
 function allowedChannelsSql(column: string, ids: number[] | null | undefined): SQL {
   if (!ids || ids.length === 0) return sql``;
   return sql`AND ${sql.raw(column)} IN (${sql.join(ids.map((id) => sql`${id}`), sql`, `)})`;
+}
+
+/**
+ * Group classification fallback for legacy rows saved before the webhook set
+ * is_group: stored group ids are digits-only and either longer than E.164's
+ * 15-digit max or use WhatsApp's `120363…` group prefix.
+ *
+ * Expects the query aliases `ct` (chat_contacts) and `l` (last message).
+ */
+function inboxIsGroupSql(resolvedPhone: SQL): SQL {
+  return sql`(
+    COALESCE(ct.is_group, false) = true
+    OR COALESCE(${resolvedPhone}, '') ~ '^[0-9]{16,}$'
+    OR COALESCE(${resolvedPhone}, '') ~ '^120363[0-9]{6,}$'
+  )`;
+}
+
+/**
+ * Command-palette search clause shared by the conversation list and the tab
+ * counts so a filtered tab badge always matches the list it represents.
+ * Expects aliases `ct` (chat_contacts), `l` (last message CTE) and `a`
+ * (assigned user); `ct`/`l` must expose contact_name and channel/phone.
+ */
+function inboxSearchSql(search: InboxSearch, userId: number, identityId: number): SQL {
+  const likePattern = (value: string) =>
+    `%${value.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+  const clauses: SQL[] = [];
+  if (search.text) {
+    const term = likePattern(search.text);
+    const digits = search.text.replace(/\D/g, "");
+    clauses.push(sql`(
+      COALESCE(ct.contact_name, l.contact_name) ILIKE ${term}
+      ${digits ? sql`OR COALESCE(ct.contact_phone, l.contact_phone) LIKE ${likePattern(digits)}` : sql``}
+    )`);
+  }
+  if (search.name) {
+    clauses.push(sql`COALESCE(ct.contact_name, l.contact_name) ILIKE ${likePattern(search.name)}`);
+  }
+  if (search.label) {
+    // Message-only conversations have no `chat_contacts` row, so they cannot
+    // carry a label — the EXISTS naturally excludes them.
+    clauses.push(sql`EXISTS (
+      SELECT 1 FROM chat_labels cl
+      JOIN labels lb ON lb.id = cl.label_id
+      WHERE cl.chat_contact_id = ct.id
+        AND lb.name ILIKE ${likePattern(search.label)}
+    )`);
+  }
+  if (search.agent) {
+    clauses.push(
+      search.agent.trim().toLowerCase() === "me"
+        ? sql`ct.assigned_to = ${identityId}`
+        : sql`a.name ILIKE ${likePattern(search.agent)}`
+    );
+  }
+  if (search.message) {
+    clauses.push(sql`EXISTS (
+      SELECT 1 FROM chat_messages sm
+      WHERE sm.user_id = ${userId}
+        AND sm.channel_id = COALESCE(ct.channel_id, l.channel_id)
+        AND sm.contact_phone = COALESCE(ct.contact_phone, l.contact_phone)
+        AND sm.content ILIKE ${likePattern(search.message)}
+    )`);
+  }
+  return clauses.length > 0 ? sql`AND ${sql.join(clauses, sql` AND `)}` : sql``;
+}
+
+/**
+ * Filter predicate shared by the list query and tab counts.
+ * Expects aliases `ct`, `l`, `bl` and `un`.
+ */
+function inboxFilterSql(filter: ChatFilter | null, identityId: number): SQL {
+  if (filter === null) return sql`TRUE`;
+  const resolvedPhone = sql`COALESCE(ct.contact_phone, l.contact_phone)`;
+  const isGroupExpr = inboxIsGroupSql(resolvedPhone);
+  const notGroup = sql`(${isGroupExpr}) = false`;
+  const statusExpr = sql`COALESCE(ct.status, 'open')`;
+  switch (filter) {
+    case "groups":
+      return isGroupExpr;
+    case "chatbot":
+      // Bot is still handling it AND the most recent real message (ignoring
+      // private notes and call logs) was sent by the bot — never a human.
+      return sql`COALESCE(ct.is_bot_active, false) = true AND ${notGroup} AND COALESCE(bl.sender, '') = 'bot'`;
+    case "resolved":
+      return sql`${statusExpr} = 'resolved' AND ${notGroup}`;
+    case "unassigned":
+      return sql`${statusExpr} = 'open' AND ct.assigned_to IS NULL AND ${notGroup}`;
+    case "mine":
+      return sql`${statusExpr} = 'open' AND ct.assigned_to = ${identityId} AND ${notGroup}`;
+    case "unread":
+      // Matches the sidebar Unread tab: any conversation with unread inbound
+      // messages, regardless of open/resolved or group state.
+      return sql`COALESCE(un.unread_count, 0) > 0`;
+    case "all":
+    default:
+      return sql`${statusExpr} = 'open' AND ${notGroup}`;
+  }
 }
 
 async function loadUnreadTotal(
@@ -1099,8 +1213,9 @@ async function loadUnreadTotal(
 }
 
 /**
- * Count each filter tab. Kept as its own light query: the list query computes
- * the per-row unread count, which the counters do not need.
+ * Count each filter tab for the current search/routing scope. The counts are
+ * computed across every conversation (not just the loaded page) so the tab
+ * badges stay accurate while the list is paginated.
  */
 async function loadChatCounts(
   userId: number,
@@ -1109,13 +1224,16 @@ async function loadChatCounts(
   allowedChannelIds?: number[] | null,
   scopeAccess?: ChatScopeAccess | null,
   departmentId: number | null = null,
-  branchId: number | null = null
+  branchId: number | null = null,
+  search: InboxSearch = EMPTY_INBOX_SEARCH
 ): Promise<InboxChatCounts> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
+  const unreadFilter = channelId ? sql`AND u.channel_id = ${channelId}` : sql``;
   const botMessageFilter = channelId ? sql`AND b.channel_id = ${channelId}` : sql``;
   const allowedMsg = allowedChannelsSql("m.channel_id", allowedChannelIds);
   const allowedBotMsg = allowedChannelsSql("b.channel_id", allowedChannelIds);
+  const allowedUnread = allowedChannelsSql("u.channel_id", allowedChannelIds);
   const allowedCt = allowedChannelsSql("ct.channel_id", allowedChannelIds);
   const restrictedScope =
     scopeAccess != null && !scopeAccess.unrestricted && scopeAccess.scope !== "all";
@@ -1129,19 +1247,33 @@ async function loadChatCounts(
     branchId != null
       ? sql`AND ${branchHierarchyCondition(branchId, userId, "ct")}`
       : sql``;
+  const searchClause = inboxSearchSql(search, userId, identityId);
+  const filterSqls: Array<[keyof InboxChatCounts, SQL]> = [
+    ["all", inboxFilterSql("all", identityId)],
+    ["unread", inboxFilterSql("unread", identityId)],
+    ["mine", inboxFilterSql("mine", identityId)],
+    ["unassigned", inboxFilterSql("unassigned", identityId)],
+    ["resolved", inboxFilterSql("resolved", identityId)],
+    ["groups", inboxFilterSql("groups", identityId)],
+    ["chatbot", inboxFilterSql("chatbot", identityId)],
+  ];
 
   const result = await db.execute(sql`
-    WITH last AS (
+    -- MATERIALIZED is intentional: without it PostgreSQL inlines these CTEs
+    -- into the FULL OUTER JOIN and re-runs the bot_last sort / unread aggregate
+    -- once per conversation (seconds per request on a 240k-message inbox).
+    WITH last AS MATERIALIZED (
       SELECT DISTINCT ON (m.channel_id, m.contact_phone)
         m.channel_id,
-        m.contact_phone
+        m.contact_phone,
+        m.contact_name
       FROM chat_messages m
       WHERE m.user_id = ${userId} ${messageFilter} ${allowedMsg}
       ORDER BY m.channel_id, m.contact_phone, m.created_at DESC, m.id DESC
     ),
     -- Mirrors the list query's "bot_last": the last real message per chat,
     -- ignoring private notes and call logs.
-    bot_last AS (
+    bot_last AS MATERIALIZED (
       SELECT DISTINCT ON (b.channel_id, b.contact_phone)
         b.channel_id,
         b.contact_phone,
@@ -1152,61 +1284,48 @@ async function loadChatCounts(
         AND COALESCE(b.message_type, '') NOT IN ('call', 'note')
       ORDER BY b.channel_id, b.contact_phone, b.created_at DESC, b.id DESC
     ),
-    contacts AS (
+    unread AS MATERIALIZED (
       SELECT
-        ct.channel_id,
-        ct.contact_phone,
-        ct.status,
-        ct.assigned_to,
-        ct.department_id,
-        ct.branch_id,
-        -- Same group fallback as the list query: repair-by-read for legacy rows
-        -- that were saved with is_group=false before group detection existed.
-        (
-          COALESCE(ct.is_group, false) = true
-          OR ct.contact_phone ~ '^[0-9]{16,}$'
-          OR ct.contact_phone ~ '^120363[0-9]{6,}$'
-        ) AS is_group,
-        ct.is_bot_active
+        u.channel_id,
+        u.contact_phone,
+        COUNT(*)::int AS unread_count
+      FROM chat_messages u
+      WHERE u.user_id = ${userId} ${unreadFilter} ${allowedUnread}
+        AND u.direction = 'in'
+        AND u.read_at IS NULL
+      GROUP BY u.channel_id, u.contact_phone
+    ),
+    contacts AS (
+      SELECT ct.*
       FROM chat_contacts ct
       WHERE ct.user_id = ${userId} ${contactFilter} ${allowedCt} ${scopeCt}
     )
     SELECT
-      COUNT(*) FILTER (
-        WHERE COALESCE(ct.status, 'open') = 'open' AND COALESCE(ct.is_group, false) = false
-      )::int AS "all",
-      COUNT(*) FILTER (
-        WHERE COALESCE(ct.status, 'open') = 'open'
-          AND ct.assigned_to = ${identityId}
-          AND COALESCE(ct.is_group, false) = false
-      )::int AS "mine",
-      COUNT(*) FILTER (
-        WHERE COALESCE(ct.status, 'open') = 'open'
-          AND ct.assigned_to IS NULL
-          AND COALESCE(ct.is_group, false) = false
-      )::int AS "unassigned",
-      COUNT(*) FILTER (
-        WHERE COALESCE(ct.status, 'open') = 'resolved' AND COALESCE(ct.is_group, false) = false
-      )::int AS "resolved",
-      COUNT(*) FILTER (WHERE ct.is_group = true)::int AS "groups",
-      COUNT(*) FILTER (
-        WHERE COALESCE(ct.is_bot_active, false) = true
-          AND COALESCE(ct.is_group, false) = false
-          AND COALESCE(bl.sender, '') = 'bot'
-      )::int AS "chatbot"
+      ${sql.join(
+        filterSqls.map(
+          ([key, filterSql]) =>
+            sql`COUNT(*) FILTER (WHERE ${filterSql})::int AS ${sql.raw(`"${key}"`)}`
+        ),
+        sql`, `
+      )}
     FROM contacts ct
     FULL OUTER JOIN last l
       ON l.channel_id = ct.channel_id
      AND l.contact_phone = ct.contact_phone
+    LEFT JOIN unread un
+      ON un.channel_id = COALESCE(l.channel_id, ct.channel_id)
+     AND un.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
     LEFT JOIN bot_last bl
       ON bl.channel_id = COALESCE(l.channel_id, ct.channel_id)
      AND bl.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
-    WHERE TRUE ${scopeOuter} ${departmentFilter} ${branchFilter}
+    LEFT JOIN users a ON a.id = ct.assigned_to
+    WHERE TRUE ${scopeOuter} ${departmentFilter} ${branchFilter} ${searchClause}
   `);
 
   const row = (((result as any).rows ?? []) as Array<Record<string, unknown>>)[0] ?? {};
   return {
     all: Number(row.all ?? 0),
+    unread: Number(row.unread ?? 0),
     mine: Number(row.mine ?? 0),
     unassigned: Number(row.unassigned ?? 0),
     resolved: Number(row.resolved ?? 0),
@@ -1232,8 +1351,10 @@ async function loadDbConversations(
   search: InboxSearch = EMPTY_INBOX_SEARCH,
   allowedChannelIds?: number[] | null,
   branchId: number | null = null,
-  scopeAccess?: ChatScopeAccess | null
-): Promise<InboxConversation[]> {
+  scopeAccess?: ChatScopeAccess | null,
+  limit: number = DEFAULT_CHATS_PAGE_SIZE,
+  offset: number = 0
+): Promise<{ conversations: InboxConversation[]; hasMore: boolean }> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
   const unreadFilter = channelId ? sql`AND u.channel_id = ${channelId}` : sql``;
@@ -1246,17 +1367,8 @@ async function loadDbConversations(
     scopeAccess != null && !scopeAccess.unrestricted && scopeAccess.scope !== "all";
   const scopeCt = restrictedScope ? chatScopeSql(scopeAccess!, "ct") : sql``;
   const scopeOuter = restrictedScope ? sql`AND ct.contact_phone IS NOT NULL` : sql``;
-  const statusExpr = sql`COALESCE(ct.status, 'open')`;
-  // Group classification fallback for legacy rows saved before the webhook set
-  // is_group: stored group ids are digits-only and either longer than E.164's
-  // 15-digit max or use WhatsApp's `120363…` group prefix.
   const resolvedPhone = sql`COALESCE(ct.contact_phone, l.contact_phone)`;
-  const isGroupExpr = sql`(
-    COALESCE(ct.is_group, false) = true
-    OR COALESCE(${resolvedPhone}, '') ~ '^[0-9]{16,}$'
-    OR COALESCE(${resolvedPhone}, '') ~ '^120363[0-9]{6,}$'
-  )`;
-  const notGroup = sql`(${isGroupExpr}) = false`;
+  const isGroupExpr = inboxIsGroupSql(resolvedPhone);
   const departmentFilter =
     departmentId != null ? sql`AND ct.department_id = ${departmentId}` : sql``;
   // Branch filter expands the full Branch -> Department -> Agent hierarchy,
@@ -1265,75 +1377,16 @@ async function loadDbConversations(
     branchId != null
       ? sql`AND ${branchHierarchyCondition(branchId, userId, "ct")}`
       : sql``;
-  const filterClause =
-    filter === null
-      ? sql`TRUE`
-      : filter === "groups"
-        ? isGroupExpr
-        : filter === "chatbot"
-          ? // Bot is still handling it AND the most recent real message (ignoring
-            // private notes and call logs) was sent by the bot — never a human.
-            sql`COALESCE(ct.is_bot_active, false) = true AND ${notGroup} AND COALESCE(bl.sender, '') = 'bot'`
-          : filter === "resolved"
-            ? sql`${statusExpr} = 'resolved' AND ${notGroup}`
-            : filter === "unassigned"
-              ? sql`${statusExpr} = 'open' AND ct.assigned_to IS NULL AND ${notGroup}`
-              : filter === "mine"
-                ? sql`${statusExpr} = 'open' AND ct.assigned_to = ${identityId} AND ${notGroup}`
-                : sql`${statusExpr} = 'open' AND ${notGroup}`;
-
+  const filterClause = inboxFilterSql(filter, identityId);
   // Command-palette search. Each clause is AND-ed with the tab filter, so
   // `label:VIP` inside the "Mine" tab narrows that tab instead of escaping it.
   // Values are always bound parameters; only the wildcards are escaped.
-  const likePattern = (value: string) =>
-    `%${value.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
-  const searchClauses: SQL[] = [];
-  if (search.text) {
-    const term = likePattern(search.text);
-    const digits = search.text.replace(/\D/g, "");
-    searchClauses.push(sql`(
-      COALESCE(ct.contact_name, l.contact_name) ILIKE ${term}
-      ${digits ? sql`OR COALESCE(ct.contact_phone, l.contact_phone) LIKE ${likePattern(digits)}` : sql``}
-    )`);
-  }
-  if (search.name) {
-    searchClauses.push(
-      sql`COALESCE(ct.contact_name, l.contact_name) ILIKE ${likePattern(search.name)}`
-    );
-  }
-  if (search.label) {
-    // Message-only conversations have no `chat_contacts` row, so they cannot
-    // carry a label — the EXISTS naturally excludes them.
-    searchClauses.push(sql`EXISTS (
-      SELECT 1 FROM chat_labels cl
-      JOIN labels lb ON lb.id = cl.label_id
-      WHERE cl.chat_contact_id = ct.id
-        AND lb.name ILIKE ${likePattern(search.label)}
-    )`);
-  }
-  if (search.agent) {
-    searchClauses.push(
-      search.agent.trim().toLowerCase() === "me"
-        ? sql`ct.assigned_to = ${identityId}`
-        : sql`a.name ILIKE ${likePattern(search.agent)}`
-    );
-  }
-  if (search.message) {
-    searchClauses.push(sql`EXISTS (
-      SELECT 1 FROM chat_messages sm
-      WHERE sm.user_id = ${userId}
-        AND sm.channel_id = COALESCE(ct.channel_id, l.channel_id)
-        AND sm.contact_phone = COALESCE(ct.contact_phone, l.contact_phone)
-        AND sm.content ILIKE ${likePattern(search.message)}
-    )`);
-  }
-  const searchClause =
-    searchClauses.length > 0
-      ? sql`AND ${sql.join(searchClauses, sql` AND `)}`
-      : sql``;
+  const searchClause = inboxSearchSql(search, userId, identityId);
 
   const result = await db.execute(sql`
-    WITH last AS (
+    -- See loadChatCounts: keep these CTEs materialized so the bot_last sort and
+    -- unread aggregate run once instead of once per conversation.
+    WITH last AS MATERIALIZED (
       SELECT DISTINCT ON (m.channel_id, m.contact_phone)
         m.channel_id,
         m.contact_phone,
@@ -1349,7 +1402,7 @@ async function loadDbConversations(
     -- Last message that actually represents the conversation: private notes
     -- and call logs are ignored so an internal note after a bot reply does not
     -- drop the chat out of the "Chatbot" filter.
-    bot_last AS (
+    bot_last AS MATERIALIZED (
       SELECT DISTINCT ON (b.channel_id, b.contact_phone)
         b.channel_id,
         b.contact_phone,
@@ -1360,7 +1413,7 @@ async function loadDbConversations(
         AND COALESCE(b.message_type, '') NOT IN ('call', 'note')
       ORDER BY b.channel_id, b.contact_phone, b.created_at DESC, b.id DESC
     ),
-    unread AS (
+    unread AS MATERIALIZED (
       SELECT
         u.channel_id,
         u.contact_phone,
@@ -1431,11 +1484,17 @@ async function loadDbConversations(
     LEFT JOIN departments d ON d.id = ct.department_id
     LEFT JOIN branches br ON br.id = ct.branch_id
     WHERE ${filterClause} ${departmentFilter} ${branchFilter} ${searchClause} ${scopeOuter}
-    ORDER BY COALESCE(l.created_at, ct.last_message_at) DESC NULLS LAST
-    LIMIT 200
+    ORDER BY
+      COALESCE(ct.pinned, false) DESC,
+      COALESCE(l.created_at, ct.last_message_at) DESC NULLS LAST,
+      COALESCE(l.channel_id, ct.channel_id) ASC,
+      COALESCE(l.contact_phone, ct.contact_phone) ASC
+    LIMIT ${limit + 1} OFFSET ${offset}
   `);
 
-  const rows = ((result as any).rows ?? []) as Array<Record<string, unknown>>;
+  const allRows = ((result as any).rows ?? []) as Array<Record<string, unknown>>;
+  const hasMore = allRows.length > limit;
+  const rows = allRows.slice(0, limit);
 
   // Labels are a separate small table; load them in one query for the page.
   const contactIds = rows
@@ -1465,7 +1524,7 @@ async function loadDbConversations(
     }
   }
 
-  return rows.map((row) => ({
+  const conversations: InboxConversation[] = rows.map((row) => ({
     channelId: Number(row.channelId),
     channelLabel: String(row.channelLabel ?? ""),
     contactPhone: String(row.contactPhone ?? ""),
@@ -1501,6 +1560,7 @@ async function loadDbConversations(
     mutedUntil: toIsoTimestamp(row.mutedUntil),
     ephemeral: (row.ephemeral as string | null) ?? null,
   }));
+  return { conversations, hasMore };
 }
 
 function channelSendError(channel: Channel, userEmail?: string | null): string | null {
@@ -1707,15 +1767,17 @@ export function registerInboxRoutes(app: Express) {
       const identityId = identityUserId(req);
       // Command-palette search: `label:VIP agent:me message:invoice Ahmed`.
       const search = parseInboxSearch(req.query.search);
+      const limit = parseChatsLimit(req.query.limit);
+      const offset = parseOffset(req.query.offset);
       // `scope=full` returns every conversation (open + resolved + groups) in a
       // single query so the client can switch tabs instantly from cache instead
-      // of re-fetching per filter.
+      // of re-fetching per filter. Still paginated: the caller receives one page.
       const fullScope = String(req.query.scope ?? "").trim().toLowerCase() === "full";
       // Channel-level access: an agent only sees their allowed channels' chats.
       const allowedChannelIds = await resolveAllowedChannelIds(identityId);
       // Chat visibility scope: assigned -> department -> branch -> all.
       const scopeAccess = await loadChatScopeAccess(identityId, userId);
-      const [conversations, counts, unreadTotal] = await Promise.all([
+      const [conversationPage, counts, unreadTotal] = await Promise.all([
         loadDbConversations(
           userId,
           channelId,
@@ -1725,7 +1787,9 @@ export function registerInboxRoutes(app: Express) {
           search,
           allowedChannelIds,
           branchId,
-          scopeAccess
+          scopeAccess,
+          limit,
+          offset
         ),
         loadChatCounts(
           userId,
@@ -1734,13 +1798,25 @@ export function registerInboxRoutes(app: Express) {
           allowedChannelIds,
           scopeAccess,
           departmentId,
-          branchId
+          branchId,
+          search
         ),
         // Global across every connected channel: the sidebar badge is not
         // channel-scoped. It counts distinct unread chats, not messages.
         loadUnreadTotal(userId, allowedChannelIds, scopeAccess),
       ]);
-      res.json({ chats: conversations, filter, counts, unreadTotal, identityId });
+      const hasMore = conversationPage.hasMore;
+      res.json({
+        chats: conversationPage.conversations,
+        filter,
+        counts,
+        unreadTotal,
+        identityId,
+        limit,
+        offset,
+        hasMore,
+        nextOffset: hasMore ? offset + conversationPage.conversations.length : null,
+      });
     } catch (error: any) {
       console.error("[Inbox] List chats error:", error);
       res.status(500).json({ error: "Failed to load conversations" });

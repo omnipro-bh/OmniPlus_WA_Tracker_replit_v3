@@ -1,11 +1,11 @@
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { useQuery, useMutation, useInfiniteQuery } from "@tanstack/react-query";
 import { queryClient, apiRequest } from "@/lib/queryClient";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Papa from "papaparse";
 import type { WaiaTemplate } from "@shared/schema";
 import { normalizeColumnName, templateVariableIndexes } from "@shared/waia-mapping";
 import { useRoute, Link } from "wouter";
-import { ArrowLeft, Plus, Send, Trash2, Edit, FileText, Image, Video, FileType, Upload, X, Download, FileUp, Search } from "lucide-react";
+import { ArrowLeft, Plus, Send, Trash2, Edit, FileText, Image, Video, FileType, Upload, X, Download, FileUp, Search, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
@@ -81,8 +81,20 @@ type Phonebook = {
   name: string;
   description: string | null;
   createdAt: string;
-  contacts: Contact[];
+  contactCount: number;
 };
+
+type PhonebookContactsResponse = {
+  contacts: Contact[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+  nextOffset: number | null;
+};
+
+const PHONEBOOK_CONTACTS_PAGE_SIZE = 100;
+const PB_SEARCH_DEBOUNCE_MS = 300;
 
 // Dropdown sentinel: switches a template variable to a typed static value.
 const CSV_CUSTOM_VALUE_OPTION = "__custom_value__";
@@ -97,6 +109,7 @@ export default function PhonebookDetailPage() {
   const [contactToDelete, setContactToDelete] = useState<Contact | null>(null);
   const [sendDialogOpen, setSendDialogOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   
   // CSV Import state
   const [csvImportDialogOpen, setCsvImportDialogOpen] = useState(false);
@@ -145,11 +158,53 @@ export default function PhonebookDetailPage() {
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
   const [isUploading, setIsUploading] = useState(false);
 
-  // Fetch phonebook with contacts
+  // Fetch phonebook metadata (contacts come from the paginated endpoint)
   const { data: phonebook, isLoading } = useQuery<Phonebook>({
     queryKey: ["/api/phonebooks", phonebookId],
     enabled: !!phonebookId,
   });
+
+  useEffect(() => {
+    const timer = setTimeout(() => setDebouncedSearch(searchQuery.trim()), PB_SEARCH_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [searchQuery]);
+
+  const {
+    data: contactsPages,
+    isLoading: contactsLoading,
+    hasNextPage: hasMoreContacts,
+    fetchNextPage: fetchMoreContacts,
+    isFetchingNextPage: isFetchingMoreContacts,
+  } = useInfiniteQuery<PhonebookContactsResponse>({
+    queryKey: ["/api/phonebooks", phonebookId, "contacts", debouncedSearch],
+    queryFn: async ({ pageParam }) => {
+      const params = new URLSearchParams();
+      params.set("limit", String(PHONEBOOK_CONTACTS_PAGE_SIZE));
+      params.set("offset", String(pageParam));
+      if (debouncedSearch) params.set("search", debouncedSearch);
+      const res = await fetch(
+        `/api/phonebooks/${phonebookId}/contacts?${params.toString()}`,
+        { credentials: "include" }
+      );
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error((data as any).error || "Failed to load contacts");
+      }
+      return (await res.json()) as PhonebookContactsResponse;
+    },
+    initialPageParam: 0,
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore
+        ? lastPage.nextOffset ?? lastPage.offset + lastPage.contacts.length
+        : undefined,
+    enabled: !!phonebookId,
+  });
+
+  const contacts = useMemo(
+    () => contactsPages?.pages.flatMap((page) => page.contacts) ?? [],
+    [contactsPages]
+  );
+  const contactsTotal = contactsPages?.pages[0]?.total ?? phonebook?.contactCount ?? 0;
 
   // Fetch user's active channels
   const { data: channels = [] } = useQuery<any[]>({
@@ -190,12 +245,6 @@ export default function PhonebookDetailPage() {
   const csvMappingValid =
     !!csvPhoneColumn &&
     (csvVariables.length === 0 || csvVariables.every((index) => csvVariableFilled(index)));
-
-  // Filter contacts by search query
-  const filteredContacts = phonebook?.contacts.filter((contact) => 
-    contact.phone.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    contact.name.toLowerCase().includes(searchQuery.toLowerCase())
-  ) || [];
 
   // Delete contact mutation
   const deleteContact = useMutation({
@@ -705,7 +754,7 @@ export default function PhonebookDetailPage() {
                 </p>
               )}
               <p className="text-xs text-tertiary mt-1">
-                {phonebook.contacts.length} contact{phonebook.contacts.length !== 1 ? "s" : ""}
+                {phonebook.contactCount} contact{phonebook.contactCount !== 1 ? "s" : ""}
               </p>
             </div>
             <div className="flex items-center gap-3">
@@ -722,12 +771,12 @@ export default function PhonebookDetailPage() {
         </div>
 
         {/* Send to All Section */}
-        {phonebook.contacts.length > 0 && (
+        {phonebook.contactCount > 0 && (
           <Card className="mb-6">
             <CardHeader>
               <CardTitle className="text-lg">Send to All Contacts</CardTitle>
               <CardDescription>
-                Send the pre-configured messages to all {phonebook.contacts.length} contact{phonebook.contacts.length !== 1 ? "s" : ""} in this phonebook
+                Send the pre-configured messages to all {phonebook.contactCount} contact{phonebook.contactCount !== 1 ? "s" : ""} in this phonebook
               </CardDescription>
             </CardHeader>
             <CardContent>
@@ -777,7 +826,7 @@ export default function PhonebookDetailPage() {
                   Manage contacts and their personalized messages
                 </CardDescription>
               </div>
-              {phonebook.contacts.length > 0 && (
+              {phonebook.contactCount > 0 && (
                 <div className="relative w-64">
                   <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 w-4 h-4 text-muted-foreground" />
                   <Input
@@ -792,7 +841,7 @@ export default function PhonebookDetailPage() {
             </div>
           </CardHeader>
           <CardContent>
-            {phonebook.contacts.length === 0 ? (
+            {phonebook.contactCount === 0 ? (
               <div className="text-center py-12">
                 <p className="text-sm text-muted-foreground mb-4">No contacts in this phonebook yet</p>
                 <Button onClick={handleAddContact} data-testid="button-add-first-contact">
@@ -800,7 +849,12 @@ export default function PhonebookDetailPage() {
                   Add First Contact
                 </Button>
               </div>
-            ) : filteredContacts.length === 0 ? (
+            ) : contacts.length === 0 && (contactsLoading || !debouncedSearch) ? (
+              <div className="flex items-center justify-center py-12 text-sm text-muted-foreground">
+                <Loader2 className="mr-2 h-4 w-4 animate-spin" />
+                Loading contacts…
+              </div>
+            ) : contacts.length === 0 ? (
               <div className="text-center py-12">
                 <p className="text-sm text-muted-foreground">No contacts found matching "{searchQuery}"</p>
               </div>
@@ -818,7 +872,7 @@ export default function PhonebookDetailPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filteredContacts.map((contact) => (
+                    {contacts.map((contact) => (
                       <TableRow key={contact.id} data-testid={`row-contact-${contact.id}`}>
                         <TableCell className="font-mono text-sm" data-testid={`text-phone-${contact.id}`}>
                           {contact.phone}
@@ -880,6 +934,29 @@ export default function PhonebookDetailPage() {
                     ))}
                   </TableBody>
                 </Table>
+                <div className="flex flex-col items-center gap-2 pt-3 sm:flex-row sm:justify-between">
+                  <p className="text-xs text-muted-foreground">
+                    Showing {contacts.length} of {contactsTotal}
+                  </p>
+                  {hasMoreContacts && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => fetchMoreContacts()}
+                      disabled={isFetchingMoreContacts}
+                      data-testid="button-phonebook-contacts-load-more"
+                    >
+                      {isFetchingMoreContacts ? (
+                        <>
+                          <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                          Loading…
+                        </>
+                      ) : (
+                        "Load more"
+                      )}
+                    </Button>
+                  )}
+                </div>
               </div>
             )}
           </CardContent>
@@ -913,7 +990,7 @@ export default function PhonebookDetailPage() {
             <AlertDialogHeader>
               <AlertDialogTitle>Send to All Contacts?</AlertDialogTitle>
               <AlertDialogDescription>
-                This will send personalized messages to all {phonebook.contacts.length} contact{phonebook.contacts.length !== 1 ? "s" : ""} in this phonebook. Messages will be queued and sent according to your bulk sending speed settings.
+                This will send personalized messages to all {phonebook.contactCount} contact{phonebook.contactCount !== 1 ? "s" : ""} in this phonebook. Messages will be queued and sent according to your bulk sending speed settings.
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
