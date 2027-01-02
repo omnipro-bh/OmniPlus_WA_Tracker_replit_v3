@@ -108,7 +108,11 @@ import { pickSendChannel } from "./workflows/send-channel";
 import { checkIpSessionThrottled, recordIpSession, checkMessageThrottled, recordMessage, checkPollThrottled, recordPoll, checkRestartThrottled, recordRestart } from "./chat-rate-limit";
 import { bootstrapSession, handleChatMessage, getChatMessages, getRecentMessages, restartChatSession, endChatSession } from "./workflows/chat-tick";
 import { applyHandover, setChatBotActive, HandoverError } from "./workflows/handover";
-import { resolveAllowedChannelIds } from "./channel-access";
+import {
+  inboundChannelInactiveReason,
+  isInboundChannelActive,
+  resolveAllowedChannelIds,
+} from "./channel-access";
 import {
   isWaiaBillingError,
   publicProviderErrorText,
@@ -13028,6 +13032,64 @@ export function registerRoutes(app: Express) {
         console.log(`[WORKFLOW WEBHOOK] Ignored for user ${workflowRecord.userId}: the account is suspended.`);
         return res.json({ success: true, ignored: "account_suspended" });
       }
+
+      // Resolve the receiving channel and fail closed while it is inactive
+      // (paused/expired/stopped/unauthorized). This runs before any workflow
+      // state writes or execution logs so inactive channels do no work.
+      const whapiChannelId = String(webhookPayload.channel_id ?? "").trim();
+      let inboundChannelId: number | null = null;
+      if (whapiChannelId) {
+        const [matchedChannel] = await db
+          .select({
+            id: schema.channels.id,
+            status: schema.channels.status,
+            authStatus: schema.channels.authStatus,
+            expiresAt: schema.channels.expiresAt,
+            stopped: schema.channels.stopped,
+            whapiStatus: schema.channels.whapiStatus,
+          })
+          .from(schema.channels)
+          .where(
+            and(
+              eq(schema.channels.whapiChannelId, whapiChannelId),
+              eq(schema.channels.userId, workflowRecord.userId)
+            )
+          )
+          .limit(1);
+
+        if (!matchedChannel) {
+          console.log(`[WORKFLOW WEBHOOK] Skipped message for unknown channel ${whapiChannelId}.`);
+          return res.json({ success: true, ignored: "unknown_channel" });
+        }
+
+        const inactiveReason = inboundChannelInactiveReason(matchedChannel);
+        if (inactiveReason) {
+          console.log(
+            `[Inbox] Skipped message for inactive channel ${matchedChannel.id} (${inactiveReason}).`
+          );
+          return res.json({ success: true, ignored: "inactive_channel" });
+        }
+        inboundChannelId = matchedChannel.id;
+      } else {
+        // Legacy/test payloads without channel_id fall back to any active
+        // channel, matching the sender fallback. Still fail closed when none.
+        const userChannels = await db
+          .select({
+            status: schema.channels.status,
+            authStatus: schema.channels.authStatus,
+            expiresAt: schema.channels.expiresAt,
+            stopped: schema.channels.stopped,
+            whapiStatus: schema.channels.whapiStatus,
+          })
+          .from(schema.channels)
+          .where(eq(schema.channels.userId, workflowRecord.userId));
+        if (!userChannels.some((channel) => isInboundChannelActive(channel))) {
+          console.log(
+            `[WORKFLOW WEBHOOK] Skipped message for user ${workflowRecord.userId}: no active channel.`
+          );
+          return res.json({ success: true, ignored: "inactive_channel" });
+        }
+      }
       
       // If workflow is not active, log but don't send responses
       if (!workflowRecord.isActive) {
@@ -13087,24 +13149,8 @@ export function registerRoutes(app: Express) {
       const chatId = incomingMessage.chat_id || "";
       const phone = chatId.split('@')[0]; // Extract phone number before @
 
-      // Resolve the channel that actually received this message from the WHAPI
-      // `channel_id`, so outbound replies go out on the number the customer
-      // messaged (not just the user's first active channel).
-      const whapiChannelId = String(webhookPayload.channel_id ?? "").trim();
-      let inboundChannelId: number | null = null;
-      if (whapiChannelId) {
-        const matched = await db
-          .select({ id: schema.channels.id })
-          .from(schema.channels)
-          .where(
-            and(
-              eq(schema.channels.whapiChannelId, whapiChannelId),
-              eq(schema.channels.userId, activeWorkflow.userId)
-            )
-          )
-          .limit(1);
-        inboundChannelId = matched[0]?.id ?? null;
-      }
+      // `inboundChannelId` was resolved (and gated) from the WHAPI `channel_id`
+      // above, so outbound replies go out on the number the customer messaged.
       
       // CRITICAL: Detect and filter group messages
       // Private chats: xxxx@s.whatsapp.net
@@ -14383,6 +14429,14 @@ export function registerRoutes(app: Express) {
             if (!channel) {
               console.error("[Bulk Webhook] No active channel found for user");
               return res.status(400).json({ error: "No active channel" });
+            }
+
+            const bulkInactiveReason = inboundChannelInactiveReason(channel);
+            if (bulkInactiveReason) {
+              console.log(
+                `[Inbox] Skipped message for inactive channel ${channel.id} (${bulkInactiveReason}).`
+              );
+              return res.json({ success: true, ignored: "inactive_channel" });
             }
             
             // Find target edge for button click (same logic as workflow webhook)

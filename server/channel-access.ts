@@ -140,6 +140,49 @@ export function isAssignableChannel(
   return !!channel && channel.status === "ACTIVE" && channel.authStatus === "AUTHORIZED";
 }
 
+export type InboundChannelState = {
+  status?: string | null;
+  authStatus?: string | null;
+  expiresAt?: Date | string | null;
+  stopped?: boolean | null;
+  whapiStatus?: string | null;
+};
+
+/**
+ * Why an inbound webhook channel should not ingest messages / push, or `null`
+ * when it is active. A channel is active only while ACTIVE + AUTHORIZED, not
+ * stopped, and not past its expiry timestamp. Shared by the Inbox and workflow
+ * webhook handlers so both fail closed for the same channel states.
+ */
+export function inboundChannelInactiveReason(
+  channel: InboundChannelState | null | undefined,
+  now: Date = new Date()
+): string | null {
+  if (!channel) return "missing";
+  if (channel.status !== "ACTIVE") return "not_active";
+  if (channel.authStatus !== "AUTHORIZED") return "not_authorized";
+  if (channel.stopped === true) return "stopped";
+  if (String(channel.whapiStatus ?? "").trim().toLowerCase() === "stopped") return "stopped";
+  if (channel.expiresAt != null) {
+    const expiresAt =
+      channel.expiresAt instanceof Date
+        ? channel.expiresAt
+        : new Date(channel.expiresAt);
+    if (Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() <= now.getTime()) {
+      return "expired";
+    }
+  }
+  return null;
+}
+
+/** True when an inbound webhook channel is active and allowed to store/push. */
+export function isInboundChannelActive(
+  channel: InboundChannelState | null | undefined,
+  now: Date = new Date()
+): boolean {
+  return inboundChannelInactiveReason(channel, now) === null;
+}
+
 /** Pure helper: department ids whose stored channel is not in the assignable set. */
 export function filterStaleDepartmentIds(
   rows: Array<{ id: number; channelId: number | null | undefined }>,

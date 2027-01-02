@@ -82,7 +82,7 @@ import {
   type WhapiInboxMessage,
 } from "./inbox-helpers";
 import { applyNewsletterPollUpdates, ingestNewsletterPayload } from "./newsletters";
-import { resolveAllowedChannelIds } from "./channel-access";
+import { inboundChannelInactiveReason, resolveAllowedChannelIds } from "./channel-access";
 import {
   branchHierarchyCondition,
   chatMatchesScope,
@@ -458,6 +458,17 @@ export async function processWhapiInboxPayload(
   if (!channel || channel.provider !== "whapi") {
     console.warn(`[Inbox] WHAPI webhook for unknown channel: ${whapiChannelId}`);
     return { stored: 0, statuses: 0, reactions: 0, reason: "unknown_channel" };
+  }
+
+  // An inactive channel (paused/expired/stopped/unauthorized) must not ingest
+  // messages or fire push notifications. This sits before every write —
+  // newsletter posts included — so the Inbox and push stay consistent.
+  const inactiveReason = inboundChannelInactiveReason(channel);
+  if (inactiveReason) {
+    console.log(
+      `[Inbox] Skipped message for inactive channel ${channel.id} (${inactiveReason}).`
+    );
+    return { stored: 0, statuses: 0, reactions: 0, reason: "inactive_channel" };
   }
 
   // A suspended (or banned) account stops receiving anything: the channel
