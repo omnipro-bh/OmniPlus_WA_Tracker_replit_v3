@@ -84,6 +84,7 @@ import {
 import { applyNewsletterPollUpdates, ingestNewsletterPayload } from "./newsletters";
 import { resolveAllowedChannelIds } from "./channel-access";
 import {
+  branchHierarchyCondition,
   chatMatchesScope,
   chatScopeForbiddenMessage,
   chatScopeSql,
@@ -1053,9 +1054,17 @@ function allowedChannelsSql(column: string, ids: number[] | null | undefined): S
 async function loadUnreadTotal(
   userId: number,
   allowedChannelIds?: number[] | null,
-  scopeAccess?: ChatScopeAccess | null
+  scopeAccess?: ChatScopeAccess | null,
+  departmentId: number | null = null,
+  branchId: number | null = null
 ): Promise<number> {
   const scopeSql = scopeAccess ? chatScopeSql(scopeAccess, "ct") : sql``;
+  const departmentFilter =
+    departmentId != null ? sql`AND ct.department_id = ${departmentId}` : sql``;
+  const branchFilter =
+    branchId != null
+      ? sql`AND ${branchHierarchyCondition(branchId, userId, "ct")}`
+      : sql``;
   const result = await db.execute(sql`
     SELECT COUNT(DISTINCT (m.channel_id, m.contact_phone))::int AS count
     FROM chat_messages m
@@ -1071,6 +1080,8 @@ async function loadUnreadTotal(
       AND ch.status = 'ACTIVE'
       ${allowedChannelsSql("m.channel_id", allowedChannelIds)}
       ${scopeSql}
+      ${departmentFilter}
+      ${branchFilter}
   `);
   const row = ((result as any).rows ?? [])[0];
   return Number(row?.count ?? 0);
@@ -1085,7 +1096,9 @@ async function loadChatCounts(
   channelId: number | null,
   identityId: number,
   allowedChannelIds?: number[] | null,
-  scopeAccess?: ChatScopeAccess | null
+  scopeAccess?: ChatScopeAccess | null,
+  departmentId: number | null = null,
+  branchId: number | null = null
 ): Promise<InboxChatCounts> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
@@ -1097,6 +1110,14 @@ async function loadChatCounts(
     scopeAccess != null && !scopeAccess.unrestricted && scopeAccess.scope !== "all";
   const scopeCt = restrictedScope ? chatScopeSql(scopeAccess!, "ct") : sql``;
   const scopeOuter = restrictedScope ? sql`AND ct.contact_phone IS NOT NULL` : sql``;
+  // Applied after the FULL OUTER JOIN so message-only conversations (no contact
+  // row, hence no department/branch) are excluded when a routing filter is set.
+  const departmentFilter =
+    departmentId != null ? sql`AND ct.department_id = ${departmentId}` : sql``;
+  const branchFilter =
+    branchId != null
+      ? sql`AND ${branchHierarchyCondition(branchId, userId, "ct")}`
+      : sql``;
 
   const result = await db.execute(sql`
     WITH last AS (
@@ -1126,6 +1147,8 @@ async function loadChatCounts(
         ct.contact_phone,
         ct.status,
         ct.assigned_to,
+        ct.department_id,
+        ct.branch_id,
         -- Same group fallback as the list query: repair-by-read for legacy rows
         -- that were saved with is_group=false before group detection existed.
         (
@@ -1167,7 +1190,7 @@ async function loadChatCounts(
     LEFT JOIN bot_last bl
       ON bl.channel_id = COALESCE(l.channel_id, ct.channel_id)
      AND bl.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
-    WHERE TRUE ${scopeOuter}
+    WHERE TRUE ${scopeOuter} ${departmentFilter} ${branchFilter}
   `);
 
   const row = (((result as any).rows ?? []) as Array<Record<string, unknown>>)[0] ?? {};
@@ -1225,8 +1248,12 @@ async function loadDbConversations(
   const notGroup = sql`(${isGroupExpr}) = false`;
   const departmentFilter =
     departmentId != null ? sql`AND ct.department_id = ${departmentId}` : sql``;
+  // Branch filter expands the full Branch -> Department -> Agent hierarchy,
+  // matching `chat_scope = 'branch'`.
   const branchFilter =
-    branchId != null ? sql`AND ct.branch_id = ${branchId}` : sql``;
+    branchId != null
+      ? sql`AND ${branchHierarchyCondition(branchId, userId, "ct")}`
+      : sql``;
   const filterClause =
     filter === null
       ? sql`TRUE`
@@ -1581,9 +1608,17 @@ export function registerInboxRoutes(app: Express) {
       }
 
       const identityId = identityUserId(req);
+      const departmentId = parseOptionalId(req.query.departmentId);
+      const branchId = parseOptionalId(req.query.branchId);
       const allowedChannelIds = await resolveAllowedChannelIds(identityId);
       const scopeAccess = await loadChatScopeAccess(identityId, userId);
-      const unreadTotal = await loadUnreadTotal(userId, allowedChannelIds, scopeAccess);
+      const unreadTotal = await loadUnreadTotal(
+        userId,
+        allowedChannelIds,
+        scopeAccess,
+        departmentId,
+        branchId
+      );
       if (!cursor) {
         // First poll seeds the cursor: no backlog toasts for messages that
         // arrived while the tab was closed.
@@ -1591,6 +1626,12 @@ export function registerInboxRoutes(app: Express) {
       }
 
       const scopeCt = chatScopeSql(scopeAccess, "ct");
+      const departmentFilter =
+        departmentId != null ? sql`AND ct.department_id = ${departmentId}` : sql``;
+      const branchFilter =
+        branchId != null
+          ? sql`AND ${branchHierarchyCondition(branchId, userId, "ct")}`
+          : sql``;
       const result = await db.execute(sql`
         SELECT
           m.id,
@@ -1615,6 +1656,8 @@ export function registerInboxRoutes(app: Express) {
           AND m.created_at <= ${now}
           ${allowedChannelsSql("m.channel_id", allowedChannelIds)}
           ${scopeCt}
+          ${departmentFilter}
+          ${branchFilter}
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT 25
       `);
@@ -1673,7 +1716,15 @@ export function registerInboxRoutes(app: Express) {
           branchId,
           scopeAccess
         ),
-        loadChatCounts(userId, channelId, identityId, allowedChannelIds, scopeAccess),
+        loadChatCounts(
+          userId,
+          channelId,
+          identityId,
+          allowedChannelIds,
+          scopeAccess,
+          departmentId,
+          branchId
+        ),
         // Global across every connected channel: the sidebar badge is not
         // channel-scoped. It counts distinct unread chats, not messages.
         loadUnreadTotal(userId, allowedChannelIds, scopeAccess),

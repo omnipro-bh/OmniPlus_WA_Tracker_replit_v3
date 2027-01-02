@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert";
+import { sql } from "drizzle-orm";
 
 import {
   DEFAULT_CHAT_SCOPE,
@@ -16,7 +17,9 @@ import {
 // and these tests only exercise matching/fallback helpers.
 process.env.DATABASE_URL ||= "postgresql://test:test@127.0.0.1:5432/test";
 
-const { chatMatchesScope, chatScopeSql } = await import("./chat-scope");
+const { branchHierarchyCondition, chatMatchesScope, chatScopeSql } = await import(
+  "./chat-scope"
+);
 
 test("parseChatScope accepts only the four scopes", () => {
   assert.equal(parseChatScope("assigned"), "assigned");
@@ -175,4 +178,50 @@ test("chatScopeSql is empty only for unrestricted access", () => {
   const chunks = chatScopeSql(restricted).queryChunks;
   assert.ok(chunks.length > 0);
   assert.throws(() => chatScopeSql(restricted, "ct; DROP TABLE x"), /Invalid SQL alias/);
+});
+
+test("branchHierarchyCondition validates its alias and accepts numeric/SQL tenants", () => {
+  assert.ok(branchHierarchyCondition(9, 1, "ct").queryChunks.length > 0);
+  assert.ok(branchHierarchyCondition(9, sql.raw("ct.user_id"), "ct").queryChunks.length > 0);
+  assert.throws(
+    () => branchHierarchyCondition(9, 1, "ct; DROP TABLE x"),
+    /Invalid SQL alias/
+  );
+});
+
+test("branch scope matches departments and agents anywhere in its hierarchy", () => {
+  const branch = {
+    identityUserId: 22,
+    scope: "branch" as const,
+    unrestricted: false,
+    departmentId: 4,
+    branchId: 9,
+    branchDepartmentIds: [4, 6],
+    branchAgentIds: [22, 30],
+  };
+
+  // Agent assigned in a sibling department under the same branch.
+  assert.equal(
+    chatMatchesScope(branch, { assignedTo: 30, departmentId: 6, branchId: 6 }),
+    true
+  );
+  // Department-level assignment under the same branch.
+  assert.equal(
+    chatMatchesScope(branch, { assignedTo: null, departmentId: 6, branchId: null }),
+    true
+  );
+  // Explicit branch assignment is always included.
+  assert.equal(
+    chatMatchesScope(branch, { assignedTo: null, departmentId: null, branchId: 9 }),
+    true
+  );
+  // Department-less agent is excluded unless the chat itself is branch-assigned.
+  assert.equal(
+    chatMatchesScope(branch, { assignedTo: 40, departmentId: null, branchId: null }),
+    false
+  );
+  assert.equal(
+    chatMatchesScope(branch, { assignedTo: 40, departmentId: null, branchId: 11 }),
+    false
+  );
 });

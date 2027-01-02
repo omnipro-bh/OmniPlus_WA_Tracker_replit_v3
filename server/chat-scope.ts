@@ -1,4 +1,4 @@
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, inArray, or, sql, type SQL } from "drizzle-orm";
 import { db } from "./db";
 import { branches, chatContacts, departments, users } from "@shared/schema";
 import {
@@ -20,7 +20,53 @@ export type ChatScopeAccess = {
   unrestricted: boolean;
   departmentId: number | null;
   branchId: number | null;
+  // Resolved branch hierarchy for branch scope: every department under the
+  // branch and every agent whose department belongs to it. Optional so pure
+  // tests/older callers without the lookups still fall back to direct matches.
+  branchDepartmentIds?: number[] | null;
+  branchAgentIds?: number[] | null;
 };
+
+function assertSqlAlias(alias: string): void {
+  if (!/^[a-z_][a-z0-9_]*$/i.test(alias)) {
+    throw new Error("Invalid SQL alias");
+  }
+}
+
+/**
+ * SQL condition for "this chat belongs to the branch hierarchy":
+ * - assigned to the branch itself (`branch_id = :branchId`),
+ * - assigned to a department linked to the branch,
+ * - assigned to an agent whose department is linked to the branch.
+ *
+ * Shared by the Inbox branch filter and `chat_scope = 'branch'` so both expand
+ * the same hierarchy. `tenant` is the owner account id (or a correlated
+ * `<alias>.user_id` expression for existing row predicates).
+ */
+export function branchHierarchyCondition(
+  branchId: number,
+  tenant: number | SQL,
+  alias = "ct"
+): SQL {
+  assertSqlAlias(alias);
+  const column = (name: string) => sql.raw(`${alias}.${name}`);
+  const tenantSql = typeof tenant === "number" ? sql`${tenant}` : tenant;
+  return sql`(
+    ${column("branch_id")} = ${branchId}
+    OR ${column("department_id")} IN (
+      SELECT d.id FROM departments d
+      WHERE d.branch_id = ${branchId}
+        AND d.user_id = ${tenantSql}
+    )
+    OR ${column("assigned_to")} IN (
+      SELECT u.id FROM users u
+      JOIN departments d ON d.id = u.department_id
+      WHERE d.branch_id = ${branchId}
+        AND d.user_id = ${tenantSql}
+        AND (u.parent_user_id = ${tenantSql} OR u.id = ${tenantSql})
+    )
+  )`;
+}
 
 export type ChatScopeSubject = {
   assignedTo: number | null;
@@ -109,12 +155,38 @@ export async function loadChatScopeAccess(
     branchId,
   });
 
+  let branchDepartmentIds: number[] | null = null;
+  let branchAgentIds: number[] | null = null;
+  if (scope === "branch" && branchId != null) {
+    const departmentRows = await db
+      .select({ id: departments.id })
+      .from(departments)
+      .where(and(eq(departments.userId, ownerId), eq(departments.branchId, branchId)));
+    branchDepartmentIds = departmentRows.map((row) => row.id);
+    if (branchDepartmentIds.length > 0) {
+      const agentRows = await db
+        .select({ id: users.id })
+        .from(users)
+        .where(
+          and(
+            inArray(users.departmentId, branchDepartmentIds),
+            or(eq(users.parentUserId, ownerId), eq(users.id, ownerId))
+          )
+        );
+      branchAgentIds = agentRows.map((row) => row.id);
+    } else {
+      branchAgentIds = [];
+    }
+  }
+
   return {
     identityUserId,
     scope,
     unrestricted: false,
     departmentId,
     branchId,
+    branchDepartmentIds,
+    branchAgentIds,
   };
 }
 
@@ -173,7 +245,13 @@ export function chatMatchesScope(
       access.branchId != null &&
       subject.branchId != null &&
       subject.branchId === access.branchId;
-    return departmentMatch || branchMatch;
+    const branchDepartmentMatch =
+      subject.departmentId != null &&
+      (access.branchDepartmentIds?.includes(subject.departmentId) ?? false);
+    const branchAgentMatch =
+      subject.assignedTo != null &&
+      (access.branchAgentIds?.includes(subject.assignedTo) ?? false);
+    return departmentMatch || branchMatch || branchDepartmentMatch || branchAgentMatch;
   }
 
   return false;
@@ -188,15 +266,24 @@ export function chatScopeSql(
   alias = "ct"
 ): SQL {
   if (access.unrestricted || access.scope === "all") return sql``;
-  if (!/^[a-z_][a-z0-9_]*$/i.test(alias)) {
-    throw new Error("Invalid SQL alias");
-  }
+  assertSqlAlias(alias);
 
   const column = (name: string) => sql.raw(`${alias}.${name}`);
   const assigned = sql`${column("assigned_to")} = ${access.identityUserId}`;
 
   if (access.scope === "assigned") {
     return sql`AND ${assigned}`;
+  }
+
+  if (access.scope === "branch" && access.branchId != null) {
+    // Same hierarchy expansion as the Inbox Branch filter: direct branch
+    // assignment, departments in the branch, or agents in those departments.
+    const hierarchy = branchHierarchyCondition(
+      access.branchId,
+      sql.raw(`${alias}.user_id`),
+      alias
+    );
+    return sql`AND (${assigned} OR ${hierarchy})`;
   }
 
   const terms: SQL[] = [assigned];
