@@ -50,6 +50,14 @@ import { useToast } from "@/hooks/use-toast";
 import { useEffectiveUser } from "@/hooks/use-effective-user";
 import { apiRequest, queryClient } from "@/lib/queryClient";
 import { departmentOptionLabel, derivedBranchLabel } from "@shared/routing";
+import {
+  DEFAULT_CHAT_SCOPE,
+  chatScopeOptions,
+  chatScopeShortLabel,
+  resolveEffectiveChatScope,
+  type ChatScope,
+} from "@shared/chat-scope";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
 import { USER_COLORS } from "@/lib/user-colors";
 import { cn } from "@/lib/utils";
 import { format } from "date-fns";
@@ -66,6 +74,7 @@ type Agent = {
   branchId?: number | null;
   branchName?: string | null;
   channelIds?: number[] | null;
+  chatScope?: ChatScope;
 };
 
 type AgentsResponse = {
@@ -74,6 +83,19 @@ type AgentsResponse = {
   inboxAccess: boolean;
   activeCount: number;
 };
+
+function agentChatScopeContext(agent: Agent | null) {
+  return {
+    departmentId: agent?.departmentId ?? null,
+    departmentName: agent?.departmentName ?? null,
+    branchId: agent?.branchId ?? null,
+    branchName: agent?.branchName ?? null,
+  };
+}
+
+function agentEffectiveChatScope(agent: Agent | null): ChatScope {
+  return resolveEffectiveChatScope(agent?.chatScope, agentChatScopeContext(agent));
+}
 
 type Department = {
   id: number;
@@ -1054,6 +1076,7 @@ export default function SettingsTeam() {
   const [removeTarget, setRemoveTarget] = useState<Agent | null>(null);
   const [accessTarget, setAccessTarget] = useState<Agent | null>(null);
   const [accessIds, setAccessIds] = useState<number[]>([]);
+  const [accessScope, setAccessScope] = useState<ChatScope>(DEFAULT_CHAT_SCOPE);
   const [deleteTarget, setDeleteTarget] = useState<Agent | null>(null);
   const [resetTarget, setResetTarget] = useState<Agent | null>(null);
   const [resetPassword, setResetPassword] = useState("");
@@ -1180,12 +1203,21 @@ export default function SettingsTeam() {
     );
 
   const updateAccessMutation = useMutation({
-    mutationFn: async ({ agentId, channelIds: ids }: { agentId: number; channelIds: number[] }) => {
+    mutationFn: async ({
+      agentId,
+      channelIds: ids,
+      chatScope,
+    }: {
+      agentId: number;
+      channelIds: number[];
+      chatScope: ChatScope;
+    }) => {
       // Only send assignable channels; stale/deleted/unauthorized ids from older
       // rows must not block saving a valid selection.
       const validIds = ids.filter((id) => activeChannelIdSet.has(Number(id)));
       const res = await apiRequest("PATCH", `/api/agents/${agentId}`, {
         channelIds: validIds.length > 0 ? validIds : null,
+        chatScope,
       });
       return (await res.json()) as { success: boolean };
     },
@@ -1193,11 +1225,11 @@ export default function SettingsTeam() {
       setAccessTarget(null);
       queryClient.invalidateQueries({ queryKey: AGENTS_KEY });
       queryClient.invalidateQueries({ queryKey: ["/api/chats"] });
-      toast({ title: "Channel access updated" });
+      toast({ title: "Agent access updated" });
     },
     onError: (error: any) => {
       toast({
-        title: "Could not update channel access",
+        title: "Could not update agent access",
         description: error?.error || error?.message || "Please try again.",
         variant: "destructive",
       });
@@ -1244,6 +1276,8 @@ export default function SettingsTeam() {
       });
     },
   });
+
+  const accessScopeOptions = chatScopeOptions(agentChatScopeContext(accessTarget));
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -1498,6 +1532,9 @@ export default function SettingsTeam() {
                         <Building2 className="h-3 w-3" /> {agent.departmentName}
                       </Badge>
                     )}
+                    <Badge variant="outline" className="gap-1">
+                      {chatScopeShortLabel(agentEffectiveChatScope(agent))}
+                    </Badge>
                     <Badge variant="secondary" className="gap-1">
                       {agent.channelIds && agent.channelIds.length > 0
                         ? `${agent.channelIds.length} channel${
@@ -1516,8 +1553,9 @@ export default function SettingsTeam() {
                             activeChannelIdSet.has(Number(id))
                           )
                         );
+                        setAccessScope(agentEffectiveChatScope(agent));
                       }}
-                      aria-label={`Edit channel access for ${agent.name}`}
+                      aria-label={`Edit access for ${agent.name}`}
                     >
                       <Pencil className="h-3.5 w-3.5" /> Access
                     </Button>
@@ -1624,15 +1662,17 @@ export default function SettingsTeam() {
         open={accessTarget !== null}
         onOpenChange={(open) => !open && setAccessTarget(null)}
       >
-        <AlertDialogContent>
+        <AlertDialogContent className="max-h-[90vh] overflow-y-auto">
           <AlertDialogHeader>
-            <AlertDialogTitle>Channel access for {accessTarget?.name}</AlertDialogTitle>
+            <AlertDialogTitle>Access for {accessTarget?.name}</AlertDialogTitle>
             <AlertDialogDescription>
-              Select the channels this agent can see. Leave all unchecked for full access.
+              Choose which channels and chats this agent can see.
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <div className="space-y-2 py-2">
-            <div className="flex flex-wrap gap-2">
+          <div className="space-y-4 py-2">
+            <div className="space-y-2">
+              <p className="text-sm font-medium">Channel access</p>
+              <div className="flex flex-wrap gap-2">
               {channelsLoading ? (
                 <p className="text-xs text-muted-foreground">Loading channels…</p>
               ) : activeChannels.length === 0 ? (
@@ -1692,6 +1732,44 @@ export default function SettingsTeam() {
                   </p>
                 );
               })()}
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-sm font-medium">Chat visibility</p>
+              <RadioGroup
+                value={accessScope}
+                onValueChange={(value) => setAccessScope(value as ChatScope)}
+                className="gap-2"
+              >
+                {accessScopeOptions.map((option) => (
+                  <label
+                    key={option.value}
+                    htmlFor={`access-scope-${option.value}`}
+                    className={cn(
+                      "flex cursor-pointer items-start gap-2 rounded-md border p-2 text-sm",
+                      option.disabled
+                        ? "cursor-not-allowed opacity-60"
+                        : "hover:bg-accent/50",
+                      accessScope === option.value && "border-primary bg-primary/5"
+                    )}
+                  >
+                    <RadioGroupItem
+                      id={`access-scope-${option.value}`}
+                      value={option.value}
+                      disabled={option.disabled}
+                      className="mt-0.5"
+                      data-testid={`access-scope-${option.value}`}
+                    />
+                    <span className="space-y-0.5">
+                      <span className="block font-medium">{option.label}</span>
+                      <span className="block text-xs text-muted-foreground">
+                        {option.description}
+                      </span>
+                    </span>
+                  </label>
+                ))}
+              </RadioGroup>
+            </div>
           </div>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
@@ -1701,6 +1779,7 @@ export default function SettingsTeam() {
                 updateAccessMutation.mutate({
                   agentId: accessTarget.id,
                   channelIds: accessIds,
+                  chatScope: accessScope,
                 })
               }
               disabled={updateAccessMutation.isPending || channelsLoading}

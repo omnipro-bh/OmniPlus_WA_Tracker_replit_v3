@@ -22,6 +22,20 @@ export function agentOptionLabel(agent: AgentHierarchy): string {
   return base;
 }
 
+/**
+ * Second-line hierarchy for compact pickers: "Support (Juffair)" or
+ * "Support", null when the agent has no routing context.
+ */
+export function agentOptionSubLabel(agent: AgentHierarchy): string | null {
+  const department = agent.departmentName?.trim();
+  const branch = agent.branchName?.trim();
+  if (department && branch) return `${department} (${branch})`;
+  if (department) return department;
+  if (branch) return branch;
+  if (agent.isOwner) return "Super Agent";
+  return null;
+}
+
 /** "Support (Juffair)" when a branch is present, otherwise "Support". */
 export function departmentOptionLabel(name: string, branchName?: string | null): string {
   const branch = branchName?.trim();

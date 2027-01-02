@@ -38,6 +38,7 @@ export const bookingCustomFieldTypeEnum = pgEnum("booking_custom_field_type", ["
 export const bookingCalculationOperationEnum = pgEnum("booking_calculation_operation", ["add", "subtract", "multiply", "divide"]);
 export const labelLogOperationEnum = pgEnum("label_log_operation", ["sync", "create", "assign", "remove"]);
 export const labelLogStatusEnum = pgEnum("label_log_status", ["success", "error"]);
+export const chatScopeEnum = pgEnum("chat_scope", ["assigned", "department", "branch", "all"]);
 
 // Booking custom fields — per-user limit (default 5, admin-overridable up to 10)
 export const CUSTOM_FIELDS_DEFAULT_LIMIT = 5;
@@ -86,6 +87,9 @@ export const users = pgTable("users", {
   branchId: integer("branch_id").references((): AnyPgColumn => branches.id, { onDelete: "set null" }),
   // Agent channel access. JSON array of channel ids; null or [] = all channels.
   channelIds: jsonb("channel_ids"),
+  // Agent chat visibility scope. Owners/admins always see all chats; agents
+  // default to their directly assigned chats.
+  chatScope: chatScopeEnum("chat_scope").notNull().default("assigned"),
   // Per-user badge color (hex, e.g. "#E0F2FE"). Null = a deterministic pastel is
   // derived from the user id at render time. Set by the admin / owner via a
   // color picker; used for the initials avatar in the Inbox.

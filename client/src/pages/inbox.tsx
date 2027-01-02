@@ -114,6 +114,7 @@ import { userColorFor, initials } from "@/lib/user-colors";import { tokenizeMent
 import { apiRequest } from "@/lib/queryClient";
 import {
   agentOptionLabel,
+  agentOptionSubLabel,
   buildRoutingFilterGroups,
   departmentOptionLabel,
   routingFilterLabel,
@@ -172,6 +173,23 @@ type Assignee = {
   branchName?: string | null;
   pendingCount?: number;
 };
+
+function AssigneeMenuLabel({ assignee }: { assignee: Assignee }) {
+  const sub = agentOptionSubLabel(assignee);
+  return (
+    <span
+      className="flex min-w-0 flex-1 flex-col py-0.5 text-left"
+      title={agentOptionLabel(assignee)}
+    >
+      <span className="truncate">{assignee.name}</span>
+      {sub && (
+        <span className="truncate text-[11px] leading-tight text-muted-foreground">
+          {sub}
+        </span>
+      )}
+    </span>
+  );
+}
 
 type Department = {
   id: number;
@@ -1150,6 +1168,25 @@ export default function Inbox() {
   const selectedConversation = conversations.find(
     (conversation) => conversation.contactPhone === selectedPhone
   );
+
+  const selectedAssignee =
+    selectedConversation?.assignedTo != null
+      ? assignees.find((a) => a.id === selectedConversation.assignedTo)
+      : undefined;
+  const selectedConversationLabel = selectedAssignee
+    ? agentOptionLabel(selectedAssignee)
+    : selectedConversation?.assignedTo != null
+      ? `${selectedConversation.assignedToName ?? "Former agent"} (former)`
+      : selectedConversation?.departmentName
+        ? branchesEnabled
+          ? departmentOptionLabel(
+              selectedConversation.departmentName,
+              selectedConversation.branchName
+            )
+          : selectedConversation.departmentName
+        : selectedConversation?.branchName
+          ? `Branch: ${selectedConversation.branchName}`
+          : "Unassigned";
 
   // Departments available for the currently selected chat's channel (a department
   // scoped to another channel must not be offered here).
@@ -3453,13 +3490,17 @@ export default function Inbox() {
                   Assign
                 </Button>
               </DropdownMenuTrigger>
-              <DropdownMenuContent align="start" className="max-h-72 overflow-y-auto">
+              <DropdownMenuContent
+                align="start"
+                className="max-h-72 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto"
+              >
                 {assignees.map((assignee) => (
                   <DropdownMenuItem
                     key={assignee.id}
+                    title={agentOptionLabel(assignee)}
                     onSelect={() => bulkActionMutation.mutate({ action: "assign", targetId: assignee.id })}
                   >
-                    {agentOptionLabel(assignee)}
+                    <AssigneeMenuLabel assignee={assignee} />
                   </DropdownMenuItem>
                 ))}
               </DropdownMenuContent>
@@ -3848,6 +3889,7 @@ export default function Inbox() {
                       className="h-8 max-w-[190px] gap-1 px-2 text-xs"
                       disabled={assignMutation.isPending || !selectedConversation}
                       data-testid="select-chat-assignee"
+                      title={selectedConversationLabel}
                     >
                       {selectedConversation?.assignedToName ? (
                         <UserInitialsBadge
@@ -3859,23 +3901,14 @@ export default function Inbox() {
                       ) : (
                         <UserRound className="h-3.5 w-3.5 shrink-0 opacity-70" />
                       )}
-                      <span className="truncate">
-                        {selectedConversation?.assignedToName ??
-                          (selectedConversation?.departmentName
-                            ? branchesEnabled
-                              ? departmentOptionLabel(
-                                  selectedConversation.departmentName,
-                                  selectedConversation.branchName
-                                )
-                              : selectedConversation.departmentName
-                            : selectedConversation?.branchName
-                              ? `Branch: ${selectedConversation.branchName}`
-                              : "Unassigned")}
-                      </span>
+                      <span className="truncate">{selectedConversationLabel}</span>
                       <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
                     </Button>
                   </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="max-h-80 w-60 overflow-y-auto">
+                  <DropdownMenuContent
+                    align="start"
+                    className="max-h-80 w-80 max-w-[calc(100vw-2rem)] overflow-y-auto"
+                  >
                     <DropdownMenuLabel className="text-xs text-muted-foreground">
                       Agents
                     </DropdownMenuLabel>
@@ -3890,6 +3923,7 @@ export default function Inbox() {
                     {assignees.map((assignee) => (
                       <DropdownMenuItem
                         key={assignee.id}
+                        title={agentOptionLabel(assignee)}
                         onSelect={() =>
                           assignMutation.mutate({
                             assignedTo: assignee.id,
@@ -3898,9 +3932,7 @@ export default function Inbox() {
                           })
                         }
                       >
-                        <span className="min-w-0 flex-1 truncate">
-                          {agentOptionLabel(assignee)}
-                        </span>
+                        <AssigneeMenuLabel assignee={assignee} />
                         {(assignee.pendingCount ?? 0) > 0 && (
                           <span className="ml-2 shrink-0 rounded-full bg-slate-100 px-1.5 text-[10px] font-medium text-slate-600">
                             {assignee.pendingCount}

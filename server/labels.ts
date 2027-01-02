@@ -2,9 +2,15 @@ import type { Express, Response } from "express";
 import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { db } from "./db";
 import { chatContacts, chatLabels, labels } from "@shared/schema";
-import { effectiveUserId, requireAuth, requireOwner, type AuthRequest } from "./auth";
+import { effectiveUserId, identityUserId, requireAuth, requireOwner, type AuthRequest } from "./auth";
 import { storage } from "./storage";
 import { normalizeInboxPhone } from "./inbox-helpers";
+import {
+  chatMatchesScope,
+  chatScopeForbiddenMessage,
+  loadChatScopeAccess,
+  loadChatScopeSubject,
+} from "./chat-scope";
 
 /**
  * CRM labels (Stage 3, Agent Productivity).
@@ -213,6 +219,17 @@ export function registerLabelRoutes(app: Express) {
         const channel = await storage.getChannel(channelId);
         if (!channel || channel.userId !== userId) {
           return res.status(404).json({ error: "Channel not found" });
+        }
+
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!scopeAccess.unrestricted) {
+          const subject = await loadChatScopeSubject(userId, channel.id, phone);
+          if (!chatMatchesScope(scopeAccess, subject)) {
+            return res.status(403).json({
+              error: chatScopeForbiddenMessage(),
+              code: "CHAT_OUT_OF_SCOPE",
+            });
+          }
         }
 
         const rawIds = req.body?.labelIds;

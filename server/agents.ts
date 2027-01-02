@@ -7,6 +7,13 @@ import { pruneStaleChannelIdsForAgents } from "./channel-access";
 import { resolveOptionalBranch } from "./branches";
 import { agentBranchConflictError } from "@shared/routing";
 import {
+  DEFAULT_CHAT_SCOPE,
+  chatScopeValidationError,
+  parseChatScope,
+  resolveEffectiveChatScope,
+  type ChatScope,
+} from "@shared/chat-scope";
+import {
   effectiveUserId,
   hashPassword,
   requireAuth,
@@ -91,6 +98,7 @@ function publicAgent(
     createdAt: Date | null;
     departmentId?: number | null;
     channelIds?: unknown;
+    chatScope?: string | null;
   },
   department?: AgentDepartment | null
 ) {
@@ -102,6 +110,10 @@ function publicAgent(
   // no channels): surface it as "active" so the Team page and the Admin panel
   // agree. Suspended/banned are left untouched.
   const status = user.status === "expired" ? "active" : user.status;
+  const chatScope = resolveEffectiveChatScope(user.chatScope, {
+    departmentId: department?.id ?? null,
+    branchId: department?.branchId ?? null,
+  });
   return {
     id: user.id,
     name: user.name,
@@ -116,6 +128,7 @@ function publicAgent(
     branchId: department?.branchId ?? null,
     branchName: department?.branchName ?? null,
     channelIds,
+    chatScope,
   };
 }
 
@@ -390,6 +403,25 @@ export function registerAgentRoutes(app: Express) {
           if (conflict) return res.status(400).json({ error: conflict });
         }
 
+        let chatScope: ChatScope = DEFAULT_CHAT_SCOPE;
+        if (
+          body.chatScope !== undefined &&
+          body.chatScope !== null &&
+          body.chatScope !== ""
+        ) {
+          const parsedScope = parseChatScope(body.chatScope);
+          if (!parsedScope) {
+            return res.status(400).json({ error: "Invalid chat visibility scope" });
+          }
+          const scopeContext = {
+            departmentId: department?.id ?? null,
+            branchId: department?.branchId ?? null,
+          };
+          const scopeError = chatScopeValidationError(parsedScope, scopeContext);
+          if (scopeError) return res.status(400).json({ error: scopeError });
+          chatScope = parsedScope;
+        }
+
         const passwordHash = await hashPassword(password);
         const [agent] = await db
           .insert(users)
@@ -405,6 +437,7 @@ export function registerAgentRoutes(app: Express) {
             // all reads derive the branch from departments.branch_id.
             branchId: department?.branchId ?? null,
             channelIds,
+            chatScope,
             color,
           })
           .returning();
@@ -620,7 +653,11 @@ export function registerAgentRoutes(app: Express) {
         }
 
         const [agent] = await db
-          .select({ id: users.id, departmentId: users.departmentId })
+          .select({
+            id: users.id,
+            departmentId: users.departmentId,
+            chatScope: users.chatScope,
+          })
           .from(users)
           .where(and(eq(users.id, agentId), eq(users.parentUserId, ownerId)))
           .limit(1);
@@ -633,7 +670,8 @@ export function registerAgentRoutes(app: Express) {
         const hasBranch = Object.prototype.hasOwnProperty.call(body, "branchId");
         const hasChannels = Object.prototype.hasOwnProperty.call(body, "channelIds");
         const hasColor = Object.prototype.hasOwnProperty.call(body, "color");
-        if (!hasDepartment && !hasBranch && !hasChannels && !hasColor) {
+        const hasChatScope = Object.prototype.hasOwnProperty.call(body, "chatScope");
+        if (!hasDepartment && !hasBranch && !hasChannels && !hasColor && !hasChatScope) {
           return res.status(400).json({ error: "Nothing to update" });
         }
 
@@ -693,6 +731,29 @@ export function registerAgentRoutes(app: Express) {
           patch.color = normalizeAgentColor(body.color);
         }
 
+        const scopeContext = {
+          departmentId: department?.id ?? null,
+          branchId: department?.branchId ?? null,
+        };
+        let finalChatScope: ChatScope;
+        if (hasChatScope) {
+          const parsedScope = parseChatScope(body.chatScope);
+          if (!parsedScope) {
+            return res.status(400).json({ error: "Invalid chat visibility scope" });
+          }
+          const scopeError = chatScopeValidationError(parsedScope, scopeContext);
+          if (scopeError) return res.status(400).json({ error: scopeError });
+          finalChatScope = parsedScope;
+          patch.chatScope = parsedScope;
+        } else {
+          // Keep persisted scope valid after a department/branch change (or a
+          // pre-existing stale value): branch -> department -> assigned.
+          finalChatScope = resolveEffectiveChatScope(agent.chatScope, scopeContext);
+          if (finalChatScope !== agent.chatScope) {
+            patch.chatScope = finalChatScope;
+          }
+        }
+
         await db.update(users).set(patch).where(eq(users.id, agentId));
 
         res.json({
@@ -702,6 +763,7 @@ export function registerAgentRoutes(app: Express) {
           departmentName: department?.name ?? null,
           branchId: department?.branchId ?? null,
           branchName: department?.branchName ?? null,
+          chatScope: finalChatScope,
         });
       } catch (error: any) {
         console.error("[Agents] Update error:", error);

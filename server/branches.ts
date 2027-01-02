@@ -1,7 +1,7 @@
 import type { Express, Response } from "express";
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "./db";
-import { branches, channels, chatContacts } from "@shared/schema";
+import { branches, channels, chatContacts, departments, users } from "@shared/schema";
 import { storage } from "./storage";
 import { pruneStaleBranchChannels } from "./channel-access";
 import {
@@ -351,7 +351,39 @@ export function registerBranchRoutes(app: Express) {
           return res.status(404).json({ error: "Branch not found" });
         }
 
-        await db.delete(branches).where(eq(branches.id, id));
+        // Agents whose derived branch disappears lose branch scope. Those with
+        // a department fall back to department scope; the rest to assigned-only.
+        const affectedDepartments = await db
+          .select({ id: departments.id })
+          .from(departments)
+          .where(and(eq(departments.userId, ownerId), eq(departments.branchId, id)));
+        const affectedDepartmentIds = affectedDepartments.map((row) => row.id);
+
+        await db.transaction(async (tx) => {
+          if (affectedDepartmentIds.length > 0) {
+            await tx
+              .update(users)
+              .set({ chatScope: "department", updatedAt: new Date() })
+              .where(
+                and(
+                  eq(users.parentUserId, ownerId),
+                  eq(users.chatScope, "branch"),
+                  inArray(users.departmentId, affectedDepartmentIds)
+                )
+              );
+          }
+          await tx
+            .update(users)
+            .set({ chatScope: "assigned", updatedAt: new Date() })
+            .where(
+              and(
+                eq(users.parentUserId, ownerId),
+                eq(users.chatScope, "branch"),
+                isNull(users.departmentId)
+              )
+            );
+          await tx.delete(branches).where(eq(branches.id, id));
+        });
         res.json({ success: true, deleted: true });
       } catch (error: any) {
         console.error("[Branches] Delete error:", error);

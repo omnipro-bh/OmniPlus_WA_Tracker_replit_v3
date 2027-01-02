@@ -4,6 +4,7 @@ import assert from "node:assert";
 import {
   agentBranchConflictError,
   agentOptionLabel,
+  agentOptionSubLabel,
   buildRoutingFilterGroups,
   departmentOptionLabel,
   derivedBranchLabel,
@@ -29,6 +30,24 @@ test("agentOptionLabel shows hierarchy and owner marker", () => {
     agentOptionLabel({ name: "Owner", isOwner: true }),
     "Owner (Super Agent)"
   );
+});
+
+test("agentOptionSubLabel shows only the routing hierarchy", () => {
+  assert.equal(
+    agentOptionSubLabel({
+      name: "Adnan",
+      departmentName: "Support",
+      branchName: "Juffair",
+    }),
+    "Support (Juffair)"
+  );
+  assert.equal(
+    agentOptionSubLabel({ name: "Sara", departmentName: "Sales" }),
+    "Sales"
+  );
+  assert.equal(agentOptionSubLabel({ name: "Omar", branchName: "Manam" }), "Manam");
+  assert.equal(agentOptionSubLabel({ name: "Owner", isOwner: true }), "Super Agent");
+  assert.equal(agentOptionSubLabel({ name: "Newbie" }), null);
 });
 
 test("departmentOptionLabel and derivedBranchLabel include branch context", () => {

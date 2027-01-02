@@ -83,6 +83,14 @@ import {
 } from "./inbox-helpers";
 import { applyNewsletterPollUpdates, ingestNewsletterPayload } from "./newsletters";
 import { resolveAllowedChannelIds } from "./channel-access";
+import {
+  chatMatchesScope,
+  chatScopeForbiddenMessage,
+  chatScopeSql,
+  loadChatScopeAccess,
+  loadChatScopeSubject,
+  type ChatScopeAccess,
+} from "./chat-scope";
 import { resolveOptionalBranch } from "./branches";
 import { shedWhenSaturated } from "./health";
 import { resolveInboxAccess } from "./plan-access";
@@ -1044,18 +1052,25 @@ function allowedChannelsSql(column: string, ids: number[] | null | undefined): S
 
 async function loadUnreadTotal(
   userId: number,
-  allowedChannelIds?: number[] | null
+  allowedChannelIds?: number[] | null,
+  scopeAccess?: ChatScopeAccess | null
 ): Promise<number> {
+  const scopeSql = scopeAccess ? chatScopeSql(scopeAccess, "ct") : sql``;
   const result = await db.execute(sql`
     SELECT COUNT(DISTINCT (m.channel_id, m.contact_phone))::int AS count
     FROM chat_messages m
     JOIN channels ch ON ch.id = m.channel_id
+    LEFT JOIN chat_contacts ct
+      ON ct.user_id = m.user_id
+     AND ct.channel_id = m.channel_id
+     AND ct.contact_phone = m.contact_phone
     WHERE m.user_id = ${userId}
       AND m.direction = 'in'
       AND m.read_at IS NULL
       AND ch.auth_status = 'AUTHORIZED'
       AND ch.status = 'ACTIVE'
       ${allowedChannelsSql("m.channel_id", allowedChannelIds)}
+      ${scopeSql}
   `);
   const row = ((result as any).rows ?? [])[0];
   return Number(row?.count ?? 0);
@@ -1069,7 +1084,8 @@ async function loadChatCounts(
   userId: number,
   channelId: number | null,
   identityId: number,
-  allowedChannelIds?: number[] | null
+  allowedChannelIds?: number[] | null,
+  scopeAccess?: ChatScopeAccess | null
 ): Promise<InboxChatCounts> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
@@ -1077,6 +1093,10 @@ async function loadChatCounts(
   const allowedMsg = allowedChannelsSql("m.channel_id", allowedChannelIds);
   const allowedBotMsg = allowedChannelsSql("b.channel_id", allowedChannelIds);
   const allowedCt = allowedChannelsSql("ct.channel_id", allowedChannelIds);
+  const restrictedScope =
+    scopeAccess != null && !scopeAccess.unrestricted && scopeAccess.scope !== "all";
+  const scopeCt = restrictedScope ? chatScopeSql(scopeAccess!, "ct") : sql``;
+  const scopeOuter = restrictedScope ? sql`AND ct.contact_phone IS NOT NULL` : sql``;
 
   const result = await db.execute(sql`
     WITH last AS (
@@ -1115,7 +1135,7 @@ async function loadChatCounts(
         ) AS is_group,
         ct.is_bot_active
       FROM chat_contacts ct
-      WHERE ct.user_id = ${userId} ${contactFilter} ${allowedCt}
+      WHERE ct.user_id = ${userId} ${contactFilter} ${allowedCt} ${scopeCt}
     )
     SELECT
       COUNT(*) FILTER (
@@ -1147,6 +1167,7 @@ async function loadChatCounts(
     LEFT JOIN bot_last bl
       ON bl.channel_id = COALESCE(l.channel_id, ct.channel_id)
      AND bl.contact_phone = COALESCE(l.contact_phone, ct.contact_phone)
+    WHERE TRUE ${scopeOuter}
   `);
 
   const row = (((result as any).rows ?? []) as Array<Record<string, unknown>>)[0] ?? {};
@@ -1176,7 +1197,8 @@ async function loadDbConversations(
   departmentId: number | null = null,
   search: InboxSearch = EMPTY_INBOX_SEARCH,
   allowedChannelIds?: number[] | null,
-  branchId: number | null = null
+  branchId: number | null = null,
+  scopeAccess?: ChatScopeAccess | null
 ): Promise<InboxConversation[]> {
   const messageFilter = channelId ? sql`AND m.channel_id = ${channelId}` : sql``;
   const contactFilter = channelId ? sql`AND ct.channel_id = ${channelId}` : sql``;
@@ -1186,6 +1208,10 @@ async function loadDbConversations(
   const allowedCt = allowedChannelsSql("ct.channel_id", allowedChannelIds);
   const allowedUnread = allowedChannelsSql("u.channel_id", allowedChannelIds);
   const allowedBotMsg = allowedChannelsSql("b.channel_id", allowedChannelIds);
+  const restrictedScope =
+    scopeAccess != null && !scopeAccess.unrestricted && scopeAccess.scope !== "all";
+  const scopeCt = restrictedScope ? chatScopeSql(scopeAccess!, "ct") : sql``;
+  const scopeOuter = restrictedScope ? sql`AND ct.contact_phone IS NOT NULL` : sql``;
   const statusExpr = sql`COALESCE(ct.status, 'open')`;
   // Group classification fallback for legacy rows saved before the webhook set
   // is_group: stored group ids are digits-only and either longer than E.164's
@@ -1310,7 +1336,7 @@ async function loadDbConversations(
     contacts AS (
       SELECT ct.*
       FROM chat_contacts ct
-      WHERE ct.user_id = ${userId} ${contactFilter} ${allowedCt}
+      WHERE ct.user_id = ${userId} ${contactFilter} ${allowedCt} ${scopeCt}
     )
     SELECT
       COALESCE(l.channel_id, ct.channel_id) AS "channelId",
@@ -1366,7 +1392,7 @@ async function loadDbConversations(
     LEFT JOIN users la ON la.id = ct.last_assigned_to
     LEFT JOIN departments d ON d.id = ct.department_id
     LEFT JOIN branches br ON br.id = ct.branch_id
-    WHERE ${filterClause} ${departmentFilter} ${branchFilter} ${searchClause}
+    WHERE ${filterClause} ${departmentFilter} ${branchFilter} ${searchClause} ${scopeOuter}
     ORDER BY COALESCE(l.created_at, ct.last_message_at) DESC NULLS LAST
     LIMIT 200
   `);
@@ -1489,6 +1515,17 @@ async function requireInboxPlanAccess(
   }
 }
 
+async function isChatInScope(
+  access: ChatScopeAccess,
+  userId: number,
+  channelId: number,
+  phone: string
+): Promise<boolean> {
+  if (access.unrestricted) return true;
+  const subject = await loadChatScopeSubject(userId, channelId, phone);
+  return chatMatchesScope(access, subject);
+}
+
 export function registerInboxRoutes(app: Express) {
   // Plan gate first: every conversation endpoint below (and the labels route
   // registered afterwards) is closed to tenants without Inbox access.
@@ -1543,14 +1580,17 @@ export function registerInboxRoutes(app: Express) {
         return res.status(400).json({ error: "Invalid cursor" });
       }
 
-      const allowedChannelIds = await resolveAllowedChannelIds(identityUserId(req));
-      const unreadTotal = await loadUnreadTotal(userId, allowedChannelIds);
+      const identityId = identityUserId(req);
+      const allowedChannelIds = await resolveAllowedChannelIds(identityId);
+      const scopeAccess = await loadChatScopeAccess(identityId, userId);
+      const unreadTotal = await loadUnreadTotal(userId, allowedChannelIds, scopeAccess);
       if (!cursor) {
         // First poll seeds the cursor: no backlog toasts for messages that
         // arrived while the tab was closed.
         return res.json({ unreadTotal, cursor: nowSecond.toISOString(), messages: [] });
       }
 
+      const scopeCt = chatScopeSql(scopeAccess, "ct");
       const result = await db.execute(sql`
         SELECT
           m.id,
@@ -1574,6 +1614,7 @@ export function registerInboxRoutes(app: Express) {
           AND m.created_at >= ${cursor}
           AND m.created_at <= ${now}
           ${allowedChannelsSql("m.channel_id", allowedChannelIds)}
+          ${scopeCt}
         ORDER BY m.created_at DESC, m.id DESC
         LIMIT 25
       `);
@@ -1618,6 +1659,8 @@ export function registerInboxRoutes(app: Express) {
       const fullScope = String(req.query.scope ?? "").trim().toLowerCase() === "full";
       // Channel-level access: an agent only sees their allowed channels' chats.
       const allowedChannelIds = await resolveAllowedChannelIds(identityId);
+      // Chat visibility scope: assigned -> department -> branch -> all.
+      const scopeAccess = await loadChatScopeAccess(identityId, userId);
       const [conversations, counts, unreadTotal] = await Promise.all([
         loadDbConversations(
           userId,
@@ -1627,12 +1670,13 @@ export function registerInboxRoutes(app: Express) {
           departmentId,
           search,
           allowedChannelIds,
-          branchId
+          branchId,
+          scopeAccess
         ),
-        loadChatCounts(userId, channelId, identityId, allowedChannelIds),
+        loadChatCounts(userId, channelId, identityId, allowedChannelIds, scopeAccess),
         // Global across every connected channel: the sidebar badge is not
         // channel-scoped. It counts distinct unread chats, not messages.
-        loadUnreadTotal(userId, allowedChannelIds),
+        loadUnreadTotal(userId, allowedChannelIds, scopeAccess),
       ]);
       res.json({ chats: conversations, filter, counts, unreadTotal, identityId });
     } catch (error: any) {
@@ -1748,6 +1792,33 @@ export function registerInboxRoutes(app: Express) {
       ] as const;
       if (!validActions.includes(action)) {
         return res.status(400).json({ error: "Invalid action" });
+      }
+
+      // Restricted agents may only act on chats inside their visibility scope.
+      // Pre-validate every requested id so an out-of-scope/foreign id rejects
+      // the whole batch instead of silently skipping it.
+      const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+      if (!scopeAccess.unrestricted) {
+        const uniqueIds = Array.from(new Set(ids));
+        const rows = await db
+          .select({
+            id: chatContacts.id,
+            assignedTo: chatContacts.assignedTo,
+            departmentId: chatContacts.departmentId,
+            branchId: chatContacts.branchId,
+          })
+          .from(chatContacts)
+          .where(and(inArray(chatContacts.id, uniqueIds), eq(chatContacts.userId, userId)));
+        const byId = new Map(rows.map((row) => [row.id, row]));
+        const allowed =
+          rows.length === uniqueIds.length &&
+          uniqueIds.every((id) => chatMatchesScope(scopeAccess, byId.get(id) ?? null));
+        if (!allowed) {
+          return res.status(403).json({
+            error: chatScopeForbiddenMessage(),
+            code: "CHAT_OUT_OF_SCOPE",
+          });
+        }
       }
 
       const now = new Date();
@@ -2029,6 +2100,14 @@ export function registerInboxRoutes(app: Express) {
             .json({ error: "Sync is only available for QR-connected channels." });
         }
 
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!(await isChatInScope(scopeAccess, userId, channel.id, phone))) {
+          return res.status(403).json({
+            error: chatScopeForbiddenMessage(),
+            code: "CHAT_OUT_OF_SCOPE",
+          });
+        }
+
         const result = await syncChatHistory(channel, phone, { full: true });
         res.json({ success: true, ...result });
       } catch (error: any) {
@@ -2060,6 +2139,14 @@ export function registerInboxRoutes(app: Express) {
         const channel = await storage.getChannel(channelId);
         if (!channel || channel.userId !== userId) {
           return res.status(404).json({ error: "Channel not found" });
+        }
+
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!(await isChatInScope(scopeAccess, userId, channel.id, phone))) {
+          return res.status(403).json({
+            error: chatScopeForbiddenMessage(),
+            code: "CHAT_OUT_OF_SCOPE",
+          });
         }
 
         const { notes, tags } = req.body ?? {};
@@ -2125,6 +2212,14 @@ export function registerInboxRoutes(app: Express) {
         const channel = await storage.getChannel(channelId);
         if (!channel || channel.userId !== userId) {
           return res.status(404).json({ error: "Channel not found" });
+        }
+
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!(await isChatInScope(scopeAccess, userId, channel.id, phone))) {
+          return res.status(403).json({
+            error: chatScopeForbiddenMessage(),
+            code: "CHAT_OUT_OF_SCOPE",
+          });
         }
 
         const body = req.body ?? {};
@@ -2493,6 +2588,14 @@ export function registerInboxRoutes(app: Express) {
           return res.status(404).json({ error: "Channel not found" });
         }
 
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!(await isChatInScope(scopeAccess, userId, channel.id, phone))) {
+          return res.status(403).json({
+            error: chatScopeForbiddenMessage(),
+            code: "CHAT_OUT_OF_SCOPE",
+          });
+        }
+
         const rawStatus = String(req.body?.status ?? "").trim().toLowerCase();
         if (rawStatus !== "open" && rawStatus !== "resolved") {
           return res.status(400).json({ error: 'status must be "open" or "resolved"' });
@@ -2565,6 +2668,14 @@ export function registerInboxRoutes(app: Express) {
           return res
             .status(400)
             .json({ error: "Profiles are only available for connected channels." });
+        }
+
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!(await isChatInScope(scopeAccess, userId, channel.id, phone))) {
+          return res.status(403).json({
+            error: chatScopeForbiddenMessage(),
+            code: "CHAT_OUT_OF_SCOPE",
+          });
         }
 
         // The manual "Refresh profile" action can also ask for a full address
@@ -2647,11 +2758,48 @@ export function registerInboxRoutes(app: Express) {
           MAX_PAGE_SIZE
         );
 
+        // Chat visibility is checked before messages are read/marked read or the
+        // profile refresh is queued. Without channelId, restrict to channels
+        // where this phone has an in-scope conversation for the agent.
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        let scopedChannelIds: number[] | null = null;
+        if (!scopeAccess.unrestricted) {
+          if (channelId) {
+            const subject = await loadChatScopeSubject(userId, channelId, phone);
+            if (!chatMatchesScope(scopeAccess, subject)) {
+              return res.status(403).json({
+                error: chatScopeForbiddenMessage(),
+                code: "CHAT_OUT_OF_SCOPE",
+              });
+            }
+          } else {
+            const contacts = await db
+              .select({
+                channelId: chatContacts.channelId,
+                assignedTo: chatContacts.assignedTo,
+                departmentId: chatContacts.departmentId,
+                branchId: chatContacts.branchId,
+              })
+              .from(chatContacts)
+              .where(and(eq(chatContacts.userId, userId), eq(chatContacts.contactPhone, phone)));
+            scopedChannelIds = contacts
+              .filter((contact) => chatMatchesScope(scopeAccess, contact))
+              .map((contact) => contact.channelId);
+            if (scopedChannelIds.length === 0) {
+              return res.status(403).json({
+                error: chatScopeForbiddenMessage(),
+                code: "CHAT_OUT_OF_SCOPE",
+              });
+            }
+          }
+        }
+
         const conditions = [
           eq(chatMessages.userId, userId),
           eq(chatMessages.contactPhone, phone),
         ];
         if (channelId) conditions.push(eq(chatMessages.channelId, channelId));
+        else if (scopedChannelIds) conditions.push(inArray(chatMessages.channelId, scopedChannelIds));
 
         const rows = await db
           .select()
@@ -2674,6 +2822,7 @@ export function registerInboxRoutes(app: Express) {
           isNull(chatMessages.readAt),
         ];
         if (channelId) readConditions.push(eq(chatMessages.channelId, channelId));
+        else if (scopedChannelIds) readConditions.push(inArray(chatMessages.channelId, scopedChannelIds));
         await db
           .update(chatMessages)
           .set({ readAt: new Date(), updatedAt: new Date() })
@@ -2866,6 +3015,17 @@ export function registerInboxRoutes(app: Express) {
         const channel = await storage.getChannel(channelId);
         if (!channel || channel.userId !== userId) {
           return res.status(404).json({ error: "Channel not found" });
+        }
+
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!scopeAccess.unrestricted) {
+          const subject = await loadChatScopeSubject(userId, channel.id, phone);
+          if (!chatMatchesScope(scopeAccess, subject)) {
+            return res.status(403).json({
+              error: chatScopeForbiddenMessage(),
+              code: "CHAT_OUT_OF_SCOPE",
+            });
+          }
         }
 
         // Private note: stored locally, never sent to WhatsApp, and allowed even
@@ -3314,6 +3474,16 @@ export function registerInboxRoutes(app: Express) {
         if (!channel || channel.userId !== userId) {
           return res.status(404).json({ error: "Channel not found" });
         }
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!scopeAccess.unrestricted) {
+          const subject = await loadChatScopeSubject(userId, channel.id, phone);
+          if (!chatMatchesScope(scopeAccess, subject)) {
+            return res.status(403).json({
+              error: chatScopeForbiddenMessage(),
+              code: "CHAT_OUT_OF_SCOPE",
+            });
+          }
+        }
         if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
           return res
             .status(400)
@@ -3527,6 +3697,13 @@ export function registerInboxRoutes(app: Express) {
         if (!channel || channel.userId !== userId) {
           return res.status(404).json({ error: "Channel not found" });
         }
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!(await isChatInScope(scopeAccess, userId, channel.id, phone))) {
+          return res.status(403).json({
+            error: chatScopeForbiddenMessage(),
+            code: "CHAT_OUT_OF_SCOPE",
+          });
+        }
         if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
           return res
             .status(400)
@@ -3673,6 +3850,14 @@ export function registerInboxRoutes(app: Express) {
           return res
             .status(400)
             .json({ error: "Chat settings are only available for connected channels." });
+        }
+
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!(await isChatInScope(scopeAccess, userId, channel.id, phone))) {
+          return res.status(403).json({
+            error: chatScopeForbiddenMessage(),
+            code: "CHAT_OUT_OF_SCOPE",
+          });
         }
 
         const [contact] = await db
@@ -3850,6 +4035,14 @@ export function registerInboxRoutes(app: Express) {
           return res
             .status(400)
             .json({ error: "Group details are only available for connected channels." });
+        }
+
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!(await isChatInScope(scopeAccess, userId, channel.id, phone))) {
+          return res.status(403).json({
+            error: chatScopeForbiddenMessage(),
+            code: "CHAT_OUT_OF_SCOPE",
+          });
         }
 
         const [contact] = await db
@@ -4155,6 +4348,16 @@ export function registerInboxRoutes(app: Express) {
         const channel = await storage.getChannel(channelId);
         if (!channel || channel.userId !== userId) {
           return res.status(404).json({ error: "Channel not found" });
+        }
+        const scopeAccess = await loadChatScopeAccess(identityUserId(req), userId);
+        if (!scopeAccess.unrestricted) {
+          const subject = await loadChatScopeSubject(userId, channel.id, phone);
+          if (!chatMatchesScope(scopeAccess, subject)) {
+            return res.status(403).json({
+              error: chatScopeForbiddenMessage(),
+              code: "CHAT_OUT_OF_SCOPE",
+            });
+          }
         }
         if (channel.provider !== "whapi" || !channel.whapiChannelToken) {
           return res

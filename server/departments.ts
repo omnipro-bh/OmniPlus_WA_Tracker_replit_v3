@@ -1,5 +1,5 @@
 import type { Express, Response } from "express";
-import { and, eq, isNotNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "./db";
 import { branches, channels, chatContacts, departments, users } from "@shared/schema";
 import { storage } from "./storage";
@@ -385,6 +385,20 @@ export function registerDepartmentRoutes(app: Express) {
             .set({ branchId: updated.branchId ?? null, updatedAt: new Date() })
             .where(and(eq(users.parentUserId, ownerId), eq(users.departmentId, id)));
         }
+        if ((updated.branchId ?? null) == null) {
+          // Branch scope is no longer available to agents in this department;
+          // degrade it to department scope (the department still exists).
+          await db
+            .update(users)
+            .set({ chatScope: "department", updatedAt: new Date() })
+            .where(
+              and(
+                eq(users.parentUserId, ownerId),
+                eq(users.departmentId, id),
+                eq(users.chatScope, "branch")
+              )
+            );
+        }
         let resolvedBranchName: string | null = branchName ?? null;
         if (!hasBranch && updated.branchId != null) {
           const [branchRow] = await db
@@ -429,12 +443,25 @@ export function registerDepartmentRoutes(app: Express) {
 
         // Clear the department from this owner's agents (users.departmentId is a
         // plain id; chat_contacts.departmentId clears via its FK onDelete set null).
-        await db
-          .update(users)
-          .set({ departmentId: null, branchId: null, updatedAt: new Date() })
-          .where(and(eq(users.parentUserId, ownerId), eq(users.departmentId, id)));
-
-        await db.delete(departments).where(eq(departments.id, id));
+        // Department/branch chat scopes lose their hierarchy and fall back to
+        // assigned-only; "all" and already-assigned agents are untouched.
+        await db.transaction(async (tx) => {
+          await tx
+            .update(users)
+            .set({ chatScope: "assigned", updatedAt: new Date() })
+            .where(
+              and(
+                eq(users.parentUserId, ownerId),
+                eq(users.departmentId, id),
+                inArray(users.chatScope, ["department", "branch"])
+              )
+            );
+          await tx
+            .update(users)
+            .set({ departmentId: null, branchId: null, updatedAt: new Date() })
+            .where(and(eq(users.parentUserId, ownerId), eq(users.departmentId, id)));
+          await tx.delete(departments).where(eq(departments.id, id));
+        });
         res.json({ success: true, deleted: true });
       } catch (error: any) {
         console.error("[Departments] Delete error:", error);
